@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { Addendum } from "./ideas";
 
 /** A run of transcript. Highlighted runs carry the idea they produced. */
 export interface Segment {
@@ -102,6 +103,8 @@ export interface IdeaView {
   answers: DisputeAnswer[];
   /** What this idea is recorded as contradicting, and has not been settled. */
   contradictions: Contradiction[];
+  /** What settling a contradiction added beside the claim. */
+  addenda: Addendum[];
 }
 
 /** Another idea that cannot be true at the same time as this one. */

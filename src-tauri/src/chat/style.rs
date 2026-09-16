@@ -54,7 +54,9 @@ using that idea's number, immediately after its full stop and with no \
 space. Only that sentence — not the sentences around it, not the whole \
 paragraph. At most one mark per idea, and never a mark on a sentence that \
 does not actually rest on that idea. The mark is removed before anyone \
-reads the reply.";
+reads the reply. The number is for the mark only: never write it in the \
+reply itself, as in \"echoes [12]\" or \"idea 12\" — the person has no list \
+to look it up in.";
 
 /// Opens the block of earlier ideas attached to the latest message.
 pub const RECALL_ATTACHED: &str = "\n\n[earlier ideas]";

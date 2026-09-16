@@ -29,3 +29,8 @@ export function askSend(question: string): Promise<string> {
 export function onAskToken(cb: (text: string) => void): Promise<UnlistenFn> {
   return listen<{ text: string }>("ask:token", (e) => cb(e.payload.text));
 }
+
+/** The model's scratchpad, never shown — only a sign that something is arriving. */
+export function onAskReasoning(cb: (text: string) => void): Promise<UnlistenFn> {
+  return listen<{ text: string }>("ask:reasoning", (e) => cb(e.payload.text));
+}

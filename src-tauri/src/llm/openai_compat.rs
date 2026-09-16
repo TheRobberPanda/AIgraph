@@ -510,6 +510,31 @@ pub fn know_reasoning_mandatory(model: &str) {
     REASONING_MANDATORY.lock().unwrap_or_else(|p| p.into_inner()).insert(model.to_string());
 }
 
+/// Models whose provider refused the `reasoning` switch itself, this run.
+///
+/// Not the same complaint as [`REASONING_MANDATORY`]: there the model insists
+/// on thinking, here the provider will not be told about thinking either way.
+/// AtlasCloud, behind the free dots-3 preview, answers a `reasoning` object
+/// with a bare `{"code":400,"msg":"bad request"}` — no field named, nothing to
+/// match on — so the only thing that can be done is to ask again without it.
+static REASONING_UNSPEAKABLE: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Whether this model's provider has rejected the reasoning switch, so it is
+/// left out from the start rather than failing one request every message.
+fn reasoning_unspeakable(model: &str) -> bool {
+    REASONING_UNSPEAKABLE.lock().unwrap_or_else(|p| p.into_inner()).contains(model)
+}
+
+/// Note that this provider will not be told about reasoning at all.
+fn remember_reasoning_unspeakable(model: &str) {
+    tracing::info!(model = %model, "provider refuses the reasoning switch; leaving it out");
+    crate::llm::wire::note(format!(
+        "{model}'s provider refused the reasoning switch — asking without it from now on"
+    ));
+    REASONING_UNSPEAKABLE.lock().unwrap_or_else(|p| p.into_inner()).insert(model.to_string());
+}
+
 /// Models whose providers cannot take every parameter a read sends, so the
 /// read stops insisting on them. This run only.
 static PARAMETERS_OPTIONAL: std::sync::Mutex<std::collections::BTreeSet<String>> =
@@ -581,12 +606,19 @@ impl ChatProvider for OpenAiCompat {
                 "content": m.content,
             })
         }));
-        let body = |reasoning: bool| {
+        // `None` says the reasoning switch itself is left out: some providers
+        // reject the field whatever it holds, and then the only request that
+        // works is one that never mentions it.
+        let body = |reasoning: Option<bool>| {
             let mut body = serde_json::json!({
                 "model": req.model,
                 "messages": messages,
                 "stream": true,
             });
+            let Some(reasoning) = reasoning else {
+                self.route(&mut body);
+                return body;
+            };
             // Two spellings because two families of server read different ones
             // and both ignore the other: llama.cpp takes `reasoning`, and the
             // `enable_thinking` template argument is what LM Studio and vLLM
@@ -616,13 +648,15 @@ impl ChatProvider for OpenAiCompat {
             body
         };
 
-        let reasoning = req.reasoning || reasoning_mandatory(&req.model);
-        if reasoning && !req.reasoning {
+        let asked = req.reasoning || reasoning_mandatory(&req.model);
+        if asked && !req.reasoning {
             crate::llm::wire::note(format!(
                 "reasoning turned on for {}: it will not answer with it off",
                 req.model
             ));
         }
+        // Left out entirely where the provider has already refused to hear it.
+        let reasoning = (!reasoning_unspeakable(&req.model)).then_some(asked);
         let mut resp = self
             .post("/chat/completions")
             .json(&body(reasoning))
@@ -637,16 +671,32 @@ impl ChatProvider for OpenAiCompat {
             // mandatory for this endpoint and cannot be disabled." Asked again
             // with it on, and remembered, rather than every message failing
             // until someone finds the switch.
-            if reasoning || !refuses_without_reasoning(&detail) {
+            if reasoning == Some(false) && refuses_without_reasoning(&detail) {
+                remember_reasoning_mandatory(&req.model);
+                resp = self
+                    .post("/chat/completions")
+                    .json(&body(Some(true)))
+                    .send()
+                    .await
+                    .map_err(|e| self.connect_error(&e))?;
+            } else if reasoning.is_some() && looks_like_a_rejected_parameter(&detail) {
+                // A 4xx with nothing in it to match on, from a provider that
+                // may simply not take the switch — AtlasCloud answers one with
+                // a bare "bad request". Asked once more without it before the
+                // message is given up on; a provider that meant something else
+                // refuses again, and that second refusal is what is reported.
+                resp = self
+                    .post("/chat/completions")
+                    .json(&body(None))
+                    .send()
+                    .await
+                    .map_err(|e| self.connect_error(&e))?;
+                if resp.status().is_success() {
+                    remember_reasoning_unspeakable(&req.model);
+                }
+            } else {
                 return Err(http_error(status, detail));
             }
-            remember_reasoning_mandatory(&req.model);
-            resp = self
-                .post("/chat/completions")
-                .json(&body(true))
-                .send()
-                .await
-                .map_err(|e| self.connect_error(&e))?;
             if !resp.status().is_success() {
                 let status = resp.status();
                 let detail = resp.text().await.unwrap_or_default();
@@ -671,14 +721,14 @@ impl ChatProvider for OpenAiCompat {
             // and then an error frame. Missed here, it went straight to the
             // person as a failed message.
             Err(e)
-                if !reasoning
+                if reasoning == Some(false)
                     && !answered.load(std::sync::atomic::Ordering::Relaxed)
                     && refuses_without_reasoning(&e.to_string()) =>
             {
                 remember_reasoning_mandatory(&req.model);
                 let resp = self
                     .post("/chat/completions")
-                    .json(&body(true))
+                    .json(&body(Some(true)))
                     .send()
                     .await
                     .map_err(|e| self.connect_error(&e))?;
@@ -694,7 +744,8 @@ impl ChatProvider for OpenAiCompat {
                     && looks_transient(&e.to_string()) =>
             {
                 tracing::warn!(error = %e, "chat stream dropped before answering; asking again");
-                let reasoning = req.reasoning || reasoning_mandatory(&req.model);
+                let reasoning = (!reasoning_unspeakable(&req.model))
+                    .then(|| req.reasoning || reasoning_mandatory(&req.model));
                 let resp = self
                     .post("/chat/completions")
                     .json(&body(reasoning))

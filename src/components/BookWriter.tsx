@@ -205,16 +205,17 @@ export default function BookWriter({ folder }: { folder: number | null }) {
     }
   }
 
-  async function exportBook() {
+  async function exportBook(format: "pdf" | "markdown") {
     await flush();
     const name = (project?.title || "book").replace(/[\\/:*?"<>|]/g, "").trim() || "book";
+    const ext = format === "pdf" ? "pdf" : "md";
     const path = await save({
-      defaultPath: `${name}.md`,
-      filters: [{ name: "Markdown", extensions: ["md"] }],
+      defaultPath: `${name}.${ext}`,
+      filters: [{ name: format === "pdf" ? "PDF" : "Markdown", extensions: [ext] }],
     });
     if (!path) return;
     try {
-      await bookExport(folder, path);
+      await bookExport(folder, path, format);
       setDone(`Saved to ${path}`);
     } catch (e) {
       setError(String(e));
@@ -307,6 +308,24 @@ export default function BookWriter({ folder }: { folder: number | null }) {
             aria-label="Book title"
             onChange={(e) => edit({ ...project, title: e.target.value })}
           />
+          <div className="row book-byline">
+            <input
+              className="field"
+              value={project.subtitle ?? ""}
+              disabled={locked}
+              placeholder="Subtitle, for the title page"
+              aria-label="Subtitle"
+              onChange={(e) => edit({ ...project, subtitle: e.target.value })}
+            />
+            <input
+              className="field"
+              value={project.author ?? ""}
+              disabled={locked}
+              placeholder="Author"
+              aria-label="Author"
+              onChange={(e) => edit({ ...project, author: e.target.value })}
+            />
+          </div>
 
           <div className="row book-actions">
             {typeof busy === "number" ? (
@@ -331,7 +350,15 @@ export default function BookWriter({ folder }: { folder: number | null }) {
             >
               {busy === "check" ? <span className="spinner" aria-hidden="true" /> : "Check against the outline"}
             </button>
-            <button className="btn" disabled={locked || written === 0} onClick={() => void exportBook()}>
+            <button
+              className="btn"
+              disabled={locked || written === 0}
+              onClick={() => void exportBook("pdf")}
+              data-tip="Typeset the written chapters as a printed book: title page, contents, page numbers"
+            >
+              <IconDownload /> PDF
+            </button>
+            <button className="btn" disabled={locked || written === 0} onClick={() => void exportBook("markdown")}>
               <IconDownload /> Markdown
             </button>
           </div>

@@ -89,6 +89,8 @@ interface Palette {
   edge: string;
   related: string;
   contradicts: string;
+  /** A tie between two ideas in the simplified map. */
+  ideaLink: string;
   category: string;
   labelConversation: string;
   labelIdea: string;
@@ -117,6 +119,9 @@ function readPalette(): Palette {
   const line = token(st, "--line", "#2c2722");
   const danger = token(st, "--danger", "#c96b5f");
   const verdant = token(st, "--verdant", "#7ead6f");
+  // No theme names a violet, and nothing else on the map is one — brighter
+  // than the muted "iris" subject, so a tie never reads as an idea's colour.
+  const violet = token(st, "--violet", "#b36df0");
   const surface = token(st, "--surface-lift", token(st, "--surface", "#221e1a"));
   return {
     conversation: accent,
@@ -126,6 +131,7 @@ function readPalette(): Palette {
     // else on the map.
     related: `color-mix(in srgb, ${verdant} 70%, transparent)`,
     contradicts: `color-mix(in srgb, ${danger} 70%, transparent)`,
+    ideaLink: `color-mix(in srgb, ${violet} 85%, transparent)`,
     category: `color-mix(in srgb, ${muted} 30%, transparent)`,
     labelConversation: accent,
     labelIdea: `color-mix(in srgb, ${muted} 85%, transparent)`,
@@ -375,18 +381,27 @@ function hubsAndTheirIdeas(nodes: Node[], links: Link[]) {
   // Moons are the exception — they are placed against their planet after the
   // arrangement has run, so they must not be given a place of their own here.
   for (const n of nodes) {
-    if (n.data.kind === "conversation" || n.data.kind === "moon") continue;
+    if (n.data.kind === "conversation" || tethered(n)) continue;
     if (!claimed.has(n)) loose.push(n);
   }
   return { hubs, ideasOf, loose };
 }
 
-/** A moon and the planet it keeps station on. */
+/** A moon and the planet it keeps station on — or a bridge and the two it
+ *  stands between, which is the same problem: a node with no place of its own,
+ *  placed against nodes that are still moving. */
 interface Moon {
   node: Node;
   planet: Node;
   angle: number;
   away: number;
+  /** Bridges only: the claim on the other side. Put at the midpoint instead. */
+  other?: Node;
+}
+
+/** A node placed against other nodes rather than by the arrangement. */
+function tethered(n: Node): boolean {
+  return n.data.kind === "moon" || n.data.kind === "bridge";
 }
 
 /**
@@ -411,6 +426,17 @@ function moonsOf(nodes: Node[], outward?: Map<Node, number>): Moon[] {
   }
   const counted = new Map<Node, number>();
   const moons: Moon[] = [];
+  // A bridge belongs to neither of its two claims, so it goes between them:
+  // it is what makes both stand, and hanging it off one side would read as
+  // that side's footnote rather than as the thing that resolved the pair.
+  for (const n of nodes) {
+    if (n.data.kind !== "bridge" || !n.data.between) continue;
+    const [x, y] = n.data.between;
+    const planet = byIdea.get(x);
+    const other = byIdea.get(y);
+    if (!planet || !other) continue;
+    moons.push({ node: n, planet, other, angle: 0, away: 0 });
+  }
   for (const n of nodes) {
     if (n.data.kind !== "moon" || n.data.idea_id === null) continue;
     const planet = byIdea.get(n.data.idea_id);
@@ -442,6 +468,13 @@ function settleMoons(moons: Moon[], except?: Node | null) {
     // it was, and a moon that kept moving read as the map drifting away from
     // its own highlight.
     if (except && m.node === except) continue;
+    if (m.other) {
+      m.node.x = ((m.planet.x ?? 0) + (m.other.x ?? 0)) / 2;
+      m.node.y = ((m.planet.y ?? 0) + (m.other.y ?? 0)) / 2;
+      m.node.fx = m.node.x;
+      m.node.fy = m.node.y;
+      continue;
+    }
     m.node.x = (m.planet.x ?? 0) + Math.cos(m.angle) * m.away;
     m.node.y = (m.planet.y ?? 0) + Math.sin(m.angle) * m.away;
     // Pinned, so neither the simulation nor a drag pulls one away from the
@@ -1890,6 +1923,9 @@ function arrangeSunflowers(nodes: Node[], links: Link[], spread: MapSpread = "ba
 const MIN_ZOOM = 0.15;
 const MAX_ZOOM = 4;
 const READABLE_ZOOM = 0.55;
+
+/** How many subjects the map's legend lists before "and N more". */
+const LEGEND_SHOWN = 6;
 /** One press of a zoom button. About four presses to double. */
 const ZOOM_STEP = 1.2;
 
@@ -2034,6 +2070,8 @@ export default function Graph({
   const legendHoverRef = useRef<string | null>(null);
   const [legendPin, setLegendPin] = useState<string | null>(null);
   const [legendFocus, setLegendFocus] = useState<string | null>(null);
+  /** Whether the legend lists every subject or only the first few. */
+  const [legendAll, setLegendAll] = useState(false);
   /** The node being looked at, and everything it touches: the only ideas
    *  named on the map when no subject is pinned. */
   const focusNodeRef = useRef<Node | null>(null);
@@ -2066,7 +2104,6 @@ export default function Graph({
   const dragFlowerRef = useRef<{ hub: Node; dx: number } | null>(null);
   const panRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
   const frameRef = useRef(0);
-  const startedRef = useRef(performance.now());
   /** The root font size, and when it was last read. */
   const rootPxRef = useRef({ px: 16, at: -Infinity });
 
@@ -2443,7 +2480,7 @@ export default function Graph({
     // conversation's ideas, not a hint of an orbit.
     if (style === "galaxy" || style === "simplified") {
       ctx.strokeStyle = style === "galaxy" ? C.related : C.edge;
-      ctx.globalAlpha = style === "galaxy" ? 0.14 : 0.7;
+      ctx.globalAlpha = style === "galaxy" ? 0.14 : 0.4;
       ctx.lineWidth = 1;
       for (const ring of placed.rings) {
         const centre = toScreen(ring.hub, w, h);
@@ -2604,10 +2641,13 @@ export default function Graph({
       if (link.kind === "from") {
         // Simplified: a plain spoke from the conversation to each idea on
         // its ring.
+        // Faint: it only says which ring an idea is on, and the ring already
+        // says most of that.
         if (style === "simplified") {
           const sa = toScreen(a, w, h);
           ctx.strokeStyle = C.edge;
-          ctx.lineWidth = 1;
+          ctx.globalAlpha *= 0.35;
+          ctx.lineWidth = 0.75;
           ctx.beginPath();
           ctx.moveTo(sa.x, sa.y);
           ctx.lineTo(sb.x, sb.y);
@@ -2653,14 +2693,20 @@ export default function Graph({
         link.kind === "contradicts"
           ? C.contradicts
           : link.kind === "related" || link.kind === "recall"
-            ? C.related
-            : link.kind === "answers"
+            ? // In the simplified map the rings and spokes are grey and many
+              // ideas are green, so a green tie between ideas got lost among
+              // them. It takes a colour nothing else on that map uses.
+              style === "simplified"
+              ? C.ideaLink
+              : C.related
+            : link.kind === "answers" || link.kind === "bridges"
               ? // The colour of the claim being answered, so the tether
                 // reads as part of that node rather than as another
                 // relation between two ideas.
                 (link.source as Node).color
               : C.category;
-      ctx.lineWidth = link.kind === "category" ? 1 : link.kind === "answers" ? 1 : 1.6;
+      ctx.lineWidth =
+        link.kind === "category" || link.kind === "answers" || link.kind === "bridges" ? 1 : 1.6;
       if (link.kind === "related" || link.kind === "contradicts") ctx.setLineDash([4, 4]);
       if (link.kind === "recall") ctx.setLineDash([1.5, 3]);
       if (link.kind === "category") ctx.setLineDash([1, 3]);
@@ -2683,7 +2729,11 @@ export default function Graph({
       // the petal does — drawing the join as well turns every hub into a
       // wheel of spokes. Only the ties between different flowers stream
       // pollen.
-      if (style === "forest" ? link.kind !== "answers" : link.kind === "from" && style !== "nodes" && style !== "simplified") {
+      if (
+        style === "forest"
+          ? link.kind !== "answers" && link.kind !== "bridges"
+          : link.kind === "from" && style !== "nodes" && style !== "simplified"
+      ) {
         continue;
       }
       // A subject's chain says what its colour already says, once per pair
@@ -2691,6 +2741,7 @@ export default function Graph({
       // frame. It still holds the subject together in the layout; it is only
       // drawn while that subject is the one being looked at.
       if (link.kind === "category" && (link.source as Node).data.category !== focus) continue;
+      if (hiddenRelation(link)) continue;
       drawLink(link);
     }
     ctx.globalAlpha = 1;
@@ -2852,19 +2903,6 @@ export default function Graph({
         ctx.fill();
       }
 
-      // A claim that was rewritten while you were away gets a slow ring, so the
-      // change is noticed rather than found later by accident.
-      if (n.data.just_revised) {
-        const t = ((performance.now() - startedRef.current) / 1600) % 1;
-        ctx.beginPath();
-        ctx.arc(s.x, midY, ringR + 6 + t * 16, 0, Math.PI * 2);
-        ctx.strokeStyle = C.labelConversation;
-        ctx.globalAlpha = (1 - t) * (inFocus(n) ? 0.55 : 0.15);
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-        ctx.globalAlpha = inFocus(n) ? 1 : 0.22;
-      }
-
       if (drawnAbove) continue;
       if (style === "galaxy") {
         // A conversation is a star whose size is how much came out of it — a
@@ -2895,7 +2933,7 @@ export default function Graph({
             r,
             n.color,
             n.data.idea_id ?? n.data.session_id ?? 0,
-            n.data.kind === "moon",
+            tethered(n),
           );
         } else {
           ctx.beginPath();
@@ -3248,7 +3286,15 @@ export default function Graph({
     setEmpty(data.nodes.length === 0);
 
     const colors = categoryColors(data.nodes.map((n) => n.category));
-    setLegend([...colors.entries()]);
+    // Biggest subjects first, so the few listed before "and N more" are the
+    // ones most of the map is made of.
+    const sizes = new Map<string, number>();
+    for (const n of data.nodes) if (n.category) sizes.set(n.category, (sizes.get(n.category) ?? 0) + 1);
+    setLegend(
+      [...colors.entries()].sort(
+        ([a], [b]) => (sizes.get(b) ?? 0) - (sizes.get(a) ?? 0) || a.localeCompare(b),
+      ),
+    );
 
     const C = paletteRef.current;
     // The galaxy draws its people bigger than the other arrangements: a star
@@ -3262,7 +3308,7 @@ export default function Graph({
     let nodes: Node[] = data.nodes.map((d) => {
       const old = previous.get(d.id);
       const isConversation = d.kind === "conversation";
-      const isMoon = d.kind === "moon";
+      const isMoon = d.kind === "moon" || d.kind === "bridge";
       return {
         data: d,
         // A moon is visibly smaller than the claim it hangs from. It is the
@@ -3276,7 +3322,14 @@ export default function Graph({
         // Its planet's colour: an answer is about the same subject as the
         // claim it defends, and giving it one of its own would put a stray
         // colour in the key for something that is not a subject.
-        color: isConversation ? C.conversation : colors.get(d.category) ?? UNCATEGORISED,
+        // A bridge is nobody's subject: it is the sentence that let two
+        // subjects disagree and both stand, so it takes the colour the
+        // contradiction line had rather than either side's.
+        color: isConversation
+          ? C.conversation
+          : d.kind === "bridge"
+            ? C.contradicts
+            : colors.get(d.category) ?? UNCATEGORISED,
         labelHalf: estimateLabelHalfWidth(d.label, isConversation),
         x: old?.x ?? (Math.random() - 0.5) * 400,
         y: old?.y ?? (Math.random() - 0.5) * 400,
@@ -3395,14 +3448,16 @@ export default function Graph({
             // A moon is already pinned beside its planet every frame, so this
             // spring can only pull on the *planet*. At the "related" distance
             // it would shove the claim 280 units away from its own answer.
-            if (l.kind === "answers") return MOON_ORBIT;
+            if (l.kind === "answers" || l.kind === "bridges") return MOON_ORBIT;
             if (l.kind !== "from") return rules.related * spacing;
             const n = orbitCount.get((l.source as Node).data.id) ?? 1;
             return (
               rules.orbit * spacing + Math.max(0, n - 4) * rules.orbitGrowth * spacing
             );
           })
-          .strength((l) => (l.kind === "from" ? 0.7 : l.kind === "answers" ? 0 : 0.15)),
+          .strength((l) =>
+            l.kind === "from" ? 0.7 : l.kind === "answers" || l.kind === "bridges" ? 0 : 0.15,
+          ),
       )
       // Bigger nodes push harder, so conversations claim their own space.
       .force(
@@ -3410,7 +3465,7 @@ export default function Graph({
         forceManyBody<Node>().strength((n) => {
           // A moon takes no part in the push: it is held where it is put, and
           // all its charge could do is shove the very claim it belongs to.
-          if (n.data.kind === "moon") return 0;
+          if (tethered(n)) return 0;
           const rules = ruleset(planWidth());
           // How hard everything pushes apart, which is the one thing that
           // decides whether the map reads as a shape or as a list of things.
@@ -3434,7 +3489,7 @@ export default function Graph({
           // A moon holds station on its planet and is unnamed unless pointed
           // at, so reserving a claim's worth of label space around one would
           // push the map apart to make room for nothing.
-          if (n.data.kind === "moon") return n.r + 2;
+          if (tethered(n)) return n.r + 2;
           // Labels are not drawn in a panel, so reserving room for them there
           // only pushes everything apart for nothing. The spacing setting
           // scales the breathing room too, or "close" cannot close a map in.
@@ -3576,7 +3631,7 @@ export default function Graph({
               // A moon holds station on its planet — the exemption the first
               // seed gives it has to survive a resize too, or moons start
               // reserving label space and the map re-spreads around nothing.
-              if (n.data.kind === "moon") return n.r + 2;
+              if (tethered(n)) return n.r + 2;
               const spacing = SPREAD_INNER[spreadRef.current];
               return n.r + rules.padding * spacing + n.labelHalf * rules.labelShare;
             });
@@ -3964,6 +4019,14 @@ function chordClearance(
     );
   }
 
+  /** A relation the simplified map leaves out: both ideas sit on the same
+   *  ring, and the ring already says they belong together. */
+  function hiddenRelation(link: Link): boolean {
+    if (styleRef.current !== "simplified" || !isRelation(link)) return false;
+    const hub = parentRef.current.get(link.source as Node);
+    return hub !== undefined && hub === parentRef.current.get(link.target as Node);
+  }
+
   /**
    * A relation line as drawn outside the forest: a cubic curve from one idea
    * to the other. Its natural path is straight — in the meadow, sagging under
@@ -4031,17 +4094,30 @@ function chordClearance(
     const placed = placedRef.current;
     const k = viewRef.current.scale;
     const links = linksRef.current;
-    const relations = links.filter(isRelation);
+    const relations = links.filter((l) => isRelation(l) && !hiddenRelation(l));
     const routes = routeRef.current;
     const state = routeStateRef.current;
-    for (const l of [...routes.keys()]) if (!relations.includes(l)) routes.delete(l);
+    const kept = new Set(relations);
+    for (const l of [...routes.keys()]) if (!kept.has(l)) routes.delete(l);
     if (!relations.length) return;
 
+    // While the force layout is still finding its shape every node moves
+    // every frame, so no route ever holds — and a sweep over a big map is
+    // most of the frame. Routes are angles, so the old ones follow the
+    // nodes well enough until it comes to rest.
+    const sim = simRef.current;
+    if (style === "nodes" && sim && sim.alpha() > 0.02) return;
+
     // Where everything is on screen, rounded: while it holds still and a
-    // whole sweep changed nothing, there is nothing left to improve.
+    // whole sweep changed nothing, there is nothing left to improve. A hash,
+    // not a string: the string was rebuilt from every node every frame.
     const v = viewRef.current;
-    let sig = `${style}|${Math.round(v.x)}|${Math.round(v.y)}|${v.scale.toFixed(3)}|${w}|${h}|${relations.length}`;
-    for (const n of nodesRef.current) sig += `|${Math.round(n.x ?? 0)},${Math.round(n.y ?? 0)}`;
+    let hash = 0;
+    for (const n of nodesRef.current) {
+      hash = (Math.imul(hash, 31) + Math.round(n.x ?? 0)) | 0;
+      hash = (Math.imul(hash, 31) + Math.round(n.y ?? 0)) | 0;
+    }
+    const sig = `${style}|${Math.round(v.x)}|${Math.round(v.y)}|${v.scale.toFixed(3)}|${w}|${h}|${relations.length}|${hash}`;
     if (sig === state.sig && state.settled) return;
     if (sig !== state.sig) {
       state.sig = sig;
@@ -4093,6 +4169,26 @@ function chordClearance(
         fixed.push(seg(toScreen(hub, w, h), toScreen({ x: hub.x, y: 0 }, w, h)));
       }
     }
+    // Bucketed by screen cell, so a candidate tests the few segments near it
+    // rather than every branch on the map — thousands on a big one.
+    const CELL = 64;
+    const grid = new Map<number, Seg[]>();
+    const cellsOf = (s: Seg, visit: (key: number) => void) => {
+      const cx0 = Math.floor(s.x0 / CELL);
+      const cx1 = Math.floor(s.x1 / CELL);
+      const cy0 = Math.floor(s.y0 / CELL);
+      const cy1 = Math.floor(s.y1 / CELL);
+      for (let cx = cx0; cx <= cx1; cx++) {
+        for (let cy = cy0; cy <= cy1; cy++) visit(cx * 100003 + cy);
+      }
+    };
+    for (const f of fixed) {
+      cellsOf(f, (key) => {
+        const list = grid.get(key);
+        if (list) list.push(f);
+        else grid.set(key, [f]);
+      });
+    }
     const discs = nodesRef.current.map((n) => ({
       n,
       s: toScreen(n, w, h),
@@ -4141,7 +4237,15 @@ function chordClearance(
       };
       let crossings = 0;
       for (const s of toSegs(pts)) {
-        for (const f of fixed) if (hits(s, f)) crossings++;
+        // A segment spanning several cells is met in each; count it once.
+        const seen = new Set<Seg>();
+        cellsOf(s, (key) => {
+          for (const f of grid.get(key) ?? []) {
+            if (seen.has(f)) continue;
+            seen.add(f);
+            if (hits(s, f)) crossings++;
+          }
+        });
         for (const [other, o] of shapes) {
           if (other === link) continue;
           for (const f of o) if (hits(s, f)) crossings++;
@@ -4247,7 +4351,7 @@ function chordClearance(
     const style = styleRef.current;
     const placed = placedRef.current;
     for (const link of linksRef.current) {
-      if (!isRelation(link)) continue;
+      if (!isRelation(link) || hiddenRelation(link)) continue;
       // The drawn line, not the straight chord: a forest relation runs its
       // lane underground and a meadow one arcs over the grass, so testing the
       // chord would put the popup nowhere near the line it describes.
@@ -4773,9 +4877,12 @@ function chordClearance(
         <span className="conv-key">
           <i style={{ background: "var(--accent)" }} /> conversation
         </span>
-        {/* Every subject, not the first six alphabetically — the rest had no
-            way to be pinned, and their colours no name. */}
-        {legend.map(([name, color]) => (
+        {/* Every subject can be reached, but only the first few are listed
+            until asked — a pinned one always stays in view. */}
+        {(legendAll
+          ? legend
+          : legend.filter(([name], i) => i < LEGEND_SHOWN || name === legendPin)
+        ).map(([name, color]) => (
           <button
             type="button"
             key={name}
@@ -4800,6 +4907,11 @@ function chordClearance(
             <i style={{ background: color }} /> {name}
           </button>
         ))}
+        {legend.length > LEGEND_SHOWN && (
+          <button type="button" className="more" onClick={() => setLegendAll((a) => !a)}>
+            {legendAll ? "show fewer" : `and ${legend.length - LEGEND_SHOWN} more`}
+          </button>
+        )}
       </div>
 
       {menu && (
@@ -4882,6 +4994,10 @@ function chordClearance(
           b={resolving.b}
           relationId={resolving.relationId}
           reasoning={resolving.reasoning}
+          // On the map, in its corner: the two nodes it is about are lit
+          // behind it, and a sheet over everything hid the very pair being
+          // argued about.
+          docked
           onClose={() => setResolving(null)}
           onChanged={() => void build()}
         />

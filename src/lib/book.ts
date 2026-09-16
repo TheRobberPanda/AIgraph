@@ -27,6 +27,10 @@ export interface BookChapter {
 
 export interface BookProject {
   title: string;
+  /** Under the title on the printed title page. */
+  subtitle?: string;
+  /** Whose book it is, on the printed title page. */
+  author?: string;
   /** What the person wants the book to be, in their words. */
   brief: string;
   language: string;
@@ -63,8 +67,12 @@ export function bookCheck(folder: number | null): Promise<BookNote[]> {
   return invoke<BookNote[]>("book_check", { folder });
 }
 
-export function bookExport(folder: number | null, path: string): Promise<void> {
-  return invoke("book_export", { folder, path });
+export function bookExport(
+  folder: number | null,
+  path: string,
+  format: "pdf" | "markdown",
+): Promise<void> {
+  return invoke("book_export", { folder, path, format });
 }
 
 /** A chapter as it is written, piece by piece. */

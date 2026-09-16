@@ -47,6 +47,36 @@ pub fn strip_recall_markers(text: &str) -> String {
         }
     }
     out.push_str(rest);
+    strip_bare_ids(&out)
+}
+
+/// Remove `[633]` — a recall number the model copied out of the block's
+/// `- [633] title` lines into its prose instead of writing the marker. Left
+/// in a stored turn it reads as a citation to nothing, and teaches the next
+/// reply to cite the same way.
+fn strip_bare_ids(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'[' && (i == 0 || bytes[i - 1] != b'[') {
+            let digits = bytes[i + 1..].iter().take_while(|b| b.is_ascii_digit()).count();
+            let close = i + 1 + digits;
+            let bare = digits > 0
+                && bytes.get(close) == Some(&b']')
+                && !matches!(bytes.get(close + 1), Some(b'(' | b']'));
+            if bare {
+                if out.ends_with(' ') {
+                    out.pop();
+                }
+                i = close + 1;
+                continue;
+            }
+        }
+        let ch = text[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
     out
 }
 
@@ -233,6 +263,60 @@ impl Conversation {
         }
     }
 
+    /// Find the user turn at `index` holding `text`, putting it back when it
+    /// is not there, and return where it sits.
+    ///
+    /// A send that failed takes its words back out of the conversation while
+    /// the window keeps showing them, so every later turn sits one further
+    /// along on screen than here. The words are looked for as an unanswered
+    /// turn first; failing that they go back in where the window has them.
+    pub fn ensure_user_at(&mut self, index: usize, text: &str) -> usize {
+        let is_it = |m: &Message| m.role == Role::User && m.content == text;
+        if self.messages.get(index).is_some_and(is_it) {
+            return index;
+        }
+        let unanswered = (0..self.messages.len()).find(|&i| {
+            is_it(&self.messages[i])
+                && self
+                    .messages
+                    .get(i + 1)
+                    .map_or(true, |m| m.role == Role::User || m.content.is_empty())
+        });
+        if let Some(i) = unanswered {
+            return i;
+        }
+        let at = index.min(self.messages.len());
+        self.messages.insert(at, Message { role: Role::User, content: text.into() });
+        at
+    }
+
+    /// The request for answering the user turn at `index`, as if nothing had
+    /// been said after it. No recall: that is chosen for the latest message.
+    pub fn request_through(&self, index: usize) -> ChatRequest {
+        let mut upto = self.clone();
+        upto.messages.truncate(index + 1);
+        upto.recall = None;
+        upto.to_request()
+    }
+
+    /// Put an answer straight after the user turn at `index`, filling an empty
+    /// reply already there rather than adding a second one. False when that
+    /// turn is no longer the one asked about.
+    pub fn answer_at(&mut self, index: usize, text: &str, reply: &str) -> bool {
+        if !self.messages.get(index).is_some_and(|m| m.role == Role::User && m.content == text) {
+            return false;
+        }
+        match self.messages.get_mut(index + 1) {
+            Some(m) if m.role == Role::Assistant && m.content.is_empty() => {
+                m.content = reply.into()
+            }
+            _ => self
+                .messages
+                .insert(index + 1, Message { role: Role::Assistant, content: reply.into() }),
+        }
+        true
+    }
+
     /// Build the outgoing request. The only additions are a `clone` and the
     /// one fixed house-style system prompt — see the module doc.
     pub fn to_request(&self) -> ChatRequest {
@@ -289,10 +373,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn answering_a_turn_in_the_middle_keeps_what_came_after() {
+        let mut c = Conversation::new("m");
+        c.push_user("first");
+        c.push_user("second");
+        c.push_assistant("reply to second");
+        let at = c.ensure_user_at(0, "first");
+        assert_eq!(at, 0);
+        assert_eq!(c.request_through(at).messages.len(), 1);
+        assert!(c.answer_at(at, "first", "reply to first"));
+        let said: Vec<_> = c.messages().iter().map(|m| m.content.as_str()).collect();
+        assert_eq!(said, ["first", "reply to first", "second", "reply to second"]);
+    }
+
+    #[test]
+    fn a_failed_turn_goes_back_where_the_window_shows_it() {
+        let mut c = Conversation::new("m");
+        c.push_user("a");
+        c.push_assistant("reply to a");
+        c.push_user("c");
+        c.push_assistant("reply to c");
+        // "b" failed and was taken back; on screen it is turn 2.
+        let at = c.ensure_user_at(2, "b");
+        assert_eq!(at, 2);
+        assert!(c.answer_at(at, "b", "reply to b"));
+        assert_eq!(c.messages()[4].content, "c");
+    }
+
+    #[test]
+    fn an_empty_reply_is_filled_not_doubled() {
+        let mut c = Conversation::new("m");
+        c.push_user("a");
+        c.push_assistant("");
+        assert!(c.answer_at(0, "a", "now"));
+        assert_eq!(c.messages().len(), 2);
+        assert_eq!(c.messages()[1].content, "now");
+    }
+
+    #[test]
     fn strips_one_marker_and_leaves_the_sentence() {
         assert_eq!(
             strip_recall_markers("Debt cuts both ways.[[recall:12]] So does trust."),
             "Debt cuts both ways. So does trust."
+        );
+    }
+
+    #[test]
+    fn strips_a_recall_number_written_into_the_prose() {
+        assert_eq!(
+            strip_recall_markers("It directly echoes [633]. See [a](b) and [[x]]."),
+            "It directly echoes. See [a](b) and [[x]]."
         );
     }
 

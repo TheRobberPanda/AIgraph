@@ -210,7 +210,7 @@ async function drain(neural: boolean) {
  * a call answered in silence. Rejecting hands the sentence to the downloaded
  * voice instead.
  */
-function sayWithSystemVoice(said: string): Promise<void> {
+function sayWithSystemVoice(said: string, onStart?: () => void): Promise<void> {
   return new Promise((resolve, reject) => {
     const synth = window.speechSynthesis;
     if (!synth) return reject(new Error("no system voice"));
@@ -224,6 +224,7 @@ function sayWithSystemVoice(said: string): Promise<void> {
     }, 2500);
     u.onstart = () => {
       started = true;
+      onStart?.();
     };
     u.onend = () => {
       window.clearTimeout(noStart);
@@ -286,26 +287,44 @@ export function isEcho(heard: string): boolean {
  * voice file or no audio device should cost the neural quality, not the
  * speech.
  */
-export function speak(text: string, neural = false): void {
+export async function speak(text: string, neural = false): Promise<"done" | "no-voice"> {
   const said = forSpeech(text);
-  if (!said) return;
+  if (!said) return "done";
   stopSpeaking();
   remember(said);
-  if (neural) {
-    void speakNeural(said).catch(() => system(said));
-    return;
-  }
-  system(said);
-}
-
-function system(said: string): void {
-  const synth = window.speechSynthesis;
-  if (!synth) return;
-  current = new SpeechSynthesisUtterance(said);
-  current.onend = () => {
-    current = null;
+  const mine = generation;
+  const live = () => generation === mine;
+  let started = false;
+  const begin = () => {
+    if (!live()) return;
+    started = true;
+    announce(true);
   };
-  synth.speak(current);
+  // Loading the downloaded voice takes a few seconds the first time, so
+  // "speaking" is only announced once it is ready — until then the button
+  // shows it is loading.
+  const downloaded = async () => {
+    await warmVoice();
+    if (!live()) return;
+    begin();
+    await speakNeural(said);
+  };
+  const system = () => sayWithSystemVoice(said, begin);
+  try {
+    await (neural ? downloaded() : system());
+  } catch {
+    if (live() && !started) {
+      try {
+        await (neural ? system() : downloaded());
+      } catch {
+        /* nothing left to fall back to */
+      }
+    }
+  }
+  if (!live()) return "done";
+  lastSpokeAt = performance.now();
+  announce(false);
+  return started ? "done" : "no-voice";
 }
 
 export function stopSpeaking(): void {

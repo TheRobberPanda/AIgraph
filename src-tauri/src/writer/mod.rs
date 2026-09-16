@@ -20,11 +20,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::store::{BookRow, Recorded};
 
+pub mod typeset;
+
 /// A book in progress. Saved whole after every change.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Project {
     pub title: String,
+    /// Under the title on the printed title page.
+    pub subtitle: String,
+    /// Whose book it is, on the printed title page.
+    pub author: String,
     /// What the person wants the book to be, in their words.
     pub brief: String,
     /// The language the outline came back in; chapters are written in it.
@@ -320,6 +326,8 @@ pub fn apply_outline(
         } else {
             reply.title.trim().to_string()
         },
+        subtitle: old.subtitle,
+        author: old.author,
         brief: brief.trim().to_string(),
         language: reply.language,
         chapters,

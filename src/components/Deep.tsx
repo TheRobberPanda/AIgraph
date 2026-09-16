@@ -6,6 +6,7 @@ import SpeakInto from "./SpeakInto";
 import { useUndoable } from "../lib/undo";
 import Sheet from "./Sheet";
 import Resolve from "./Resolve";
+import Addenda from "./Addenda";
 import { IconChevron, IconSend } from "./Icons";
 import { dateTime, plainDate } from "../lib/format";
 import { categoryColor } from "../lib/categories";
@@ -951,7 +952,14 @@ export function IdeaFile({
               quotation and is not one. The claim is still what the notes and
               the question below are written about; it just no longer opens
               the page by repeating its own name. */}
-          <h2 className="deep-claim">{view.title}</h2>
+          <h2 className="deep-claim">
+            {view.title}
+            {/* What settling a contradiction added. Beside the title rather
+                than inside the claim: the claim is what the quotes below were
+                checked against, and editing it to end an argument would make
+                the two disagree. */}
+            <Addenda addenda={view.addenda} />
+          </h2>
 
           {/* The words this rests on, first. They used to be at the very
               bottom, under the notes and the reading — which put the model's

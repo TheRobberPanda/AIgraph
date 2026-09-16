@@ -16,6 +16,19 @@
 
 const MARKER = /\[\[\s*recall\s*:\s*(\d+)\s*\]\]/gi;
 
+/**
+ * `[633]` in the prose: the model copying the number off the block's
+ * `- [633] title` line instead of writing the marker. Not a markdown link, not
+ * part of `[[…]]`, and taken with the rest of its sentence, so the marker can
+ * go where it was meant to — after the full stop.
+ */
+const BARE = /\s?(?<!\[)\[(\d+)\](?![(\]])([^.!?…\n]*[.!?…]?)/g;
+
+/** Turn every bare `[N]` into the marker it should have been. */
+function normalise(text: string): string {
+  return text.replace(BARE, (_, id: string, rest: string) => `${rest}[[recall:${id}]]`);
+}
+
 /** The scheme the highlight travels under through the markdown renderer. */
 export const RECALL_SCHEME = "recall:";
 
@@ -28,7 +41,8 @@ function dropPartial(text: string): string {
   if (at === -1) return text;
   if (at > 0 && text[at - 1] === "[") at -= 1;
   const tail = text.slice(at).toLowerCase().replace(/\s+/g, "");
-  const partial = "[[recall:".startsWith(tail) || /^\[\[recall:\d+\]?$/.test(tail);
+  const partial =
+    "[[recall:".startsWith(tail) || /^\[\[recall:\d+\]?$/.test(tail) || /^\[\d+$/.test(tail);
   return partial ? text.slice(0, at) : text;
 }
 
@@ -64,7 +78,7 @@ function wrappable(span: string): boolean {
  * without recall in it.
  */
 export function markRecall(text: string): string {
-  const src = dropPartial(text);
+  const src = normalise(dropPartial(text));
   let out = "";
   let from = 0;
   for (const m of src.matchAll(MARKER)) {
@@ -103,5 +117,5 @@ export function recallSentences(text: string): { ideaId: number; sentence: strin
 
 /** A reply with every marker removed, for anywhere that cannot highlight. */
 export function stripRecall(text: string): string {
-  return dropPartial(text).replace(MARKER, "");
+  return normalise(dropPartial(text)).replace(MARKER, "");
 }

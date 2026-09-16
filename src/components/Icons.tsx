@@ -23,6 +23,16 @@ function Base(props: SVGProps<SVGSVGElement>) {
   );
 }
 
+/** A circling arrow — something is loading. Spun by CSS. */
+export function IconLoading(props: SVGProps<SVGSVGElement>) {
+  return (
+    <Base {...props}>
+      <path d="M20 12a8 8 0 1 1-2.34-5.66" />
+      <path d="M20 4v4h-4" />
+    </Base>
+  );
+}
+
 /** A speech bubble — the Think tab. */
 export function IconThink(props: SVGProps<SVGSVGElement>) {
   return (
@@ -214,6 +224,16 @@ export function IconSpeaker(props: SVGProps<SVGSVGElement>) {
   );
 }
 
+/** A circular arrow — ask the last question again for a new answer. */
+export function IconRemake(props: SVGProps<SVGSVGElement>) {
+  return (
+    <Base width="14" height="14" {...props}>
+      <path d="M20 12a8 8 0 1 1-2.34-5.66" />
+      <path d="M20 4v4h-4" />
+    </Base>
+  );
+}
+
 /** A clock — how long a session may sit quiet before it is filed. */
 export function IconClock(props: SVGProps<SVGSVGElement>) {
   return (
@@ -349,3 +369,4 @@ export function IconCheck(props: SVGProps<SVGSVGElement>) {
     </Base>
   );
 }
+

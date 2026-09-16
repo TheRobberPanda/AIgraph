@@ -30,6 +30,15 @@ const DIGESTING = [
   "comparing with what you said before",
 ];
 
+/** Nothing back for this long and the waiting words step aside for bare dots. */
+export const QUIET_MS = 4_000;
+
+/**
+ * Nothing back for this long and the wait is called off. Generous, because a
+ * local model reading a long folder can take a minute before its first word.
+ */
+export const STALL_MS = 120_000;
+
 function rotate(pool: string[], seed: number): string {
   return pool[seed % pool.length];
 }

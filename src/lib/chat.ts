@@ -190,6 +190,11 @@ export function rewindConversation(index: number): Promise<void> {
   return invoke("rewind_conversation", { index });
 }
 
+/** Answer one unanswered message, keeping everything said after it. */
+export function answerTurn(index: number, text: string): Promise<SentReply> {
+  return invoke<SentReply>("answer_turn", { index, text });
+}
+
 export type EndReason = "done" | "idle" | "app_closing";
 
 export interface Archived {

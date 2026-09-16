@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -16,8 +16,10 @@ import {
   IconMinimize,
   IconMaximize,
   IconClose,
+  IconLoading,
   IconSpeaker,
   IconStop,
+  IconRemake,
   IconCall,
   IconChevron,
   IconArchive,
@@ -65,11 +67,14 @@ import {
   applyUiScale,
   fitTopbar,
   getSettings,
+  installVoice,
+  onVoiceDownload,
   saveSettings,
+  voiceStatus,
 } from "./lib/settings";
 import Onboarding, { onboarded } from "./components/Onboarding";
 import Markdown from "./components/Markdown";
-import { thinkingMessage } from "./lib/waiting";
+import { QUIET_MS, STALL_MS, thinkingMessage } from "./lib/waiting";
 import {
   extractionProgress,
   extractNow,
@@ -112,6 +117,7 @@ import {
   endSession,
   onArchived,
   rewindConversation,
+  answerTurn,
   sendMessage,
   saveDraft,
   loadDraft,
@@ -293,11 +299,17 @@ export default function App() {
   const [draft, setDraft] = useState("");
   const undoDraft = useUndoable(draft, setDraft);
   const [streaming, setStreaming] = useState(false);
+  /** The turn a missing reply is being written for, in the middle of the chat. */
+  const [answering, setAnswering] = useState<number | null>(null);
   const [thinking, setThinking] = useState(false);
   // Reasoning models can think for a long time before emitting a single word of
   // reply. Counting the scratchpad gives the UI something honest to show, so a
   // slow model reads as working rather than frozen.
   const [thoughtChars, setThoughtChars] = useState(0);
+  /** Something came back from the model in the last few seconds. The waiting
+   *  words only show then — over a request nothing has answered yet, or one
+   *  that has gone quiet, a rotating phrase reads as progress that isn't. */
+  const [receiving, setReceiving] = useState(false);
   const [provider, setProvider] = useState<Selected | null>(null);  /** The first look for a model has finished, found one or not. */
   const [modelChecked, setModelChecked] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -327,8 +339,12 @@ export default function App() {
   const [turnMenu, setTurnMenu] = useState<{
     x: number;
     y: number;
+    /** The message's top edge, to flip the menu above it near the bottom. */
+    above?: number;
     index: number;
     text: string;
+    /** Mid-answer, or not sent yet: copying is the only thing that makes sense. */
+    copyOnly: boolean;
   } | null>(null);
   // Where this stretch of thinking gets filed. The backend is the source of
   // truth, since an idle timeout can archive without the UI involved.
@@ -389,6 +405,11 @@ export default function App() {
    *  saying, and fold the continuation into the message that triggered it
    *  rather than sending it as a second, separate one. */
   const interruptedRef = useRef(false);
+  /** Bumped per exchange, and on giving up on one — a request let go of can
+   *  still settle later, and must not touch the chat when it does. */
+  const exchangeRef = useRef(0);
+  /** When anything last came back from the model. */
+  const lastChunkRef = useRef(0);
   /** In a call right now. Never restored from settings — see the note where
    *  the rest of them are read. */
   const [callMode, setCallMode] = useState(false);
@@ -434,6 +455,42 @@ export default function App() {
   const [recoveredId, setRecoveredId] = useState<number | null>(null);
   /** Which message "Read aloud" was last pressed on, for its stop button. */
   const [readingTurn, setReadingTurn] = useState<number | null>(null);
+  /** Pressed, and the voice is still loading — it spins until speech starts. */
+  const [readLoading, setReadLoading] = useState(false);
+  /** A message "Read aloud" found no voice for, offering the download. */
+  const [voicePrompt, setVoicePrompt] = useState<{ turn: number; mb: number } | null>(null);
+  /** How far the voice download has got, while it runs. */
+  const [voiceFetch, setVoiceFetch] = useState<number | null>(null);
+
+  const readTurn = (i: number, text: string) => {
+    setVoicePrompt(null);
+    setReadingTurn(i);
+    setReadLoading(true);
+    void speak(text, voiceKind === "neural").then(async (result) => {
+      setReadLoading(false);
+      if (result !== "no-voice") return;
+      const s = await voiceStatus().catch(() => null);
+      if (s && !s.installed) setVoicePrompt({ turn: i, mb: s.download_mb });
+    });
+  };
+
+  const downloadVoice = (i: number, text: string) => {
+    setVoiceFetch(0);
+    let unlisten: (() => void) | undefined;
+    void onVoiceDownload((p) =>
+      setVoiceFetch(Math.round((p.received / (p.total || 1)) * 100)),
+    ).then((u) => (unlisten = u));
+    installVoice()
+      .then(() => {
+        setVoicePrompt(null);
+        readTurn(i, text);
+      })
+      .catch(() => {})
+      .finally(() => {
+        unlisten?.();
+        setVoiceFetch(null);
+      });
+  };
 
   // Messages written with no model to answer them. Kept in local storage so
   // a restart before a model turns up does not lose them.
@@ -623,9 +680,41 @@ export default function App() {
 
   useEffect(() => {
     if (!streaming) return;
-    const id = setInterval(() => setWaitTick((n) => n + 1), 3500);
-    return () => clearInterval(id);
+    const tick = setInterval(() => setWaitTick((n) => n + 1), 3500);
+    const watch = setInterval(() => {
+      const quiet = Date.now() - lastChunkRef.current;
+      if (quiet > QUIET_MS) setReceiving(false);
+      if (quiet > STALL_MS) giveUpWaiting();
+    }, 1000);
+    return () => {
+      clearInterval(tick);
+      clearInterval(watch);
+    };
   }, [streaming]);
+
+  /**
+   * A model that has gone silent for too long — a local server that died, a
+   * request lost on the way — would otherwise leave the chat "answering"
+   * forever with Send locked. It is told to stop, and the exchange is let go
+   * of here rather than whenever (if ever) its request settles.
+   */
+  function giveUpWaiting() {
+    const ex = activeExchangeRef.current;
+    exchangeRef.current++;
+    void stopGeneration().catch(() => {});
+    streamingRef.current = false;
+    activeExchangeRef.current = null;
+    interruptedRef.current = false;
+    setStreaming(false);
+    setThinking(false);
+    setReceiving(false);
+    setTurns((t) => {
+      const last = t[t.length - 1];
+      return last?.role === "assistant" && !last.content ? t.slice(0, -1) : t;
+    });
+    if (ex) failedRef.current = ex.text;
+    setError("The model stopped answering, so the wait was called off. Send it again to retry.");
+  }
 
   /**
    * Starting to talk again takes the countdown back.
@@ -956,9 +1045,50 @@ export default function App() {
     await sendText(asked.content, false, at);
   }
 
+  /**
+   * Answer a message that never got one — a reply that failed, came back
+   * empty, or was never saved with the session. Anything said after it stays:
+   * the answer is slotted in between.
+   */
+  async function generateMissing(at: number) {
+    const asked = turns[at];
+    if (streaming || answering !== null || asked?.role !== "user") return;
+    if (!provider) {
+      setError("No model is loaded. Pick one and try again.");
+      setShowModels(true);
+      return;
+    }
+    stopSpeaking();
+    if (turns.slice(at + 1).some((x) => x.content)) {
+      setError(null);
+      setAnswering(at);
+      try {
+        const { reply, timing } = await answerTurn(at, asked.content);
+        const answer = { role: "assistant" as const, content: parseReply(reply).text, timing };
+        setTurns((t) => {
+          if (t[at]?.content !== asked.content) return t;
+          const next = [...t];
+          if (next[at + 1]?.role === "assistant" && !next[at + 1].content) next[at + 1] = answer;
+          else next.splice(at + 1, 0, answer);
+          return next;
+        });
+      } catch (e) {
+        setError(String(e));
+      } finally {
+        setAnswering(null);
+      }
+      return;
+    }
+    // No live conversation yet (a freshly opened one) is fine: nothing to drop.
+    await rewindConversation(at).catch(() => {});
+    await sendText(asked.content, false, at);
+  }
+
   /** `from`, when given, is where this exchange goes — the turns from there on are replaced. */
   async function sendText(text: string, resend = false, from?: number, retried = false) {
-    if (!text || streaming) return;
+    // Not while a reply is being slotted in above: it would land at an index
+    // this exchange had already moved.
+    if (!text || streaming || answering !== null) return;
     // No model yet: kept on screen as written, and sent once there is one.
     // Pressing Send used to do nothing here, and then only raise an error.
     if (!provider) {
@@ -976,8 +1106,11 @@ export default function App() {
     rawReply.current = "";
     streamingRef.current = true;
     interruptedRef.current = false;
+    const mine = ++exchangeRef.current;
+    lastChunkRef.current = Date.now();
     setStreaming(true);
     setThinking(false);
+    setReceiving(false);
     setThoughtChars(0);
     // A resend takes the place of the message that failed rather than
     // repeating it: the backend already took that one back, and a second copy
@@ -999,7 +1132,9 @@ export default function App() {
           // Talked over: the model is still writing, but nothing more of it
           // reaches the screen or the speakers from here — `finally` below
           // unwinds the whole exchange once this settles.
-          if (interruptedRef.current) return;
+          if (interruptedRef.current || exchangeRef.current !== mine) return;
+          lastChunkRef.current = Date.now();
+          setReceiving(true);
           setThinking(false);
           setTurns((t) => {
             const next = [...t];
@@ -1031,12 +1166,16 @@ export default function App() {
         // in front of the user's own is exactly backwards for this app. Only the
         // fact that it is thinking, and roughly how long, is surfaced.
         (chunk) => {
-          if (interruptedRef.current) return;
+          if (interruptedRef.current || exchangeRef.current !== mine) return;
+          lastChunkRef.current = Date.now();
+          setReceiving(true);
           setThinking(true);
           setThoughtChars((n) => n + chunk.length);
         },
       );
 
+      // Given up on while it was quiet; the chat has already moved on.
+      if (exchangeRef.current !== mine) return;
       if (reasoning_on) notify(REASONING_TURNED_ON);
       if (interruptedRef.current) {
         // Unwound below, in `finally` — nothing here should still act on a
@@ -1070,7 +1209,7 @@ export default function App() {
         }
       }
     } catch (e) {
-      if (!interruptedRef.current) {
+      if (!interruptedRef.current && exchangeRef.current === mine) {
         // A model that will not answer with reasoning off gets it switched on
         // and is asked again, once — below, after this attempt has settled.
         if (!retried && wantsReasoning(String(e))) refusedWithoutReasoning = e;
@@ -1081,23 +1220,28 @@ export default function App() {
         setTurns((t) => t.slice(0, -1));
       }
     } finally {
-      streamingRef.current = false;
-      setStreaming(false);
-      if (interruptedRef.current) {
-        interruptedRef.current = false;
-        const ex = activeExchangeRef.current;
-        activeExchangeRef.current = null;
-        if (ex) unwindInterrupted(ex);
-      } else {
-        activeExchangeRef.current = null;
-        // Whatever was said while it was answering goes now.
-        if (queuedRef.current) {
-          queuedRef.current = false;
-          if (heardRef.current.trim()) flushCall();
+      // Given up on already, and everything below done then — doing it again
+      // now would end whatever exchange has started since.
+      if (exchangeRef.current === mine) {
+        streamingRef.current = false;
+        setStreaming(false);
+        if (interruptedRef.current) {
+          interruptedRef.current = false;
+          const ex = activeExchangeRef.current;
+          activeExchangeRef.current = null;
+          if (ex) unwindInterrupted(ex);
+        } else {
+          activeExchangeRef.current = null;
+          // Whatever was said while it was answering goes now.
+          if (queuedRef.current) {
+            queuedRef.current = false;
+            if (heardRef.current.trim()) flushCall();
+          }
         }
+        setThinking(false);
+        setReceiving(false);
+        inputRef.current?.focus();
       }
-      setThinking(false);
-      inputRef.current?.focus();
     }
     if (refusedWithoutReasoning !== null) {
       const on = await enableReasoningFor(refusedWithoutReasoning).catch(() => false);
@@ -1644,34 +1788,86 @@ export default function App() {
           // would stop where the text happened to have got to.
           const readable = !!t.content && !t.queued && !(streaming && i === turns.length - 1);
           const reading = readable && readingTurn === i && talking;
+          const loadingVoice = readable && readingTurn === i && readLoading && !talking;
+          // A sent message with no answer after it: the next turn is another
+          // message of the user's, an empty reply, or nothing at all.
+          const after = turns[i + 1];
+          const unanswered =
+            t.role === "user" &&
+            !t.queued &&
+            !(streaming && i >= turns.length - 2) &&
+            // The error banner already says it failed and offers to resend.
+            !(error && !after) &&
+            (!after || (after.role === "user" && !after.queued) ||
+              (after.role === "assistant" && !after.content));
+          // An empty reply is replaced by the note, not shown as a blank turn.
+          if (t.role === "assistant" && !t.content && !(streaming && i === turns.length - 1)) {
+            return null;
+          }
+          const missing = unanswered && (
+            <div className="turn assistant missing-reply" key={`missing-${i}`}>
+              {answering === i ? (
+                <span className="thinking">
+                  Writing the missing reply
+                  <span className="dots" />
+                </span>
+              ) : (
+                <>
+                  No reply was generated for this message.
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={streaming || answering !== null}
+                    onClick={() => void generateMissing(i)}
+                  >
+                    Generate reply
+                  </button>
+                </>
+              )}
+            </div>
+          );
           return (
+          <Fragment key={i}>
           <div
-            key={i}
             className={`turn ${t.role}${t.queued ? " queued" : ""}${readable ? " has-read" : ""}`}
             onContextMenu={(e) => {
-              // A queued message is not in the conversation yet, so deleting
-              // or rewinding to it has nothing on the backend to act on.
-              if (streaming || t.queued) return;
+              // A queued message is not in the conversation yet, and one being
+              // answered is mid-exchange, so deleting or rewinding either has
+              // nothing settled on the backend to act on. Copying still does.
+              const copyOnly = streaming || !!t.queued;
+              if (copyOnly && !t.content) return;
               e.preventDefault();
-              setTurnMenu({ x: e.clientX, y: e.clientY, index: i, text: t.content });
+              // Opened under the message rather than at the pointer, so it
+              // reads as belonging to that message. A message taller than the
+              // window has no bottom edge in view; there the pointer is used.
+              const box = e.currentTarget.getBoundingClientRect();
+              const under = box.bottom + 4 <= window.innerHeight;
+              setTurnMenu({
+                x: under ? box.left : e.clientX,
+                y: under ? box.bottom + 4 : e.clientY,
+                above: under ? box.top : undefined,
+                index: i,
+                text: t.content,
+                copyOnly,
+              });
             }}
           >
             {readable && (
               <button
-                className={reading ? "turn-read on" : "turn-read"}
-                data-tip={reading ? "Stop reading" : "Read aloud"}
-                aria-label={reading ? "Stop reading" : "Read aloud"}
+                className={loadingVoice ? "turn-read loading" : reading ? "turn-read on" : "turn-read"}
+                data-tip={loadingVoice ? "Loading the voice…" : reading ? "Stop reading" : "Read aloud"}
+                aria-label={loadingVoice ? "Loading the voice — click to cancel" : reading ? "Stop reading" : "Read aloud"}
                 onClick={() => {
-                  if (reading) {
+                  if (reading || loadingVoice) {
                     stopSpeaking();
                     setReadingTurn(null);
+                    setReadLoading(false);
                   } else {
-                    setReadingTurn(i);
-                    speak(t.content, voiceKind === "neural");
+                    readTurn(i, t.content);
                   }
                 }}
               >
-                {reading ? <IconStop /> : <IconSpeaker />}
+                {loadingVoice ? <IconLoading /> : reading ? <IconStop /> : <IconSpeaker />}
               </button>
             )}
             {/* The user's own words stay verbatim — they are what quotes get
@@ -1680,6 +1876,23 @@ export default function App() {
               <Markdown>{t.content}</Markdown>
             ) : (
               t.content
+            )}
+            {voicePrompt?.turn === i && (
+              <span className="queued-note">
+                {voiceFetch !== null ? (
+                  <>Downloading the voice… {voiceFetch}%</>
+                ) : (
+                  <>
+                    There is no voice to read this with.
+                    <button className="btn" onClick={() => downloadVoice(i, t.content)}>
+                      Download the voice · {voicePrompt.mb}MB
+                    </button>
+                    <button className="btn" onClick={() => setVoicePrompt(null)}>
+                      Not now
+                    </button>
+                  </>
+                )}
+              </span>
             )}
             {t.queued && (
               <span className="queued-note">
@@ -1711,16 +1924,18 @@ export default function App() {
               i === turns.length - 1 &&
               turns[i - 1]?.role === "user" && (
                 <button
-                  className="btn remake"
+                  type="button"
+                  className="remake"
                   data-tip="Ask the same thing again and replace this answer"
+                  aria-label="Remake this answer"
                   onClick={() => void remake()}
                 >
-                  Remake
+                  <IconRemake />
                 </button>
               )}
             {t.role === "assistant" && !t.content && streaming && (
               <span className="thinking">
-                {thinking ? "thinking" : thinkingMessage(waitTick)}
+                {receiving && (thinking ? "thinking" : thinkingMessage(waitTick))}
                 <span className="dots" />
                 {thinking && thoughtChars > 0 && (
                   <span className="thought-size"> · {thoughtChars} chars</span>
@@ -1728,6 +1943,8 @@ export default function App() {
               </span>
             )}
           </div>
+          {missing}
+          </Fragment>
           );
         })}
 
@@ -1735,6 +1952,7 @@ export default function App() {
           <ContextMenu
             x={turnMenu.x}
             y={turnMenu.y}
+            above={turnMenu.above}
             onClose={() => setTurnMenu(null)}
             items={[
               {
@@ -1743,26 +1961,30 @@ export default function App() {
                 label: "Copy",
                 onSelect: () => void navigator.clipboard.writeText(turnMenu.text),
               },
-              {
-                // Useful for a long answer half-heard in a call, and the only
-                // way to hear one again at all.
-                label: "Read it aloud",
-                onSelect: () => speak(turnMenu.text, voiceKind === "neural"),
-              },
-              {
-                label: "Delete this message",
-                danger: true,
-                onSelect: () => setTurnAction({ index: turnMenu.index, kind: "delete" }),
-              },
-              ...(turnMenu.index < turns.length - 1
-                ? [
+              ...(turnMenu.copyOnly
+                ? []
+                : [
                     {
-                      label: "Go back to before this message",
-                      onSelect: () =>
-                        setTurnAction({ index: turnMenu.index, kind: "rewind" as const }),
+                      // Useful for a long answer half-heard in a call, and the
+                      // only way to hear one again at all.
+                      label: "Read it aloud",
+                      onSelect: () => readTurn(turnMenu.index, turnMenu.text),
                     },
-                  ]
-                : []),
+                    {
+                      label: "Delete this message",
+                      danger: true,
+                      onSelect: () => setTurnAction({ index: turnMenu.index, kind: "delete" }),
+                    },
+                    ...(turnMenu.index < turns.length - 1
+                      ? [
+                          {
+                            label: "Go back to before this message",
+                            onSelect: () =>
+                              setTurnAction({ index: turnMenu.index, kind: "rewind" as const }),
+                          },
+                        ]
+                      : []),
+                  ]),
             ]}
           />
         )}
@@ -1865,15 +2087,26 @@ export default function App() {
           )}
           <span className="spacer" />
 
-          <button
-            className="btn btn-send grow"
-            onClick={() => void send()}
-            disabled={!draft.trim() || streaming}
-            data-tip={tr("chat_send_tip")}
-          >
-            <IconSend />
-            <span className="btn-label">Send</span>
-          </button>
+          {streaming ? (
+            <button
+              className="btn grow"
+              data-tip="Stop and keep what has arrived"
+              onClick={() => void stopGeneration().catch(() => {})}
+            >
+              <IconStop />
+              <span className="btn-label">Stop</span>
+            </button>
+          ) : (
+            <button
+              className="btn btn-send grow"
+              onClick={() => void send()}
+              disabled={!draft.trim()}
+              data-tip={tr("chat_send_tip")}
+            >
+              <IconSend />
+              <span className="btn-label">Send</span>
+            </button>
+          )}
           {turns.length > 0 && (
             <button
               className="btn"

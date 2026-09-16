@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { askClear, askLoad, askSend, onAskToken } from "../lib/ask";
+import { askClear, askLoad, askSend, onAskReasoning, onAskToken } from "../lib/ask";
+import { STALL_MS } from "../lib/waiting";
 import { stopGeneration, type Packed } from "../lib/compose";
 import { getSettings, onSettingsChanged, saveSettings, type Preset } from "../lib/settings";
 import { REASONING_REFUSED, wantsReasoning } from "../lib/chat";
@@ -44,6 +45,11 @@ export default function Ask({ initialFolder }: { initialFolder: number }) {
   const [newName, setNewName] = useState("");
   const [newPrompt, setNewPrompt] = useState("");
   const endRef = useRef<HTMLDivElement>(null);
+  /** When anything last came back, for noticing a model that has gone quiet. */
+  const lastChunk = useRef(0);
+  /** Bumped per question, and on giving up — a request let go of can still
+   *  settle later, and must not touch the page when it does. */
+  const exchange = useRef(0);
 
   useEffect(() => {
     void listFolders().then(setFolders).catch(() => {});
@@ -66,18 +72,38 @@ export default function Ask({ initialFolder }: { initialFolder: number }) {
   }, [folder]);
 
   useEffect(() => {
-    const p = onAskToken((text) =>
+    const p = onAskToken((text) => {
+      lastChunk.current = Date.now();
       setThread((t) => {
         if (t.length === 0) return t;
         const next = [...t];
         next[next.length - 1] = { ...next[next.length - 1], answer: next[next.length - 1].answer + text };
         return next;
-      }),
-    );
+      });
+    });
+    const r = onAskReasoning(() => {
+      lastChunk.current = Date.now();
+    });
     return () => {
       void p.then((un) => un());
+      void r.then((un) => un());
     };
   }, []);
+
+  // A model that has gone silent — a local server that died, a request lost
+  // on the way — would otherwise leave the page waiting with the box locked.
+  useEffect(() => {
+    if (!busy) return;
+    const id = setInterval(() => {
+      if (Date.now() - lastChunk.current < STALL_MS) return;
+      exchange.current++;
+      void stopGeneration().catch(() => {});
+      setBusy(false);
+      setThread((t) => (t.length > 0 && !t[t.length - 1].answer ? t.slice(0, -1) : t));
+      setError("The model stopped answering, so the wait was called off. Ask again to retry.");
+    }, 1000);
+    return () => clearInterval(id);
+  }, [busy]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -86,6 +112,8 @@ export default function Ask({ initialFolder }: { initialFolder: number }) {
   const ask = useCallback(async (question: string) => {
     const text = question.trim();
     if (!text) return;
+    const mine = ++exchange.current;
+    lastChunk.current = Date.now();
     setError(null);
     setBusy(true);
     setDraft("");
@@ -93,6 +121,7 @@ export default function Ask({ initialFolder }: { initialFolder: number }) {
     let retry = false;
     try {
       const reply = await askSend(text);
+      if (exchange.current !== mine) return;
       // The whole reply, in place of what streamed: a stop keeps what had
       // arrived, and this is that, exactly.
       setThread((t) => {
@@ -101,6 +130,7 @@ export default function Ask({ initialFolder }: { initialFolder: number }) {
         return next;
       });
     } catch (e) {
+      if (exchange.current !== mine) return;
       retry = await enableReasoningFor(e).catch(() => false);
       if (!retry) {
         failed.current = text;
@@ -108,7 +138,7 @@ export default function Ask({ initialFolder }: { initialFolder: number }) {
       }
       setThread((t) => t.slice(0, -1));
     } finally {
-      setBusy(false);
+      if (exchange.current === mine) setBusy(false);
     }
     if (retry) void ask(text);
   }, []);

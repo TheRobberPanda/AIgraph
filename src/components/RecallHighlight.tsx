@@ -27,8 +27,9 @@ const CARD_WIDTH = 416;
  *  up to 220 bytes a side, which pushed a long quote below the frame's crop. */
 const CONTEXT_CHARS = 90;
 
-/** The end of `text` nearest the quote, cut back to a whole word. */
-function nearEnd(text: string, side: "before" | "after"): string {
+/** The end of `text` nearest the quote, cut back to a whole word. Shared with
+ *  the settling view, which shows the same cropped-screenshot frame. */
+export function nearEnd(text: string, side: "before" | "after"): string {
   const t = text.trim();
   if (t.length <= CONTEXT_CHARS) return t;
   if (side === "before") {

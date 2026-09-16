@@ -123,7 +123,21 @@ CREATE TABLE IF NOT EXISTS relations (
     resolved_at TEXT,
     -- How both stand, in the person's words, when they said.
     resolution  TEXT,
+    -- The longer account of the clash shown when settling it. Asked for once.
+    explanation TEXT,
     UNIQUE (idea_a, idea_b, kind)
+);
+
+-- What was added to an idea while settling a contradiction: a reword kept
+-- beside the claim rather than over it, or the statement that made both sides
+-- stand. The claim itself is never touched, so the quote still matches it.
+CREATE TABLE IF NOT EXISTS addenda (
+    id          INTEGER PRIMARY KEY,
+    idea_id     INTEGER NOT NULL REFERENCES ideas(id) ON DELETE CASCADE,
+    text        TEXT NOT NULL,
+    kind        TEXT NOT NULL CHECK (kind IN ('reword','resolution')),
+    relation_id INTEGER REFERENCES relations(id) ON DELETE CASCADE,
+    created_at  TEXT NOT NULL
 );
 
 -- Nudges on a whole conversation, as distinct from a single idea.
@@ -371,6 +385,21 @@ pub fn migrate(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
         // dismissal, and none of those comes with words.
         conn.execute_batch("ALTER TABLE relations ADD COLUMN resolution TEXT;")?;
     }
+    if !relation_cols.iter().any(|c| c == "explanation") {
+        conn.execute_batch("ALTER TABLE relations ADD COLUMN explanation TEXT;")?;
+    }
+    // Created here as well as in the schema so an older database gains it.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS addenda (
+             id          INTEGER PRIMARY KEY,
+             idea_id     INTEGER NOT NULL REFERENCES ideas(id) ON DELETE CASCADE,
+             text        TEXT NOT NULL,
+             kind        TEXT NOT NULL CHECK (kind IN ('reword','resolution')),
+             relation_id INTEGER REFERENCES relations(id) ON DELETE CASCADE,
+             created_at  TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_addenda_idea ON addenda(idea_id);",
+    )?;
 
     let session_cols_ai: Vec<String> = conn
         .prepare("SELECT name FROM pragma_table_info('sessions')")?

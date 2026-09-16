@@ -259,9 +259,7 @@ pub async fn startup(app: tauri::AppHandle, state: State<'_, AppState>) -> Resul
             .iter()
             .any(|s| s.kind == choice.kind && s.models.iter().any(|m| m.id == choice.model));
         if still_there {
-            if let Some(a) = set_active(&state, choice.kind, &choice.host, &choice.model).await {
-                announce_archived(&app, &a);
-            }
+            set_active(&state, choice.kind, &choice.host, &choice.model).await;
             if let Some(ex) = &saved.extraction {
                 *state.extractor.lock().await = Some(Extractor {
                     provider: detect::extractor(ex.kind, &ex.host, &ex.model),
@@ -288,9 +286,7 @@ pub async fn startup(app: tauri::AppHandle, state: State<'_, AppState>) -> Resul
     let selected = match detect::obvious_choice(&servers) {
         Some((server, model)) => {
             let (kind, host, id) = (server.kind, server.host.clone(), model.id.clone());
-            if let Some(a) = set_active(&state, kind, &host, &id).await {
-                announce_archived(&app, &a);
-            }
+            set_active(&state, kind, &host, &id).await;
             // Written down, not just applied. Leaving the file naming a server
             // that is gone means every later save tries to go back to it.
             remember_choice(&state, kind, &host, &id).await;
@@ -304,15 +300,12 @@ pub async fn startup(app: tauri::AppHandle, state: State<'_, AppState>) -> Resul
 
 #[tauri::command]
 pub async fn select_provider(
-    app: tauri::AppHandle,
     state: State<'_, AppState>,
     kind: LocalKind,
     host: String,
     model: String,
 ) -> Result<Selected, String> {
-    if let Some(a) = set_active(&state, kind, &host, &model).await {
-        announce_archived(&app, &a);
-    }
+    set_active(&state, kind, &host, &model).await;
     remember_choice(&state, kind, &host, &model).await;
     Ok(Selected { kind, label: kind.label().to_string(), model })
 }
@@ -333,44 +326,12 @@ async fn remember_choice(state: &State<'_, AppState>, kind: LocalKind, host: &st
 
 /// Make a model the one answering.
 ///
-/// Returns the conversation it filed on the way, if switching models ended
-/// one — the caller has to tell the window, which is still showing it.
-async fn set_active(
-    state: &State<'_, AppState>,
-    kind: LocalKind,
-    host: &str,
-    model: &str,
-) -> Option<Archived> {
-    // The same model again is not a switch. `startup` runs every time the
-    // model picker opens or closes, and this used to start a clean
-    // conversation each time — throwing away the one on screen without a
-    // word, while the window went on showing it. The next reply then landed
-    // in the empty one and was filed alone, with nothing the person said in
-    // it to take an idea from.
-    let same = state
-        .active
-        .lock()
-        .await
-        .as_ref()
-        .map(|a| a.kind == kind && a.model == model)
-        .unwrap_or(false);
-
-    // A real switch still starts clean, so a transcript is written by one
-    // model — but what was being said is filed first, never dropped.
-    let mut archived = None;
-    let mut keep = same;
-    if !same {
-        match end_session_inner(state, EndReason::Done).await {
-            Ok(a) => archived = a,
-            Err(e) => {
-                // Could not be written. Keeping it under the new model is
-                // better than losing it to a model change.
-                tracing::warn!(error = %e, "could not file the conversation before switching models");
-                keep = true;
-            }
-        }
-    }
-
+/// The conversation on screen carries on under it. Switching used to file the
+/// conversation and start a clean one, so a transcript was written by one
+/// model — but the window then cleared, and what had just been said (a reply
+/// stopped half way, say, to ask another model instead) vanished from the
+/// chat the moment the other model was picked.
+async fn set_active(state: &State<'_, AppState>, kind: LocalKind, host: &str, model: &str) {
     *state.active.lock().await = Some(Active {
         provider: detect::chat_provider(kind, host, model),
         kind,
@@ -387,23 +348,11 @@ async fn set_active(
             model: model.to_string(),
         });
     }
-    let kept = {
-        let mut convo = state.conversation.lock().await;
-        match convo.as_mut() {
-            Some(c) if keep => {
-                c.set_model(model);
-                true
-            }
-            _ => {
-                *convo = Some(Conversation::new(model));
-                false
-            }
-        }
-    };
-    if !kept {
-        *state.session.lock().await = None;
+    let mut convo = state.conversation.lock().await;
+    match convo.as_mut() {
+        Some(c) => c.set_model(model),
+        None => *convo = Some(Conversation::new(model)),
     }
-    archived
 }
 
 /// How many idea titles the chat is handed. Past a few hundred this stops
@@ -763,6 +712,64 @@ fn log_timing(t: &ReplyTiming, prep_ms: u64, call_mode: bool, reasoning: bool) {
         slowest,
         "reply timing"
     );
+}
+
+/// Answer one message that never got a reply, leaving everything said after
+/// it in place.
+///
+/// The model sees the conversation only up to that message, and the answer is
+/// slotted in right after it. Nothing is streamed to the window: the tokens
+/// events belong to whatever is at the bottom of the chat, not to a turn in
+/// the middle of it.
+#[tauri::command]
+pub async fn answer_turn(
+    state: State<'_, AppState>,
+    index: usize,
+    text: String,
+) -> Result<SentReply, String> {
+    let started = std::time::Instant::now();
+    let provider = {
+        let active = state.active.lock().await;
+        active.as_ref().ok_or("no model selected yet")?.provider.clone()
+    };
+    let (call_mode, reasoning, stance, answer_styles) = {
+        let s = state.settings.lock().await;
+        (s.call_mode, s.reasoning, s.chat_stance, s.answer_styles.clone())
+    };
+    let (at, request) = {
+        let mut guard = state.conversation.lock().await;
+        let convo = guard.as_mut().ok_or("no conversation")?;
+        convo.set_call_mode(call_mode);
+        convo.set_stance(stance);
+        convo.set_reasoning(reasoning);
+        convo.set_answer_styles(answer_styles);
+        let at = convo.ensure_user_at(index, &text);
+        (at, convo.request_through(at))
+    };
+    persist_live(&state, None).await;
+
+    let reply = provider
+        .chat_stream(&request, &|_: ChunkKind, _: &str| {})
+        .await
+        .map_err(|e| e.to_string())?;
+    let archived = crate::chat::strip_markers(&reply);
+    {
+        let mut guard = state.conversation.lock().await;
+        let answered = guard.as_mut().is_some_and(|c| c.answer_at(at, &text, &archived));
+        if !answered {
+            return Err("The conversation changed while this reply was being written, \
+                        so the reply was not added to it."
+                .into());
+        }
+    }
+    persist_live(&state, None).await;
+    let timing = ReplyTiming {
+        total_ms: started.elapsed().as_millis() as u64,
+        reply_chars: reply.chars().count(),
+        system_chars: request.system.as_ref().map(|s| s.chars().count()).unwrap_or(0),
+        ..Default::default()
+    };
+    Ok(SentReply { reply, timing, reasoning_on: false })
 }
 
 /// Remove one turn from the conversation still being had, without touching
@@ -2021,40 +2028,91 @@ pub async fn unresolve_relation(
 
 /// Why two ideas cannot both stand, for the settling view.
 ///
-/// The reason recorded when the link was drawn, where there is one. Links
-/// drawn before reasons were kept have none, and settling two claims without
-/// being told what is wrong between them means finding the conflict yourself
-/// — so the extraction model is asked, once, and its answer kept on the link.
+/// Longer than the one-line reason reconciliation records: that one is sized
+/// for a hover, and settling a pair means deciding which of your own sentences
+/// survives. So the extraction model is asked once — given both claims, the
+/// words each was said in, and the short reason if there is one — for a
+/// paragraph naming where exactly they collide, and the answer is kept on the
+/// link. The short reason is shown meanwhile, and stands if there is no model.
 #[tauri::command]
 pub async fn explain_contradiction(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     relation_id: i64,
 ) -> Result<String, String> {
-    let (a, b, reasoning) =
-        state.store.lock().await.contradiction_pair(relation_id).map_err(|e| e.to_string())?;
-    if let Some(why) = reasoning.filter(|r| !r.trim().is_empty()) {
-        return Ok(why);
-    }
+    let (a, b, reasoning, said_a, said_b) = {
+        let store = state.store.lock().await;
+        if let Some(long) = store
+            .contradiction_explanation(relation_id)
+            .map_err(|e| e.to_string())?
+            .filter(|t| !t.trim().is_empty())
+        {
+            return Ok(long);
+        }
+        let (a, b, reasoning) = store.contradiction_pair(relation_id).map_err(|e| e.to_string())?;
+        let (ia, ib) = store.relation_ideas(relation_id).map_err(|e| e.to_string())?;
+        let said_a = store.first_quote(ia).map_err(|e| e.to_string())?;
+        let said_b = store.first_quote(ib).map_err(|e| e.to_string())?;
+        (a, b, reasoning.filter(|r| !r.trim().is_empty()), said_a, said_b)
+    };
 
+    // Without a model the short reason is still better than nothing.
     let model = {
         let guard = state.extractor.lock().await;
-        guard.as_ref().ok_or("no extraction model selected")?.provider.clone()
+        match guard.as_ref() {
+            Some(m) => m.provider.clone(),
+            None => return reasoning.ok_or_else(|| "no extraction model selected".into()),
+        }
     };
+    let side_a = crate::extract::clash::Side { claim: &a, said: said_a.as_deref() };
+    let side_b = crate::extract::clash::Side { claim: &b, said: said_b.as_deref() };
     let why =
-        crate::extract::clash::run(model.as_ref(), &a, &b).await.map_err(|e| e.to_string())?;
-    if why.is_empty() {
-        return Err("the model could not say what the conflict is".into());
-    }
+        match crate::extract::clash::run(model.as_ref(), &side_a, &side_b, reasoning.as_deref())
+            .await
+        {
+            Ok(why) if !why.is_empty() => why,
+            Ok(_) | Err(_) if reasoning.is_some() => return Ok(reasoning.unwrap_or_default()),
+            Ok(_) => return Err("the model could not say what the conflict is".into()),
+            Err(e) => return Err(e.to_string()),
+        };
 
-    state
-        .store
-        .lock()
-        .await
-        .set_relation_reasoning(relation_id, &why)
-        .map_err(|e| e.to_string())?;
+    {
+        let mut store = state.store.lock().await;
+        store.set_contradiction_explanation(relation_id, &why).map_err(|e| e.to_string())?;
+        // The one-line reason the map's hover shows, for links drawn without.
+        if reasoning.is_none() {
+            let _ = store.set_relation_reasoning(relation_id, &why);
+        }
+    }
     let _ = app.emit("ideas:changed", ());
     Ok(why)
+}
+
+/// Add to one side of a contradiction instead of rewriting it, and settle it.
+///
+/// The claim stays as it was said, so its quote still matches; what the
+/// person adds is kept beside it and shown in brackets wherever it is listed.
+#[tauri::command]
+pub async fn amend_idea(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    idea_id: i64,
+    text: String,
+    relation_id: Option<i64>,
+) -> Result<(), String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("nothing to add".into());
+    }
+    {
+        let mut store = state.store.lock().await;
+        store.add_addendum(idea_id, text, "reword", relation_id).map_err(|e| e.to_string())?;
+        if let Some(rel) = relation_id {
+            store.resolve_relation(rel, None).map_err(|e| e.to_string())?;
+        }
+    }
+    let _ = app.emit("ideas:changed", ());
+    Ok(())
 }
 
 /// Reword an idea by hand.
@@ -2773,15 +2831,22 @@ pub async fn book_check(
     Ok(reply.notes)
 }
 
-/// The written chapters, as one markdown file.
+/// The written chapters, as one markdown file or typeset as a printed book.
+///
+/// `format` is `pdf` or `markdown`, markdown when absent.
 #[tauri::command]
 pub async fn book_export(
     state: State<'_, AppState>,
     folder: Option<i64>,
     path: String,
+    format: Option<String>,
 ) -> Result<(), String> {
     let project = crate::writer::load(&crate::writer::path_for(&state.data_dir, folder));
-    std::fs::write(&path, crate::writer::markdown(&project)).map_err(|e| format!("{path}: {e}"))
+    let bytes = match format.as_deref() {
+        Some("pdf") => crate::writer::typeset::render(&project)?,
+        _ => crate::writer::markdown(&project).into_bytes(),
+    };
+    std::fs::write(&path, bytes).map_err(|e| format!("{path}: {e}"))
 }
 
 /// Set a folder's ideas as a book and write it to `path`.
@@ -3789,9 +3854,7 @@ pub async fn save_settings(
     // and the next message failed against a host nobody had chosen.
     if settings.chat != previous.chat {
         if let Some(choice) = &settings.chat {
-            if let Some(a) = set_active(&state, choice.kind, &choice.host, &choice.model).await {
-                announce_archived(&app, &a);
-            }
+            set_active(&state, choice.kind, &choice.host, &choice.model).await;
         }
     }
 
@@ -3854,9 +3917,7 @@ pub async fn choose_model(
 
     match role.as_str() {
         "chat" => {
-            if let Some(a) = set_active(&state, kind, &host, &model).await {
-                announce_archived(&app, &a);
-            }
+            set_active(&state, kind, &host, &model).await;
         }
         _ => {
             *state.extractor.lock().await = Some(Extractor {

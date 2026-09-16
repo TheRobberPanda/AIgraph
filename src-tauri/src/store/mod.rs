@@ -98,6 +98,20 @@ pub struct StoredIdea {
     pub evidence: Vec<StoredEvidence>,
     pub strong: Vec<String>,
     pub weak: Vec<String>,
+    /// What settling a contradiction added beside the claim.
+    pub addenda: Vec<Addendum>,
+}
+
+/// A note kept beside a claim, from settling a contradiction.
+#[derive(Debug, Clone, Serialize)]
+pub struct Addendum {
+    pub id: i64,
+    pub text: String,
+    /// `reword` — said about this idea alone; `resolution` — what made it and
+    /// the idea it clashed with both stand.
+    pub kind: String,
+    /// The other side of the contradiction this came from, when it still exists.
+    pub other_claim: Option<String>,
 }
 
 /// An idea a re-read left without evidence. Kept, not shown as a live idea.
@@ -263,6 +277,7 @@ pub struct IdeaView {
     /// the idea's own file has never mentioned them, which is the one place
     /// somebody reading the idea would want to know.
     pub contradictions: Vec<Contradiction>,
+    pub addenda: Vec<Addendum>,
 }
 
 /// An answer to one of the AI's notes, and what it was read back as.
@@ -447,6 +462,10 @@ pub struct GraphNode {
     /// Moons only: the answer this node is. The idea it hangs from is in
     /// `idea_id`, so opening a moon opens the file that holds its dispute.
     pub answer_id: Option<i64>,
+    /// Bridges only: the two ideas whose contradiction it settled. It sits
+    /// between them and belongs to no conversation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub between: Option<(i64, i64)>,
     /// What the idea is about. Empty for conversations.
     pub category: String,
     /// When a conversation happened. Empty for ideas.
@@ -996,6 +1015,7 @@ impl Store {
                     .map(|(_, t)| t.clone())
                     .collect(),
                 weak: nudges.iter().filter(|(k, _)| k == "weak").map(|(_, t)| t.clone()).collect(),
+                addenda: self.addenda_for(id)?,
             });
         }
         Ok(out)
@@ -1371,6 +1391,7 @@ impl Store {
             revisions,
             answers: self.dispute_answers(idea_id)?,
             contradictions,
+            addenda: self.addenda_for(idea_id)?,
         })
     }
 
@@ -1735,6 +1756,7 @@ impl Store {
                 session_id: Some(id),
                 idea_id: None,
                 answer_id: None,
+                between: None,
                 category: String::new(),
                 date: started.get(..10).unwrap_or(&started).to_string(),
                 just_revised: false,
@@ -1788,6 +1810,7 @@ impl Store {
                 session_id: None,
                 idea_id: Some(id),
                 answer_id: None,
+                between: None,
                 category: r.get(3)?,
                 date: String::new(),
                 just_revised: r.get::<_, i64>(4)? != 0,
@@ -1839,6 +1862,7 @@ impl Store {
                 // moon opens the file where its dispute lives.
                 idea_id: Some(idea_id),
                 answer_id: Some(id),
+                between: None,
                 category: categories.get(&idea_id).cloned().unwrap_or_default(),
                 date: String::new(),
                 just_revised: false,
@@ -1854,6 +1878,49 @@ impl Store {
                 weight: 1.0,
                 reasoning: None,
             });
+        }
+
+        // Bridges: what the person said made two contradicting ideas both
+        // stand. It belongs to no conversation, only to the pair, so it is
+        // drawn between them with a tether to each.
+        let mut bridges = self.conn.prepare(
+            "SELECT id, idea_a, idea_b, resolution FROM relations
+             WHERE kind = 'contradicts' AND resolved_at IS NOT NULL
+               AND resolution IS NOT NULL AND trim(resolution) <> ''",
+        )?;
+        let bridge_rows = bridges
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<rusqlite::Result<Vec<(i64, i64, i64, String)>>>()?;
+        for (id, a, b, said) in bridge_rows {
+            if !on_map.contains(&a) || !on_map.contains(&b) {
+                continue;
+            }
+            g.nodes.push(GraphNode {
+                id: format!("r{id}"),
+                kind: "bridge",
+                label: said.trim().to_string(),
+                weight: 1,
+                session_id: None,
+                idea_id: None,
+                answer_id: None,
+                between: Some((a, b)),
+                category: String::new(),
+                date: String::new(),
+                just_revised: false,
+                shared: false,
+                strong: Vec::new(),
+                weak: Vec::new(),
+            });
+            for side in [a, b] {
+                g.edges.push(GraphEdge {
+                    source: format!("i{side}"),
+                    target: format!("r{id}"),
+                    id: Some(id),
+                    kind: "bridges".into(),
+                    weight: 1.0,
+                    reasoning: None,
+                });
+            }
         }
 
         // Which nodes actually made it onto this map, so an edge can be
@@ -2313,13 +2380,105 @@ impl Store {
     ///
     /// `note` is how both stand, when the person said. A reword, a drop or a
     /// dismissal comes without one, and records none.
+    ///
+    /// A note is also kept beside both claims as an addendum, and the map
+    /// draws it as a small idea of its own between the two.
     pub fn resolve_relation(&mut self, relation_id: i64, note: Option<&str>) -> Result<()> {
-        self.conn.execute(
+        let now = Utc::now().to_rfc3339();
+        let tx = self.conn.transaction()?;
+        let changed = tx.execute(
             "UPDATE relations SET resolved_at = ?2, resolution = ?3
              WHERE id = ?1 AND resolved_at IS NULL",
-            params![relation_id, Utc::now().to_rfc3339(), note],
+            params![relation_id, now, note],
+        )?;
+        if let (1, Some(note)) = (changed, note) {
+            tx.execute(
+                "INSERT INTO addenda (idea_id, text, kind, relation_id, created_at)
+                 SELECT idea_a, ?2, 'resolution', id, ?3 FROM relations WHERE id = ?1
+                 UNION ALL
+                 SELECT idea_b, ?2, 'resolution', id, ?3 FROM relations WHERE id = ?1",
+                params![relation_id, note, now],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Keep something beside a claim, rather than rewriting it.
+    pub fn add_addendum(
+        &mut self,
+        idea_id: i64,
+        text: &str,
+        kind: &str,
+        relation_id: Option<i64>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO addenda (idea_id, text, kind, relation_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![idea_id, text, kind, relation_id, Utc::now().to_rfc3339()],
         )?;
         Ok(())
+    }
+
+    /// Everything kept beside one claim, oldest first.
+    pub fn addenda_for(&self, idea_id: i64) -> Result<Vec<Addendum>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT d.id, d.text, d.kind, o.claim
+             FROM addenda d
+             LEFT JOIN relations r ON r.id = d.relation_id
+             LEFT JOIN ideas o ON o.id = CASE WHEN r.idea_a = d.idea_id
+                                              THEN r.idea_b ELSE r.idea_a END
+             WHERE d.idea_id = ?1 ORDER BY d.created_at, d.id",
+        )?;
+        let rows = stmt
+            .query_map([idea_id], |r| {
+                Ok(Addendum {
+                    id: r.get(0)?,
+                    text: r.get(1)?,
+                    kind: r.get(2)?,
+                    other_claim: r.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// The longer account of a clash, once one has been written.
+    pub fn contradiction_explanation(&self, relation_id: i64) -> Result<Option<String>> {
+        Ok(self.conn.query_row(
+            "SELECT explanation FROM relations WHERE id = ?1",
+            [relation_id],
+            |r| r.get::<_, Option<String>>(0),
+        )?)
+    }
+
+    pub fn set_contradiction_explanation(&mut self, relation_id: i64, text: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE relations SET explanation = ?2 WHERE id = ?1",
+            params![relation_id, text],
+        )?;
+        Ok(())
+    }
+
+    /// The first quote behind an idea, with a little of what surrounded it,
+    /// so the model explaining a clash reads the claim as it was said.
+    pub fn first_quote(&self, idea_id: i64) -> Result<Option<String>> {
+        let row: Option<(String, i64, i64)> = self
+            .conn
+            .query_row(
+                "SELECT t.text, e.start_byte, e.end_byte FROM evidence e
+                 JOIN turns t ON t.id = e.turn_id
+                 WHERE e.idea_id = ?1 ORDER BY e.created_at LIMIT 1",
+                [idea_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        Ok(row.map(|(text, start, end)| {
+            let (start, end) = (start as usize, end as usize);
+            let (before, after) = context_around(&text, start, end);
+            let quote = text.get(start..end).unwrap_or_default();
+            format!("{before} «{quote}» {after}").trim().to_string()
+        }))
     }
 
     /// Take a settled contradiction back.
@@ -2331,9 +2490,24 @@ impl Store {
     /// was said about how both stand is kept, so settling it again starts
     /// from those words rather than an empty box.
     pub fn unresolve_relation(&mut self, relation_id: i64) -> Result<()> {
-        self.conn
-            .execute("UPDATE relations SET resolved_at = NULL WHERE id = ?1", [relation_id])?;
+        let tx = self.conn.transaction()?;
+        tx.execute("UPDATE relations SET resolved_at = NULL WHERE id = ?1", [relation_id])?;
+        // The statement no longer settles anything, so it leaves both claims.
+        tx.execute(
+            "DELETE FROM addenda WHERE relation_id = ?1 AND kind = 'resolution'",
+            [relation_id],
+        )?;
+        tx.commit()?;
         Ok(())
+    }
+
+    /// Which two ideas a link is between, in the order it stores them.
+    pub fn relation_ideas(&self, relation_id: i64) -> Result<(i64, i64)> {
+        Ok(self.conn.query_row(
+            "SELECT idea_a, idea_b FROM relations WHERE id = ?1",
+            [relation_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
     }
 
     /// Both claims of a contradiction, and the reason recorded for it.

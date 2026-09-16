@@ -24,6 +24,24 @@ export interface Idea {
   evidence: Evidence[];
   strong: string[];
   weak: string[];
+  /** What settling a contradiction added beside this claim. */
+  addenda: Addendum[];
+}
+
+/**
+ * A note kept beside a claim rather than written over it.
+ *
+ * Settling a contradiction leaves one of these: a reword, said about this
+ * claim alone, or the statement that made this claim and the one it clashed
+ * with both stand. The claim itself is never touched, so its quote still
+ * matches what was said.
+ */
+export interface Addendum {
+  id: number;
+  text: string;
+  kind: "reword" | "resolution";
+  /** The other side of the contradiction it came from, while that still exists. */
+  other_claim: string | null;
 }
 
 export interface Diagnostics {
@@ -199,6 +217,19 @@ export function explainContradiction(relationId: number): Promise<string> {
 /** Take a settled contradiction back, so it can be settled differently. */
 export function unresolveRelation(relationId: number): Promise<void> {
   return invoke("unresolve_relation", { relationId });
+}
+
+/**
+ * Add to a claim instead of rewriting it, and settle the contradiction that
+ * prompted it. The claim keeps the words it was said in; what is added shows
+ * in brackets after it, everywhere the idea is listed.
+ */
+export function amendIdea(
+  ideaId: number,
+  text: string,
+  relationId?: number,
+): Promise<void> {
+  return invoke("amend_idea", { ideaId, text, relationId: relationId ?? null });
 }
 
 /** Reword an idea by hand. Kept as a revision, so it can be reverted. */

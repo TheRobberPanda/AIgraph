@@ -7,7 +7,7 @@ export interface GraphNode {
    * the AI's doubts about that planet — the person's own reply, hanging from
    * the idea it defends.
    */
-  kind: "conversation" | "idea" | "moon";
+  kind: "conversation" | "idea" | "moon" | "bridge";
   label: string;
   weight: number;
   session_id: number | null;
@@ -16,6 +16,9 @@ export interface GraphNode {
   idea_id: number | null;
   /** Moons only: which recorded answer this is. */
   answer_id: number | null;
+  /** Bridges only: the two ideas whose contradiction this statement settled.
+   *  It hangs from neither — it sits between them. */
+  between?: [number, number];
   /** What the idea is about. Empty for conversations. */
   category: string;
   /** When a conversation happened. Empty for ideas. */
@@ -36,7 +39,14 @@ export interface GraphEdge {
   id?: number;
   source: string;
   target: string;
-  kind: "from" | "related" | "recall" | "contradicts" | "category" | "answers";
+  kind:
+    | "from"
+    | "related"
+    | "recall"
+    | "contradicts"
+    | "category"
+    | "answers"
+    | "bridges";
   weight: number;
   /** Why the two relate, where reconciliation said so. Absent on structural
    *  edges and on links drawn from a similarity score alone. */

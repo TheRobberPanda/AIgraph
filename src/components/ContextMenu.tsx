@@ -35,11 +35,18 @@ export default function ContextMenu({
   y,
   items,
   onClose,
+  above,
 }: {
   x: number;
   y: number;
   items: ContextMenuItem[];
   onClose: () => void;
+  /**
+   * For a menu anchored under something rather than at the pointer: where
+   * that thing's top edge is. With no room below, the menu sits above it
+   * instead of being pushed up over what it belongs to.
+   */
+  above?: number;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   /** Which item is armed, if any. */
@@ -74,12 +81,14 @@ export default function ContextMenu({
       x + box.width + margin > window.innerWidth
         ? Math.max(margin, x - box.width)
         : x;
-    const top =
-      y + box.height + margin > window.innerHeight
-        ? Math.max(margin, window.innerHeight - box.height - margin)
-        : y;
+    const fitsBelow = y + box.height + margin <= window.innerHeight;
+    const top = fitsBelow
+      ? y
+      : above !== undefined && above - box.height - margin >= margin
+        ? above - box.height - margin / 2
+        : Math.max(margin, window.innerHeight - box.height - margin);
     setPos({ left, top });
-  }, [x, y, items.length]);
+  }, [x, y, above, items.length]);
 
   return createPortal(
     <div

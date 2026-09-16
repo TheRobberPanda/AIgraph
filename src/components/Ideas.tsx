@@ -6,6 +6,7 @@ import {
   setSessionArchived,
   type SessionSummary,
 } from "../lib/chat";
+import Addenda from "./Addenda";
 import ContextMenu from "./ContextMenu";
 import Confirm from "./Confirm";
 import MoveTo from "./MoveTo";
@@ -519,7 +520,15 @@ export default function Ideas({
                               style={{ "--dot-color": categoryColor(idea.category) } as React.CSSProperties}
                               aria-hidden="true"
                             />
-                            <span className="row-main">{idea.title && idea.title !== idea.claim ? idea.title : shortTitle(idea.claim)}</span>
+                            <span className="row-main">
+                              {idea.title && idea.title !== idea.claim ? idea.title : shortTitle(idea.claim)}
+                              {/* What settling a contradiction added to it.
+                                  Here rather than only in the file: this list
+                                  is where an idea is read at a glance, and a
+                                  claim whose meaning was narrowed should not
+                                  read as the unqualified version of itself. */}
+                              <Addenda addenda={idea.addenda} />
+                            </span>
                             {(returned || idea.evidence.length > 1) && (
                               <span className="row-meta">
                                 {returned
@@ -629,7 +638,10 @@ export default function Ideas({
                         style={{ "--dot-color": categoryColor(idea.category) } as React.CSSProperties}
                         aria-hidden="true"
                       />
-                      <span className="row-main">{idea.title && idea.title !== idea.claim ? idea.title : shortTitle(idea.claim)}</span>
+                      <span className="row-main">
+                        {idea.title && idea.title !== idea.claim ? idea.title : shortTitle(idea.claim)}
+                        <Addenda addenda={idea.addenda} />
+                      </span>
                     </span>
                   </li>
                 ))}
