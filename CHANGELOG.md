@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.6.7
+
+- **Settling a contradiction says what the conflict is.** The settling view
+  asks for a paragraph, not a line — what each side claims, where exactly
+  they collide, and the words each was said in — and keeps it.
+- **Add a note to a claim instead of rewriting it.** What settling adds is
+  kept beside the idea and shown in brackets wherever it is listed.
+- **Answer a message that never got one.** A reply that failed can be
+  written for that turn alone, with everything said after it left in place.
+- **Export a book as a printed PDF**, with a title page, contents and page
+  numbers, and a subtitle and author to put on it.
+- **Switching models keeps the conversation.** It used to file what was on
+  screen and clear the window mid-reply.
+- **Read any answer aloud**, with the voice downloading on first use and the
+  progress shown.
+- **The map draws ties and bridges better.** A bridge sits between the two
+  claims it reconciles, ties take a colour nothing else uses, and the legend
+  lists the biggest subjects first.
+- **Recall numbers stay out of replies.** A model that wrote "echoes [633]"
+  into its prose had it left there; now it is stripped.
+- **A provider that refuses the reasoning switch is asked without it**
+  rather than failing every message.
+
 ## 0.6.6
 
 - **Ask a folder anything.** A new Ask tab answers questions from what a
