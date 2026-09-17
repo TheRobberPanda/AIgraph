@@ -1,3 +1,4 @@
+import { useRememberedText } from "../lib/remembered";
 import {
   useCallback,
   useEffect,
@@ -27,7 +28,6 @@ import { useUndoable } from "../lib/undo";
 import Markdown from "./Markdown";
 import Sheet from "./Sheet";
 import ContextMenu from "./ContextMenu";
-import Confirm from "./Confirm";
 import { ConversationFile } from "./Deep";
 import { IconClose, IconMaximize, IconSend, IconStop } from "./Icons";
 
@@ -149,7 +149,6 @@ export function MakeOutputs({
   /** The title being renamed in place. */
   const [renaming, setRenaming] = useState<{ id: number; value: string } | null>(null);
   /** The one waiting on a delete confirmation. */
-  const [deleting, setDeleting] = useState<MakeOutput | null>(null);
 
   const refresh = useCallback(() => {
     void listMakeOutputs(folder)
@@ -300,6 +299,7 @@ export function MakeOutputs({
             },
             {
               label: menu.output.archived ? "Unarchive" : "Archive",
+              confirm: menu.output.archived ? undefined : "Yes, archive it",
               onSelect: () =>
                 void setMakeOutputArchived(menu.output.id, !menu.output.archived)
                   .then(refresh)
@@ -309,22 +309,10 @@ export function MakeOutputs({
               label: "Delete",
               danger: true,
               confirm: "Yes, move it to the trash",
-              onSelect: () => setDeleting(menu.output),
+              onSelect: () =>
+                void deleteMakeOutput(menu.output.id).then(refresh).catch((e) => setError(String(e))),
             },
           ]}
-        />
-      )}
-
-      {deleting && (
-        <Confirm
-          title="Move this output to the trash?"
-          danger
-          onConfirm={() => {
-            const id = deleting.id;
-            setDeleting(null);
-            void deleteMakeOutput(id).then(refresh).catch((e) => setError(String(e)));
-          }}
-          onCancel={() => setDeleting(null)}
         />
       )}
     </div>
@@ -445,7 +433,7 @@ export function OutputFile({
   const undoText = useUndoable(text, setText);
   /** Markdown only: the text itself rather than the reading of it. */
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useRememberedText(`draft.output.${output.id}`);
   const undoDraft = useUndoable(draft, setDraft);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

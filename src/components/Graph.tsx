@@ -103,6 +103,17 @@ interface Palette {
   /** The head of a sunflower, and the pollen that drifts between them. */
   petal: string;
   pollen: string;
+  /** The simplified map wears Obsidian's graph colours, light or dark to
+   *  match the theme. */
+  obsidian: { bg: string; line: string; text: string };
+}
+
+/** Whether a hex colour is closer to black than to white. */
+function isDark(hex: string): boolean {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex);
+  if (!m) return true;
+  const v = parseInt(m[1], 16);
+  return ((v >> 16) & 255) * 0.299 + ((v >> 8) & 255) * 0.587 + (v & 255) * 0.114 < 128;
 }
 
 function token(style: CSSStyleDeclaration, name: string, fallback: string): string {
@@ -145,6 +156,9 @@ function readPalette(): Palette {
     stem: verdant,
     petal: gold,
     pollen: gold,
+    obsidian: isDark(token(st, "--bg", "#201d1b"))
+      ? { bg: "#1e1e1e", line: "#4d4d4d", text: "#dadada" }
+      : { bg: "#ffffff", line: "#c8c8c8", text: "#222222" },
   };
 }
 
@@ -399,6 +413,23 @@ interface Moon {
   other?: Node;
 }
 
+/** A drawn line as a segment with its box, for the relation router. */
+type RouteSeg = { p: Pt; q: Pt; x0: number; y0: number; x1: number; y1: number };
+
+/** What the relation router measures a route against, kept while nothing on
+ *  screen moves. See `routeRelations`. */
+interface RoutePrep {
+  sig: string;
+  links: Link[];
+  grid: Map<number, RouteSeg[]>;
+  discs: { n: Node; s: Pt; r: number }[];
+  shapes: Map<Link, RouteSeg[]>;
+  /** Each shape's bounding box, so a candidate skips the lines nowhere near it. */
+  boxes: Map<Link, RouteSeg>;
+  hubOf: Map<Node, Node>;
+  order: Link[];
+}
+
 /** A node placed against other nodes rather than by the arrangement. */
 function tethered(n: Node): boolean {
   return n.data.kind === "moon" || n.data.kind === "bridge";
@@ -618,96 +649,6 @@ function arrangeGalaxy(
     const away = outer + 50 + i * 26 * inner;
     n.x = Math.cos(i * 2.399963) * away;
     n.y = Math.sin(i * 2.399963) * away * flat;
-    n.fx = n.x;
-    n.fy = n.y;
-    placed.extent = grow(placed.extent, n.x - 12, n.y - 12, n.x + 12, n.y + 12);
-  });
-  return placed;
-}
-
-/**
- * Each conversation with its ideas on a circle around it — the plainest
- * picture. The circles are sized to their ideas and set out in rows, about as
- * wide as the window is shaped; the spacing setting is the gap between them.
- */
-function arrangeSimplified(
-  nodes: Node[],
-  links: Link[],
-  spread: MapSpread = "balanced",
-  aspect = 1.5,
-): Placed {
-  const { hubs, ideasOf, loose } = hubsAndTheirIdeas(nodes, links);
-  const placed = emptyPlaced();
-  const inner = SPREAD_INNER[spread];
-  const gap = 70 * SPREAD_GAP[spread];
-  // The conversation's title sits above its ring, so every row keeps room
-  // for it and the top of each ring is left open: an idea there sat right
-  // under the title, and its own name ran into it.
-  const titleRoom = 44;
-  const opening = Math.PI * 0.22;
-  const circles = hubs.map((hub) => {
-    const ideas = ideasOf.get(hub) ?? [];
-    // Round enough that neighbouring ideas on it sit a readable step apart.
-    const radius = Math.max(70 * inner, (ideas.length * 40 * inner) / (Math.PI * 2));
-    return { hub, ideas, radius, half: radius + 24 };
-  });
-
-  const area = circles.reduce((s, c) => s + (c.half * 2 + gap) ** 2, 0);
-  const rowWidth = Math.max(0, ...circles.map((c) => c.half * 2), Math.sqrt(area * aspect));
-  const rows: (typeof circles)[] = [];
-  let row: typeof circles = [];
-  let used = 0;
-  for (const c of circles) {
-    const need = (row.length ? gap : 0) + c.half * 2;
-    if (row.length && used + need > rowWidth) {
-      rows.push(row);
-      row = [];
-      used = 0;
-    }
-    used += (row.length ? gap : 0) + c.half * 2;
-    row.push(c);
-  }
-  if (row.length) rows.push(row);
-
-  const heights = rows.map((r) => Math.max(...r.map((c) => c.half * 2)) + titleRoom);
-  const totalH = heights.reduce((s, h) => s + h, 0) + gap * Math.max(0, rows.length - 1);
-  let y = -totalH / 2;
-  rows.forEach((r, i) => {
-    const width = r.reduce((s, c) => s + c.half * 2, 0) + gap * (r.length - 1);
-    let x = -width / 2;
-    const cy = y + titleRoom + (heights[i] - titleRoom) / 2;
-    for (const c of r) {
-      const cx = x + c.half;
-      x += c.half * 2 + gap;
-      c.hub.x = cx;
-      c.hub.y = cy;
-      c.hub.fx = cx;
-      c.hub.fy = cy;
-      if (c.ideas.length) placed.rings.push({ hub: c.hub, radius: c.radius });
-      c.ideas.forEach((idea, k) => {
-        const angle =
-          -Math.PI / 2 + opening + ((k + 0.5) / c.ideas.length) * (Math.PI * 2 - opening * 2);
-        idea.x = cx + Math.cos(angle) * c.radius;
-        idea.y = cy + Math.sin(angle) * c.radius;
-        idea.fx = idea.x;
-        idea.fy = idea.y;
-        placed.outward.set(idea, angle);
-      });
-      placed.extent = grow(
-        placed.extent,
-        cx - c.half,
-        cy - c.half - titleRoom,
-        cx + c.half,
-        cy + c.half,
-      );
-    }
-    y += heights[i] + gap;
-  });
-
-  // Ideas whose conversation is gone, in a row underneath.
-  loose.forEach((n, i) => {
-    n.x = (i - (loose.length - 1) / 2) * 60 * inner;
-    n.y = totalH / 2 + gap;
     n.fx = n.x;
     n.fy = n.y;
     placed.extent = grow(placed.extent, n.x - 12, n.y - 12, n.x + 12, n.y + 12);
@@ -939,9 +880,6 @@ function ruleset(width: number, style: MapStyle = "forest") {
     padding: tight ? 6 : 36,
     /** A label's share of that space. Almost none when labels are hidden. */
     labelShare: tight ? 0.15 : 0.6,
-    /** Fitts's law, but a crowded panel needs a smaller target or every
-     *  click lands on a neighbour. */
-    hitRadius: tight ? 11 : 16,
     /** Nodes are drawn smaller in a panel; at full size they crowd it out.
      *  The full-page map used to take the roomy figure straight, which on a
      *  wide canvas is a field of circles with the links lost between them —
@@ -950,6 +888,32 @@ function ruleset(width: number, style: MapStyle = "forest") {
     charge: tight ? -18 : -90,
     chargeByRadius: tight ? 4 : 10,
   };
+}
+
+/** The arrangements a live force simulation lays out, rather than placed outright. */
+function isForce(style: MapStyle): boolean {
+  return style === "nodes" || style === "simplified";
+}
+
+/**
+ * The simplified map is Obsidian's graph view: one spring length, one push,
+ * a pull to the centre, and nodes that only keep off each other's discs. No
+ * room is held for labels — Obsidian fades them out instead.
+ */
+const OBSIDIAN = { link: 110, linkStrength: 0.5, charge: -320, center: 0.06, collide: 3 };
+
+function chargeOf(n: Node, width: number, style: MapStyle): number {
+  if (tethered(n)) return 0;
+  if (style === "simplified") return OBSIDIAN.charge;
+  const rules = ruleset(width);
+  return rules.charge - n.r * rules.chargeByRadius;
+}
+
+function collideOf(n: Node, width: number, style: MapStyle, spacing: number): number {
+  if (tethered(n)) return n.r + 2;
+  if (style === "simplified") return n.r + OBSIDIAN.collide;
+  const rules = ruleset(width);
+  return n.r + rules.padding * spacing + n.labelHalf * rules.labelShare;
 }
 
 /** The kinds of tree the secret forest grows. Without it, every tree is a fir. */
@@ -1503,6 +1467,9 @@ function drawGrass(
   ctx.save();
   ctx.fillStyle = color;
   ctx.globalAlpha = 0.5;
+  // Every blade in one path and one fill: a fill each was hundreds of draw
+  // calls a frame, and the blades never overlap enough for it to show.
+  ctx.beginPath();
   for (let i = Math.floor(x0 / STEP / every) * every; i * STEP <= x1; i += every) {
     const x = i * STEP;
     const seed = (i * 2654435761) >>> 0;
@@ -1512,13 +1479,12 @@ function drawGrass(
     const tipX = x + lean + sway;
     const tipY = ground - h;
     const halfW = 1.1 + (seed % 3) * 0.5;
-    ctx.beginPath();
     ctx.moveTo(x - halfW, ground);
     ctx.quadraticCurveTo(x - halfW * 0.4 + sway * 0.3, ground - h * 0.55, tipX, tipY);
     ctx.quadraticCurveTo(x + halfW * 0.4 + sway * 0.3, ground - h * 0.55, x + halfW, ground);
     ctx.closePath();
-    ctx.fill();
   }
+  ctx.fill();
   ctx.restore();
 }
 
@@ -1819,6 +1785,10 @@ function forestCluster(hover: Node | null, links: Link[], style: MapStyle): Set<
 
 /** And how tall a sunflower stands. Taller, because its head is a marker. */
 const SUNFLOWER_HEIGHT = 210;
+/** Pollen streams and bees in the meadow. Off: links draw as plain lines. */
+const POLLEN = false;
+/** The pull toward the origin in the neuron layout. Off by default. */
+const GRAVITY = false;
 
 /** How many ideas one ring of petals holds before a second opens behind it. */
 const PETALS_PER_RING = 16;
@@ -1942,14 +1912,31 @@ function settleFor(sim: Simulation<Node, Link>, budget: number) {
   while (sim.alpha() > sim.alphaMin() && performance.now() - t0 < budget) sim.tick();
 }
 
-/** Each conversation with the ideas that came from it, hub first. */
+/**
+ * Each conversation with the ideas that came from it alone, hub first.
+ *
+ * An idea two conversations share belongs to neither whole. Counted in both,
+ * it sat inside both clusters' radii, so the two could never stop overlapping:
+ * each push stretched the radii by as much as it moved the clusters, and the
+ * next push was bigger. On a real map with a handful of shared ideas the
+ * neuron layout grew about threefold every tick, to 1e100 units wide within a
+ * second. Counted in one only, its spring to the other conversation dragged
+ * that radius along just the same. Left out, it hangs between the two on its
+ * springs, which is where a shared idea belongs.
+ */
 function clusterGroups(links: Link[]): Node[][] {
+  const sources = new Map<Node, number>();
+  for (const l of links) {
+    if (l.kind !== "from") continue;
+    const idea = l.target as Node;
+    sources.set(idea, (sources.get(idea) ?? 0) + 1);
+  }
   const byHub = new Map<Node, Node[]>();
   for (const l of links) {
     if (l.kind !== "from") continue;
     const hub = l.source as Node;
     const list = byHub.get(hub) ?? [hub];
-    list.push(l.target as Node);
+    if (sources.get(l.target as Node) === 1) list.push(l.target as Node);
     byHub.set(hub, list);
   }
   return [...byHub.values()];
@@ -2046,7 +2033,15 @@ export default function Graph({
   const petalPopRef = useRef(new Map<Node, number>());
   const simRef = useRef<Simulation<Node, Link> | null>(null);
   const viewRef = useRef({ x: 0, y: 0, scale: 1 });
+  /** The view the force layout was last framed at while it settles, or null
+   *  once the person has moved it. */
+  const framedRef = useRef<{ x: number; y: number; scale: number } | null>(null);
+  /** The arrangement the nodes were last built for. */
+  const builtStyleRef = useRef<MapStyle | null>(null);
   const hoverRef = useRef<Node | null>(null);
+  /** The simplified map's hover highlight, eased in and out as Obsidian's is:
+   *  how far it has come, and the node it is for (kept while it fades). */
+  const glowRef = useRef<{ node: Node | null; t: number }>({ node: null, t: 0 });
   /** How far the galaxy has turned, in seconds of turning. It only advances
    *  while nothing is pointed at or dragged — see the draw loop. */
   const galaxyClockRef = useRef(0);
@@ -2062,7 +2057,16 @@ export default function Graph({
   const routeRef = useRef<Map<Link, RelationRoute>>(new Map());
   /** Where the router is in its sweep over the relation lines, and whether
    *  the map has held still since a sweep last changed nothing. */
-  const routeStateRef = useRef({ sig: "", settled: false, changed: false, cursor: 0 });
+  const routeStateRef = useRef<{
+    sig: string;
+    settled: boolean;
+    changed: boolean;
+    cursor: number;
+    sweeps: number;
+    prep?: RoutePrep;
+  }>({ sig: "", settled: false, changed: false, cursor: 0, sweeps: 0 });
+  /** When the view last moved, so routing waits for it to come to rest. */
+  const viewMoveRef = useRef({ sig: "", at: 0 });
   /** A subject picked out of the legend. Clicking pins it — that is what
    *  reveals titles; hovering only previews the highlight, because a preview
    *  that also rearranged the labels would flicker the map on the way past. */
@@ -2108,10 +2112,8 @@ export default function Graph({
   const rootPxRef = useRef({ px: 16, at: -Infinity });
 
   const [hovered, setHovered] = useState<GraphNode | null>(null);
-  /** Where the hovered node sat, so the pointer can travel out to its notes. */
-  const keepAliveRef = useRef<{ x: number; y: number; r: number } | null>(null);
   const [hoverAt, setHoverAt] = useState<
-    { x: number; y: number; r: number; color: string; below: boolean; disc: boolean } | null
+    { x: number; y: number; r: number; color: string; below: boolean; disc: boolean; width: number } | null
   >(null);
   const [empty, setEmpty] = useState(false);
   const [legend, setLegend] = useState<[string, string][]>([]);
@@ -2149,8 +2151,10 @@ export default function Graph({
   const lockRef = useRef(false);
   /** Each meadow stream's sag this frame. Working it out scans every node,
    *  and drawing, routing, bees and the hit test all ask for it — per link,
-   *  per candidate route, every frame. Cleared at the top of `draw`. */
+   *  per candidate route, every frame. Cleared at the top of `draw` when
+   *  the view or the map has moved. */
   const sagRef = useRef(new Map<Link, number>());
+  const sagKeyRef = useRef<{ key: string; placed: unknown }>({ key: "", placed: null });
   const [showArrange, setShowArrange] = useState(false);
   const buildRef = useRef<() => void>(() => {});
   useEffect(() => {
@@ -2297,6 +2301,103 @@ export default function Graph({
     };
   }, []);
 
+  /**
+   * The simplified map, drawn the way Obsidian draws its graph view: flat
+   * grey dots sized by their links, hairline links, names under the dots that
+   * fade in as you zoom, and hovering a dot lights it and its links in the
+   * accent while everything it is not linked to falls back.
+   */
+  const drawObsidian = (ctx: CanvasRenderingContext2D, w: number, h: number, k: number) => {
+    const O = paletteRef.current.obsidian;
+    ctx.fillStyle = O.bg;
+    ctx.fillRect(0, 0, w, h);
+
+    const glow = glowRef.current;
+    const hover = hoverRef.current;
+    if (hover) glow.node = hover;
+    glow.t += ((hover ? 1 : 0) - glow.t) * 0.18;
+    if (!hover && glow.t < 0.01) {
+      glow.t = 0;
+      glow.node = null;
+    }
+    const lit = glow.node;
+    const near = new Set<Node>();
+    if (lit) {
+      near.add(lit);
+      for (const l of linksRef.current) {
+        if (l.source === lit) near.add(l.target as Node);
+        if (l.target === lit) near.add(l.source as Node);
+      }
+    }
+    const fade = (n: Node) => (lit && !near.has(n) ? 1 - glow.t * 0.85 : 1);
+
+    const lineW = Math.max(0.5, Math.min(1.5, k));
+    for (const l of linksRef.current) {
+      const a = l.source as Node;
+      const b = l.target as Node;
+      const sa = toScreen(a, w, h);
+      const sb = toScreen(b, w, h);
+      const touches = lit !== null && (a === lit || b === lit);
+      ctx.globalAlpha = touches ? 1 : Math.min(fade(a), fade(b)) * (lit ? 1 - glow.t * 0.5 : 1);
+      // A contradiction keeps its red, dashed and a little heavier, so it
+      // stands out of the grey hairlines even when nothing is hovered.
+      const clash = l.kind === "contradicts";
+      ctx.strokeStyle = clash
+        ? paletteRef.current.contradicts
+        : touches && glow.t > 0.5
+          ? paletteRef.current.conversation
+          : O.line;
+      ctx.lineWidth = (touches ? lineW * 1.6 : lineW) * (clash ? 1.8 : 1);
+      ctx.setLineDash(clash ? [5, 4] : []);
+      ctx.beginPath();
+      ctx.moveTo(sa.x, sa.y);
+      ctx.lineTo(sb.x, sb.y);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
+    for (const n of nodesRef.current) {
+      const s = toScreen(n, w, h);
+      const r = drawnRadius(n.r, k, w, "simplified");
+      if (s.x < -r || s.y < -r || s.x > w + r || s.y > h + r) continue;
+      ctx.globalAlpha = fade(n);
+      // An idea wears its subject's colour and a conversation the accent, so
+      // the two kinds stay apart; the hover mark is a ring, not a recolour.
+      ctx.fillStyle = n.color;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, Math.max(1, r), 0, Math.PI * 2);
+      ctx.fill();
+      if (n === lit && glow.t > 0.05) {
+        ctx.globalAlpha = glow.t;
+        ctx.strokeStyle = O.text;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, Math.max(1, r) + 3, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+
+    // Only the hovered note is named, fading in and out with the highlight.
+    if (lit && glow.t > 0.05) {
+      const s = toScreen(lit, w, h);
+      const r = drawnRadius(lit.r, k, w, "simplified");
+      const px = Math.max(12, 12 * Math.min(k, 1.6));
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      ctx.font = `${px}px ui-sans-serif, -apple-system, "Segoe UI", Inter, sans-serif`;
+      ctx.globalAlpha = glow.t;
+      // In the accent, cut out of the map by an outline in the background's
+      // colour, so lines and dots behind it never run through the letters.
+      ctx.lineJoin = "round";
+      ctx.lineWidth = Math.max(3, px * 0.3);
+      ctx.strokeStyle = O.bg;
+      ctx.strokeText(lit.data.label, s.x, s.y + r + px * 0.35);
+      ctx.fillStyle = paletteRef.current.conversation;
+      ctx.fillText(lit.data.label, s.x, s.y + r + px * 0.35);
+    }
+    ctx.globalAlpha = 1;
+  };
+
   const draw = useCallback(() => {
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext("2d");
@@ -2313,7 +2414,17 @@ export default function Graph({
     const C = paletteRef.current;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
-    sagRef.current.clear();
+    // Sag only changes when what is on screen moves: the view, the canvas,
+    // the map itself, or a flower being carried. Recomputed every frame it
+    // scanned every node once per stream, which is most of a meadow's frame.
+    {
+      const v = viewRef.current;
+      const key = `${v.x}|${v.y}|${v.scale}|${w}|${h}|${nodesRef.current.length}`;
+      if (key !== sagKeyRef.current.key || dragFlowerRef.current || sagKeyRef.current.placed !== placedRef.current) {
+        sagRef.current.clear();
+        sagKeyRef.current = { key, placed: placedRef.current };
+      }
+    }
 
     // The secret galaxy is a night sky: pitch black, with stars fixed behind
     // the map. The worlds turn in front of them — a sky that moved with the
@@ -2364,6 +2475,27 @@ export default function Graph({
         travel.node.fx = null;
         travel.node.fy = null;
         travelRef.current = null;
+      }
+    }
+
+    // A force layout still spreading out keeps the frame it was given, eased,
+    // for as long as nobody has moved the view themselves.
+    const framed = framedRef.current;
+    const live = simRef.current;
+    if (framed && live && isForce(styleRef.current) && !travel && !dragNodeRef.current) {
+      const v = viewRef.current;
+      if (v.x !== framed.x || v.y !== framed.y || v.scale !== framed.scale) {
+        framedRef.current = null;
+      } else if (live.alpha() > live.alphaMin()) {
+        fitToView();
+        const to = viewRef.current;
+        const eased = {
+          x: v.x + (to.x - v.x) * 0.12,
+          y: v.y + (to.y - v.y) * 0.12,
+          scale: v.scale + (to.scale - v.scale) * 0.12,
+        };
+        viewRef.current = eased;
+        framedRef.current = { ...eased };
       }
     }
 
@@ -2446,6 +2578,10 @@ export default function Graph({
 
     const style = styleRef.current;
     const k = viewRef.current.scale;
+    if (style === "simplified") {
+      drawObsidian(ctx, w, h, k);
+      return;
+    }
     // Relation lines outside the forest are steered clear of the rest, a
     // few each frame. Routes are angles and fractions of a line's length,
     // so they follow their ideas as the layout moves.
@@ -2476,11 +2612,9 @@ export default function Graph({
       (cluster?.has(n) ?? false);
 
     // The rings themselves, faint, so a shared orbit reads as one thing.
-    // In the simplified map the ring is plainer: it is what joins a
-    // conversation's ideas, not a hint of an orbit.
-    if (style === "galaxy" || style === "simplified") {
-      ctx.strokeStyle = style === "galaxy" ? C.related : C.edge;
-      ctx.globalAlpha = style === "galaxy" ? 0.14 : 0.4;
+    if (style === "galaxy") {
+      ctx.strokeStyle = C.related;
+      ctx.globalAlpha = 0.14;
       ctx.lineWidth = 1;
       for (const ring of placed.rings) {
         const centre = toScreen(ring.hub, w, h);
@@ -2579,7 +2713,7 @@ export default function Graph({
       // grains with no thread under it, drifting slowly along a path that sags
       // below the flower heads — their names sit above them — and scattered
       // across that path by one wind that gusts over the whole meadow.
-      if (style === "sunflower") {
+      if (style === "sunflower" && POLLEN) {
         const {
           a: sa,
           b: pb,
@@ -2639,21 +2773,6 @@ export default function Graph({
       }
 
       if (link.kind === "from") {
-        // Simplified: a plain spoke from the conversation to each idea on
-        // its ring.
-        // Faint: it only says which ring an idea is on, and the ring already
-        // says most of that.
-        if (style === "simplified") {
-          const sa = toScreen(a, w, h);
-          ctx.strokeStyle = C.edge;
-          ctx.globalAlpha *= 0.35;
-          ctx.lineWidth = 0.75;
-          ctx.beginPath();
-          ctx.moveTo(sa.x, sa.y);
-          ctx.lineTo(sb.x, sb.y);
-          ctx.stroke();
-          return;
-        }
         // A branch, not a line: tapered and bowed slightly off the straight
         // join, thick where it leaves the conversation and thin where it
         // arrives at the idea, shaded from the root's colour to the idea's.
@@ -2693,12 +2812,7 @@ export default function Graph({
         link.kind === "contradicts"
           ? C.contradicts
           : link.kind === "related" || link.kind === "recall"
-            ? // In the simplified map the rings and spokes are grey and many
-              // ideas are green, so a green tie between ideas got lost among
-              // them. It takes a colour nothing else on that map uses.
-              style === "simplified"
-              ? C.ideaLink
-              : C.related
+            ? C.related
             : link.kind === "answers" || link.kind === "bridges"
               ? // The colour of the claim being answered, so the tether
                 // reads as part of that node rather than as another
@@ -2732,7 +2846,7 @@ export default function Graph({
       if (
         style === "forest"
           ? link.kind !== "answers" && link.kind !== "bridges"
-          : link.kind === "from" && style !== "nodes" && style !== "simplified"
+          : link.kind === "from" && style !== "nodes"
       ) {
         continue;
       }
@@ -2741,7 +2855,6 @@ export default function Graph({
       // frame. It still holds the subject together in the layout; it is only
       // drawn while that subject is the one being looked at.
       if (link.kind === "category" && (link.source as Node).data.category !== focus) continue;
-      if (hiddenRelation(link)) continue;
       drawLink(link);
     }
     ctx.globalAlpha = 1;
@@ -2749,7 +2862,7 @@ export default function Graph({
     // Bees. Now and then one finds a pollen stream and follows it: spawned at
     // the start of a link, carried along it, then gone. They live only in the
     // draw loop — nothing else needs to know they exist.
-    if (styleRef.current === "sunflower" && linksRef.current.length) {
+    if (POLLEN && styleRef.current === "sunflower" && linksRef.current.length) {
       const nowS = performance.now() / 1000;
       const lastBeeFrame = beeFrameRef.current;
       beeFrameRef.current = nowS;
@@ -2822,6 +2935,12 @@ export default function Graph({
         for (const [hub, f] of placed.flowers) {
           const hx = hub.x ?? 0;
           const hy = hub.y ?? 0;
+          // Off screen, head, petals and stalk down to the grass: zoomed in
+          // on one corner of a big meadow, most flowers are.
+          const reach = (f.reach + 12) * k;
+          const top = toScreen({ x: hx, y: Math.min(hy, 0) }, w, h);
+          const foot = toScreen({ x: hx, y: Math.max(hy, 0) }, w, h);
+          if (top.x + reach < 0 || top.x - reach > w || foot.y + reach < 0 || top.y - reach > h) continue;
           const hubAlpha = inFocus(hub) ? 1 : 0.22;
           ctx.globalAlpha = hubAlpha;
           if (hover === hub || cluster?.has(hub)) {
@@ -3082,33 +3201,10 @@ export default function Graph({
       // claim with it. Only the card flips: an ordinary label is narrow
       // enough that the column reads better staying on one side.
       const pad = Math.max(4, px * 0.85);
-      // In the simplified map an idea's name points away from its ring —
-      // out to the side it sits on, or down under the bottom of it — so it
-      // never lies across the spokes or the conversation's own title above.
-      const simplified = styleRef.current === "simplified";
-      const outward = simplified && !isConversation ? placed.outward.get(n) : undefined;
-      const ring =
-        simplified && isConversation ? placed.rings.find((g) => g.hub === n) : undefined;
-      const below =
-        outward !== undefined && Math.sin(outward) > 0 && Math.abs(Math.cos(outward)) < 0.35;
-      // The hovered card is several times wider than a label, so it takes
-      // the other side when its own would run it off the canvas.
-      const outwardLeft = outward !== undefined && Math.cos(outward) < 0;
-      const flip =
-        outward !== undefined
-          ? isHovered
-            ? outwardLeft
-              ? s.x - half - gap - widest - pad >= 0 || s.x + half + gap + widest + pad > w
-              : s.x + half + gap + widest + pad > w && s.x - half - gap - widest - pad >= 0
-            : outwardLeft
-          : isHovered && s.x + half + gap + widest + pad > w;
+      const flip = isHovered && s.x + half + gap + widest + pad > w;
       // A sunflower's name sits over its head, centred, in the open sky:
-      // beside the flower it ran across the next one's petals. A simplified
-      // conversation's sits above its whole ring, clear of its ideas.
-      const above =
-        below ||
-        (simplified && (isConversation || outward === undefined)) ||
-        (styleRef.current === "sunflower" && isConversation && placed.flowers.has(n));
+      // beside the flower it ran across the next one's petals.
+      const above = styleRef.current === "sunflower" && isConversation && placed.flowers.has(n);
       const textX = above
         ? s.x - widest / 2
         : flip
@@ -3120,11 +3216,7 @@ export default function Graph({
       // bubble cut off by the edge of the map is the same failure as one cut
       // off by its own width.
       const blockH = lines.length * lineHeight;
-      const textY = below
-        ? s.y + half + gap
-        : ring
-          ? s.y - ring.radius * viewRef.current.scale - half - gap - blockH
-          : above
+      const textY = above
         ? s.y - half - gap - blockH
         : isHovered
           ? Math.min(
@@ -3278,6 +3370,9 @@ export default function Graph({
     }
     const midX = (Math.max(...xs) + Math.min(...xs)) / 2;
     const midY = (Math.max(...ys) + Math.min(...ys)) / 2;
+    // One node with no position made the whole view NaN, and nothing was
+    // drawn again in any arrangement — the next fit read the same NaN.
+    if (!Number.isFinite(midX) || !Number.isFinite(midY) || !Number.isFinite(scale)) return;
     viewRef.current = { x: -midX * scale, y: -midY * scale, scale };
   }, []);
 
@@ -3304,11 +3399,20 @@ export default function Graph({
     const galaxy = styleRef.current === "galaxy";
     // Reuse positions of nodes that already exist, so re-extraction does not
     // throw the whole map in the air.
-    const previous = new Map(nodesRef.current.map((n) => [n.data.id, n]));
+    // Only within one arrangement, though: a force layout started from a
+    // meadow's row of flowers, thousands wide, spent its whole settle pulling
+    // that line back in, and was framed around it while it did.
+    const previous = new Map(
+      builtStyleRef.current === styleRef.current ? nodesRef.current.map((n) => [n.data.id, n]) : [],
+    );
+    builtStyleRef.current = styleRef.current;
     let nodes: Node[] = data.nodes.map((d) => {
       const old = previous.get(d.id);
       const isConversation = d.kind === "conversation";
       const isMoon = d.kind === "moon" || d.kind === "bridge";
+      // An import is not a conversation that happened, and its name on the
+      // map says so first, where a long name cut short still keeps it.
+      if (d.imported) d = { ...d, label: `Imported · ${d.label}` };
       return {
         data: d,
         // A moon is visibly smaller than the claim it hangs from. It is the
@@ -3331,8 +3435,8 @@ export default function Graph({
             ? C.contradicts
             : colors.get(d.category) ?? UNCATEGORISED,
         labelHalf: estimateLabelHalfWidth(d.label, isConversation),
-        x: old?.x ?? (Math.random() - 0.5) * 400,
-        y: old?.y ?? (Math.random() - 0.5) * 400,
+        x: Number.isFinite(old?.x) ? old!.x : (Math.random() - 0.5) * 400,
+        y: Number.isFinite(old?.y) ? old!.y : (Math.random() - 0.5) * 400,
       };
     });
 
@@ -3398,7 +3502,7 @@ export default function Graph({
     // decided outright, so there is nothing for a simulation to settle. Pinned
     // rather than merely positioned, so dragging one puts it back rather than
     // leaving a tree with a branch wandering off.
-    if (styleRef.current !== "nodes") {
+    if (!isForce(styleRef.current)) {
       // A square spiral on a wide, short canvas is framed by its height, and
       // the fit zoom pays for it: every star shrinks until the map drops
       // under the zoom where anything is readable. So the galaxy's spiral is
@@ -3414,22 +3518,42 @@ export default function Graph({
           ? arrangeForest(nodes, links, spreadRef.current, secretTreesRef.current)
           : styleRef.current === "sunflower"
             ? arrangeSunflowers(nodes, links, spreadRef.current)
-            : styleRef.current === "simplified"
-              ? arrangeSimplified(nodes, links, spreadRef.current, cw / Math.max(1, ch))
-              : arrangeGalaxy(nodes, links, spreadRef.current, flat);
+            : arrangeGalaxy(nodes, links, spreadRef.current, flat);
       moonsRef.current = moonsOf(nodes, placedRef.current.outward);
       settleMoons(moonsRef.current);
       simRef.current = null;
+      framedRef.current = null;
       fitToView();
       return;
     }
+    const cameFromArrangement = placedRef.current !== NOTHING_PLACED;
     placedRef.current = NOTHING_PLACED;
     for (const n of nodes) {
       n.fx = null;
       n.fy = null;
+      // Coming from an arrangement, positions are the old layout's — petals
+      // stacked on each other, which the charge flings apart. Start fresh.
+      n.vx = 0;
+      n.vy = 0;
+      if (cameFromArrangement) {
+        n.x = undefined;
+        n.y = undefined;
+      }
     }
     moonsRef.current = moonsOf(nodes);
 
+    const obsidian = styleRef.current === "simplified";
+    if (obsidian) {
+      // Obsidian sizes a note by how many links it has, and nothing else.
+      const degree = new Map<Node, number>();
+      for (const l of links) {
+        for (const end of [l.source as Node, l.target as Node]) degree.set(end, (degree.get(end) ?? 0) + 1);
+      }
+      for (const n of nodes) {
+        if (tethered(n)) continue;
+        n.r = 4 + Math.sqrt(degree.get(n) ?? 0) * 2.2;
+      }
+    }
     const sim = forceSimulation<Node, Link>(nodes)
       .force(
         "link",
@@ -3449,6 +3573,7 @@ export default function Graph({
             // spring can only pull on the *planet*. At the "related" distance
             // it would shove the claim 280 units away from its own answer.
             if (l.kind === "answers" || l.kind === "bridges") return MOON_ORBIT;
+            if (obsidian) return OBSIDIAN.link * spacing;
             if (l.kind !== "from") return rules.related * spacing;
             const n = orbitCount.get((l.source as Node).data.id) ?? 1;
             return (
@@ -3456,27 +3581,35 @@ export default function Graph({
             );
           })
           .strength((l) =>
-            l.kind === "from" ? 0.7 : l.kind === "answers" || l.kind === "bridges" ? 0 : 0.15,
+            l.kind === "answers" || l.kind === "bridges"
+              ? 0
+              : obsidian
+                ? OBSIDIAN.linkStrength
+                : l.kind === "from" ? 0.7 : l.kind === "answers" || l.kind === "bridges" ? 0 : 0.15,
           ),
       )
       // Bigger nodes push harder, so conversations claim their own space.
       .force(
         "charge",
-        forceManyBody<Node>().strength((n) => {
-          // A moon takes no part in the push: it is held where it is put, and
-          // all its charge could do is shove the very claim it belongs to.
-          if (tethered(n)) return 0;
-          const rules = ruleset(planWidth());
-          // How hard everything pushes apart, which is the one thing that
-          // decides whether the map reads as a shape or as a list of things.
-          return rules.charge - n.r * rules.chargeByRadius;
-        }),
+        // A moon takes no part in the push: it is held where it is put, and
+        // all its charge could do is shove the very claim it belongs to.
+        forceManyBody<Node>().strength((n) => chargeOf(n, planWidth(), styleRef.current))
+          // The push has to end somewhere. Unbounded, and with no gravity to
+          // answer it, two pieces of the map that share no link repel each
+          // other at every distance — and every reheat of a drag sends them
+          // further, until the frame zooms out after them to nothing. Past a
+          // few related-lengths apart they are simply separate, and stay put.
+          .distanceMax(
+            obsidian ? Infinity : ruleset(planWidth()).related * SPREAD_INNER[spreadRef.current] * 3,
+          ),
       )
       // Conversations with their ideas, kept apart as wholes: this is what
       // the spacing setting moves in this layout. See `forceClusters`.
       .force(
         "clusters",
-        forceClusters(clusterGroups(links), () => 80 * SPREAD_GAP[spreadRef.current]),
+        obsidian
+          ? null
+          : forceClusters(clusterGroups(links), () => 80 * SPREAD_GAP[spreadRef.current]),
       )
       // The label hangs below the node rather than around it, so this is an
       // approximation, not a tight fit — but it is what keeps a node with a
@@ -3484,22 +3617,20 @@ export default function Graph({
       // draw.
       .force(
         "collide",
-        forceCollide<Node>().radius((n) => {
-          const rules = ruleset(planWidth());
-          // A moon holds station on its planet and is unnamed unless pointed
-          // at, so reserving a claim's worth of label space around one would
-          // push the map apart to make room for nothing.
-          if (tethered(n)) return n.r + 2;
-          // Labels are not drawn in a panel, so reserving room for them there
-          // only pushes everything apart for nothing. The spacing setting
-          // scales the breathing room too, or "close" cannot close a map in.
-          const spacing = SPREAD_INNER[spreadRef.current];
-          return n.r + rules.padding * spacing + n.labelHalf * rules.labelShare;
-        }),
+        // A moon holds station on its planet and is unnamed unless pointed
+        // at, so reserving label space around one would push the map apart
+        // for nothing. The spacing setting scales the breathing room too, or
+        // "close" cannot close a map in.
+        forceCollide<Node>().radius((n) =>
+          collideOf(n, planWidth(), styleRef.current, SPREAD_INNER[spreadRef.current]),
+        ),
       )
       // Strong enough to hold the map around the origin, so the initial framing
       // stays valid as the simulation keeps moving. Too weak and it slowly
       // wanders out of view while you watch it.
+      //
+      // Kept without gravity: it only moves the whole map, never its shape,
+      // so it cannot be the pull GRAVITY turns off.
       .force("center", forceCenter(0, 0).strength(0.25))
       // Ideas only link back to the conversations they came from, so anything
       // disconnected from the rest — a conversation whose ideas nobody
@@ -3507,8 +3638,8 @@ export default function Graph({
       // ticks flies off on its own. A gentle spring to the origin per axis
       // holds every component in one map while leaving the local shape to the
       // links; forceCenter alone translates the centroid and cannot do this.
-      .force("x", forceX(0).strength(0.035))
-      .force("y", forceY(0).strength(0.035))
+      .force("x", obsidian ? forceX(0).strength(OBSIDIAN.center) : GRAVITY ? forceX(0).strength(0.035) : null)
+      .force("y", obsidian ? forceY(0).strength(OBSIDIAN.center) : GRAVITY ? forceY(0).strength(0.035) : null)
       .alphaDecay(0.02)
       // Never freezes completely: a nudge keeps it alive enough to respond to a
       // drag without needing to be woken up.
@@ -3529,10 +3660,16 @@ export default function Graph({
     fitToView();
     // What the budget left unsettled finishes live. Frame it again when it
     // comes to rest — unless the view has been moved in the meantime.
-    const framed = { ...viewRef.current };
+    //
+    // Until then the frame follows it (see `draw`): a large map that was only
+    // a few ticks into spreading out when it was framed otherwise grew past
+    // the edges and out of sight while it settled.
+    framedRef.current = { ...viewRef.current };
     sim.on("end", () => {
       const v = viewRef.current;
-      if (v.x === framed.x && v.y === framed.y && v.scale === framed.scale) fitToView();
+      const framed = framedRef.current;
+      framedRef.current = null;
+      if (framed && v.x === framed.x && v.y === framed.y && v.scale === framed.scale) fitToView();
     });
     // Rebuilds when the folder changes: a folder is a separate tree, so the
     // map has to be a different map, not the same one filtered on screen.
@@ -3558,9 +3695,17 @@ export default function Graph({
       // Nothing is drawn while the map is off screen — another tab, a hidden
       // panel, a minimised window. A zero-sized canvas still ran the whole
       // frame, and the rest of the app paid for it.
-      const c = canvasRef.current;
-      if (c && c.clientWidth > 0 && !document.hidden) draw();
+      // The next frame is asked for first: a frame that threw used to end the
+      // loop for good, leaving the map blank in every arrangement until the
+      // app was restarted.
       frameRef.current = requestAnimationFrame(loop);
+      const c = canvasRef.current;
+      if (!c || c.clientWidth === 0 || document.hidden) return;
+      try {
+        draw();
+      } catch (err) {
+        console.error("map frame failed", err);
+      }
     };
     frameRef.current = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(frameRef.current);
@@ -3572,7 +3717,7 @@ export default function Graph({
       void build();
     };
     const attr = new MutationObserver(refresh);
-    attr.observe(document.documentElement, { attributeFilter: ["data-theme"] });
+    attr.observe(document.documentElement, { attributeFilter: ["data-theme", "data-accent"] });
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     media.addEventListener("change", refresh);
     return () => {
@@ -3626,25 +3771,16 @@ export default function Graph({
             | { radius: (f: (n: Node) => number) => unknown }
             | undefined;
           if (collide && typeof collide.radius === "function") {
-            collide.radius((n: Node) => {
-              const rules = ruleset(planWidth());
-              // A moon holds station on its planet — the exemption the first
-              // seed gives it has to survive a resize too, or moons start
-              // reserving label space and the map re-spreads around nothing.
-              if (tethered(n)) return n.r + 2;
-              const spacing = SPREAD_INNER[spreadRef.current];
-              return n.r + rules.padding * spacing + n.labelHalf * rules.labelShare;
-            });
+            collide.radius((n: Node) =>
+              collideOf(n, planWidth(), styleRef.current, SPREAD_INNER[spreadRef.current]),
+            );
           }
 
           const charge = sim.force("charge") as
             | { strength: (f: (n: Node) => number) => unknown }
             | undefined;
           if (charge && typeof charge.strength === "function") {
-            charge.strength((n: Node) => {
-              const rules = ruleset(planWidth());
-              return rules.charge - n.r * rules.chargeByRadius;
-            });
+            charge.strength((n: Node) => chargeOf(n, planWidth(), styleRef.current));
           }
 
           sim.alpha(0.8).restart();
@@ -3691,6 +3827,7 @@ export default function Graph({
         : drawnRadius(n.r, k, canvas.clientWidth, styleRef.current),
       color: n.color,
       below: y > canvas.clientHeight / 2,
+      width: canvas.clientWidth,
       disc: styleRef.current !== "forest" && styleRef.current !== "sunflower",
     };
   }
@@ -3766,7 +3903,6 @@ export default function Graph({
   function dropHover() {
     releasePin(hoverRef.current);
     hoverRef.current = null;
-    keepAliveRef.current = null;
     setHovered(null);
     setHoverAt(null);
   }
@@ -3846,7 +3982,7 @@ export default function Graph({
 
   /**
    * The sunflower whose stem or head is under the pointer — what a flower is
-   * picked up by. Its petals are ideas, and pressing one is for opening it.
+   * picked up by. Its petals carry it too; that is handled on press.
    */
   function flowerAt(clientX: number, clientY: number): Node | null {
     if (styleRef.current !== "sunflower") return null;
@@ -3941,13 +4077,9 @@ function nodeAt(clientX: number, clientY: number): Node | null {
         continue;
       }
       const drawn = drawnRadius(n.r, viewRef.current.scale, canvas.clientWidth, styleRef.current);
-      // The comfort radius is in screen pixels and did not shrink with the
-      // map. Zoomed out, a node draws as a dot and still answered to the
-      // pointer from a couple of centimetres away — so nodes lit up with the
-      // pointer visibly nowhere near them. It can still be generous, but
-      // never much larger than the thing it is standing in for.
-      const comfort = ruleset(canvas.clientWidth, styleRef.current).hitRadius;
-      const r = Math.max(drawn + 4, Math.min(comfort, drawn * 2));
+      // Only the node itself answers, not a comfort zone round it: a title
+      // should appear when the pointer is on the dot, not merely near it.
+      const r = Math.max(drawn, 3);
       const d = Math.hypot(px - s.x, py - s.y);
       if (d <= r && d < bestDist) {
         best = n;
@@ -4019,14 +4151,6 @@ function chordClearance(
     );
   }
 
-  /** A relation the simplified map leaves out: both ideas sit on the same
-   *  ring, and the ring already says they belong together. */
-  function hiddenRelation(link: Link): boolean {
-    if (styleRef.current !== "simplified" || !isRelation(link)) return false;
-    const hub = parentRef.current.get(link.source as Node);
-    return hub !== undefined && hub === parentRef.current.get(link.target as Node);
-  }
-
   /**
    * A relation line as drawn outside the forest: a cubic curve from one idea
    * to the other. Its natural path is straight — in the meadow, sagging under
@@ -4094,7 +4218,10 @@ function chordClearance(
     const placed = placedRef.current;
     const k = viewRef.current.scale;
     const links = linksRef.current;
-    const relations = links.filter((l) => isRelation(l) && !hiddenRelation(l));
+    // Contradictions keep a fixed path: never rerouted.
+    const relations = links.filter(
+      (l) => isRelation(l) && l.kind !== "contradicts",
+    );
     const routes = routeRef.current;
     const state = routeStateRef.current;
     const kept = new Set(relations);
@@ -4106,7 +4233,19 @@ function chordClearance(
     // most of the frame. Routes are angles, so the old ones follow the
     // nodes well enough until it comes to rest.
     const sim = simRef.current;
-    if (style === "nodes" && sim && sim.alpha() > 0.02) return;
+    if (isForce(style) && sim && sim.alpha() > 0.02) return;
+    // Nor while the view is being panned or zoomed. Routes are angles and
+    // fractions of a line's length, so they carry over; rebuilding the whole
+    // sweep's setup on every frame of a drag is what made panning stutter.
+    const moving = viewMoveRef.current;
+    const at = viewRef.current;
+    const viewSig = `${at.x}|${at.y}|${at.scale}|${w}|${h}`;
+    const t = performance.now();
+    if (viewSig !== moving.sig) {
+      moving.sig = viewSig;
+      moving.at = t;
+    }
+    if (t - moving.at < 250) return;
 
     // Where everything is on screen, rounded: while it holds still and a
     // whole sweep changed nothing, there is nothing left to improve. A hash,
@@ -4123,11 +4262,12 @@ function chordClearance(
       state.sig = sig;
       state.settled = false;
       state.changed = false;
+      state.sweeps = 0;
     }
 
     // Everything else that is drawn as a line, as segments with their boxes,
     // so a candidate only tests the ones near it.
-    type Seg = { p: Pt; q: Pt; x0: number; y0: number; x1: number; y1: number };
+    type Seg = RouteSeg;
     const seg = (p: Pt, q: Pt): Seg => ({
       p,
       q,
@@ -4141,38 +4281,9 @@ function chordClearance(
       for (let i = 1; i < pts.length; i++) out.push(seg(pts[i - 1], pts[i]));
       return out;
     };
-    const fixed: Seg[] = [];
-    // The conversation each idea hangs from, so a line can leave an idea on
-    // the far side from it — out of its fan of ties, not through it.
-    const hubOf = new Map<Node, Node>();
-    for (const l of links) {
-      if (isRelation(l)) continue;
-      const a = l.source as Node;
-      const b = l.target as Node;
-      const sa = toScreen(a, w, h);
-      const sb = toScreen(b, w, h);
-      if (l.kind === "from") {
-        hubOf.set(b, a);
-        if (style === "nodes") {
-          fixed.push(...toSegs(sampleQuad(sa, branchControl(sa, sb, a.data.id, b.data.id), sb, 8)));
-        } else if (style === "simplified" || (style === "sunflower" && placed.petals.has(b))) {
-          fixed.push(seg(sa, sb));
-        }
-      } else if (l.kind !== "category") {
-        // Subject chains are hidden unless their subject is in focus, so
-        // they are not something a line has to steer round.
-        fixed.push(seg(sa, sb));
-      }
-    }
-    if (style === "sunflower") {
-      for (const hub of placed.flowers.keys()) {
-        fixed.push(seg(toScreen(hub, w, h), toScreen({ x: hub.x, y: 0 }, w, h)));
-      }
-    }
     // Bucketed by screen cell, so a candidate tests the few segments near it
     // rather than every branch on the map — thousands on a big one.
     const CELL = 64;
-    const grid = new Map<number, Seg[]>();
     const cellsOf = (s: Seg, visit: (key: number) => void) => {
       const cx0 = Math.floor(s.x0 / CELL);
       const cx1 = Math.floor(s.x1 / CELL);
@@ -4182,26 +4293,83 @@ function chordClearance(
         for (let cy = cy0; cy <= cy1; cy++) visit(cx * 100003 + cy);
       }
     };
-    for (const f of fixed) {
-      cellsOf(f, (key) => {
-        const list = grid.get(key);
-        if (list) list.push(f);
-        else grid.set(key, [f]);
-      });
-    }
-    const discs = nodesRef.current.map((n) => ({
-      n,
-      s: toScreen(n, w, h),
-      r: drawnRadius(n.r, k, w, style) + 3,
-    }));
-
     const STEPS = 16;
+    const boxOf = (segs: Seg[]): Seg => {
+      const box = { p: segs[0].p, q: segs[0].q, x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+      for (const f of segs) {
+        box.x0 = Math.min(box.x0, f.x0);
+        box.y0 = Math.min(box.y0, f.y0);
+        box.x1 = Math.max(box.x1, f.x1);
+        box.y1 = Math.max(box.y1, f.y1);
+      }
+      return box;
+    };
     const shapeOf = (link: Link, route: RelationRoute) => {
       const { a, b, c1, c2 } = relationCurve(link, w, h, route);
       return sampleCubic(a, c1, c2, b, STEPS);
     };
-    const shapes = new Map<Link, Seg[]>();
-    for (const l of relations) shapes.set(l, toSegs(shapeOf(l, routes.get(l) ?? STRAIGHT)));
+    // Everything above depends only on where things are on screen, so it is
+    // built once per layout and view rather than on every frame of a sweep —
+    // rebuilt each frame it was most of a meadow's frame, long before the
+    // sweep's own budget.
+    if (!state.prep || state.prep.sig !== sig || state.prep.links !== links) {
+      const grid = new Map<number, Seg[]>();
+      const fixed: Seg[] = [];
+      // The conversation each idea hangs from, so a line can leave an idea on
+      // the far side from it — out of its fan of ties, not through it.
+      const hubOf = new Map<Node, Node>();
+      for (const l of links) {
+        if (isRelation(l)) continue;
+        const a = l.source as Node;
+        const b = l.target as Node;
+        const sa = toScreen(a, w, h);
+        const sb = toScreen(b, w, h);
+        if (l.kind === "from") {
+          hubOf.set(b, a);
+          if (style === "nodes") {
+            fixed.push(...toSegs(sampleQuad(sa, branchControl(sa, sb, a.data.id, b.data.id), sb, 8)));
+          } else if (style === "simplified" || (style === "sunflower" && placed.petals.has(b))) {
+            fixed.push(seg(sa, sb));
+          }
+        } else if (l.kind !== "category") {
+          // Subject chains are hidden unless their subject is in focus, so
+          // they are not something a line has to steer round.
+          fixed.push(seg(sa, sb));
+        }
+      }
+      if (style === "sunflower") {
+        for (const hub of placed.flowers.keys()) {
+          fixed.push(seg(toScreen(hub, w, h), toScreen({ x: hub.x, y: 0 }, w, h)));
+        }
+      }
+      for (const f of fixed) {
+        cellsOf(f, (key) => {
+          const list = grid.get(key);
+          if (list) list.push(f);
+          else grid.set(key, [f]);
+        });
+      }
+      const discs = nodesRef.current.map((n) => ({
+        n,
+        s: toScreen(n, w, h),
+        r: drawnRadius(n.r, k, w, style) + 3,
+      }));
+
+      const shapes = new Map<Link, Seg[]>();
+      const boxes = new Map<Link, Seg>();
+      for (const l of relations) {
+        const segs = toSegs(shapeOf(l, routes.get(l) ?? STRAIGHT));
+        shapes.set(l, segs);
+        boxes.set(l, boxOf(segs));
+      }
+
+      // Shortest lines first: they have the least room to go round anything.
+      const order = [...relations].sort(
+        (p, q) => relationCurve(p, w, h, STRAIGHT).len - relationCurve(q, w, h, STRAIGHT).len,
+      );
+      state.prep = { sig, links, grid, discs, shapes, boxes, hubOf, order };
+    }
+    const { grid, discs, shapes, boxes, hubOf, order } = state.prep;
 
     const cost = (link: Link, route: RelationRoute) => {
       const na = link.source as Node;
@@ -4236,7 +4404,17 @@ function chordClearance(
         return !!x && !atEnd(x);
       };
       let crossings = 0;
-      for (const s of toSegs(pts)) {
+      const mine = toSegs(pts);
+      const box = boxOf(mine);
+      // Only the other lines whose box meets this one's can cross it.
+      const near: Seg[][] = [];
+      for (const [other, o] of shapes) {
+        if (other === link) continue;
+        const ob = boxes.get(other);
+        if (ob && (box.x1 < ob.x0 || ob.x1 < box.x0 || box.y1 < ob.y0 || ob.y1 < box.y0)) continue;
+        near.push(o);
+      }
+      for (const s of mine) {
         // A segment spanning several cells is met in each; count it once.
         const seen = new Set<Seg>();
         cellsOf(s, (key) => {
@@ -4246,15 +4424,14 @@ function chordClearance(
             if (hits(s, f)) crossings++;
           }
         });
-        for (const [other, o] of shapes) {
-          if (other === link) continue;
-          for (const f of o) if (hits(s, f)) crossings++;
-        }
+        for (const o of near) for (const f of o) if (hits(s, f)) crossings++;
       }
       let through = 0;
       for (const d of discs) {
         if (d.n === na || d.n === nb) continue;
-        if (polylineDistance(pts, d.s.x, d.s.y) < d.r) through++;
+        const { x, y } = d.s;
+        if (x < box.x0 - d.r || x > box.x1 + d.r || y < box.y0 - d.r || y > box.y1 + d.r) continue;
+        if (polylineDistance(pts, x, y) < d.r) through++;
       }
       const detour = Math.abs(route.ta) + Math.abs(route.tb);
       return crossings * 10 + through * 8 + (length / chord - 1) * 12 + detour * 1.5;
@@ -4306,22 +4483,24 @@ function chordClearance(
       }
       if (route !== held) {
         routes.set(link, route);
-        shapes.set(link, toSegs(shapeOf(link, route)));
+        const segs = toSegs(shapeOf(link, route));
+        shapes.set(link, segs);
+        boxes.set(link, boxOf(segs));
         state.changed = true;
       }
     };
 
-    // Shortest lines first: they have the least room to go round anything.
-    const order = [...relations].sort(
-      (p, q) => relationCurve(p, w, h, STRAIGHT).len - relationCurve(q, w, h, STRAIGHT).len,
-    );
     const start = performance.now();
     let done = 0;
     while (done < order.length && performance.now() - start < 3) {
       if (state.cursor >= order.length) {
         // A whole sweep with no change means the lines are where they
         // should be until something moves.
-        if (!state.changed) {
+        // Nor after a few sweeps that did: on a dense map one line's detour
+        // makes another's worth changing back, and the sweep never ends —
+        // running the router on every frame for as long as the map is open.
+        state.sweeps += 1;
+        if (!state.changed || state.sweeps >= 3) {
           state.settled = true;
           state.cursor = 0;
           return;
@@ -4351,7 +4530,7 @@ function chordClearance(
     const style = styleRef.current;
     const placed = placedRef.current;
     for (const link of linksRef.current) {
-      if (!isRelation(link) || hiddenRelation(link)) continue;
+      if (!isRelation(link)) continue;
       // The drawn line, not the straight chord: a forest relation runs its
       // lane underground and a meadow one arcs over the grass, so testing the
       // chord would put the popup nowhere near the line it describes.
@@ -4402,10 +4581,11 @@ function chordClearance(
           dragNodeRef.current.fx = null;
           dragNodeRef.current.fy = null;
           dragNodeRef.current = null;
+          // Or the layout is left running hot forever, never coming to rest.
+          simRef.current?.alphaTarget(0);
         }
         releasePin(hoverRef.current);
         hoverRef.current = null;
-        keepAliveRef.current = null;
         setHovered(null);
         setHoverAt(null);
         edgeHoverRef.current = null;
@@ -4425,11 +4605,14 @@ function chordClearance(
           // Any deliberate move of the view takes it over from the animation.
           cancelTravel();
           setCursor("grabbing");
-          // A sunflower is picked up by its stem or its head and carried along
-          // the ground. Its petals are ideas — pressing one is for opening it
-          // — so nothing else in the meadow is dragged.
+          // A sunflower is picked up by its stem, its head or any of its
+          // petals and carried along the ground. A petal pressed without
+          // moving is still a click, and opens its idea.
           if (styleRef.current === "sunflower") {
-            const flower = lockRef.current ? null : flowerAt(e.clientX, e.clientY);
+            const petal = lockRef.current ? null : nodeAt(e.clientX, e.clientY);
+            const flower = lockRef.current
+              ? null
+              : (petal && placedRef.current.petals.get(petal)?.hub) || flowerAt(e.clientX, e.clientY);
             if (flower) {
               dragFlowerRef.current = {
                 hub: flower,
@@ -4442,20 +4625,19 @@ function chordClearance(
           }
           // With the nodes locked, pressing one is never the start of a drag
           // — the arrangements are compositions, and this is how they stay
-          // as drawn. Panning still works, and so does clicking through. Far
-          // enough out the same zoom gate applies as to clicks: grabbing a dot
-          // nobody can name is dragging by guesswork.
-          const hit =
-            !lockRef.current && viewRef.current.scale >= READABLE_ZOOM
-              ? nodeAt(e.clientX, e.clientY)
-              : null;
+          // as drawn. Panning still works, and so does clicking through. No
+          // zoom gate: pointing shows a hand at every zoom, so a press under
+          // that hand has to pick the node up rather than pan.
+          const hit = !lockRef.current ? nodeAt(e.clientX, e.clientY) : null;
           if (hit) {
             // Pinned while held, so the rest of the map reorganises around it.
             dragNodeRef.current = hit;
-            const w = toWorld(e.clientX, e.clientY);
-            hit.fx = w.x;
-            hit.fy = w.y;
-            simRef.current?.alphaTarget(0.3).restart();
+            // Held where it already is, and the layout left asleep: a press
+            // is usually a click, and waking the simulation for one — with no
+            // gravity in the neuron layout — flung loose clusters off the map.
+            // The first real movement of the drag wakes it instead.
+            hit.fx = hit.x ?? 0;
+            hit.fy = hit.y ?? 0;
             // Drop the hover overlay. It is anchored to where the node was when
             // you pointed at it, so during a drag the nudges hang in empty space
             // while the node moves away — and dimming the map is the opposite of
@@ -4495,8 +4677,9 @@ function chordClearance(
             // held perfectly still between press and release — one pixel of
             // tremor, and opening a node silently did nothing.
             const pan = panRef.current;
-            if (pan && Math.abs(e.clientX - pan.x) + Math.abs(e.clientY - pan.y) > 2) {
+            if (pan && !pan.moved && Math.abs(e.clientX - pan.x) + Math.abs(e.clientY - pan.y) > 2) {
               pan.moved = true;
+              simRef.current?.alphaTarget(0.3).restart();
             }
             return;
           }
@@ -4523,23 +4706,7 @@ function chordClearance(
           // dead — and the failure it guarded against is answered in the render
           // below: pulled back far enough, pointing at a speck draws only the
           // node's own ring and name, not the card that dims the whole map.
-          let hit = nodeAt(e.clientX, e.clientY);
-
-          // Reaching for a note means leaving the node — the notes sit in a ring
-          // around it, so the pointer crosses bare canvas on the way. Without
-          // this the hover clears mid-reach and the notes vanish before they can
-          // be read. Hover holds anywhere inside the ring.
-          if (!hit && hoverRef.current) {
-            const keep = keepAliveRef.current;
-            const rect = canvasRef.current?.getBoundingClientRect();
-            if (keep && rect) {
-              const d = Math.hypot(
-                e.clientX - rect.left - keep.x,
-                e.clientY - rect.top - keep.y,
-              );
-              if (d < keep.r) hit = hoverRef.current;
-            }
-          }
+          const hit = nodeAt(e.clientX, e.clientY);
 
           if (hit !== hoverRef.current) {
             // Whatever was held still for being pointed at goes back into the
@@ -4554,8 +4721,6 @@ function chordClearance(
             setHovered(hit?.data ?? null);
             const at = hit ? screenPos(hit) : null;
             setHoverAt(at);
-            // The ring, plus the radius of a note circle, plus room to travel.
-            keepAliveRef.current = at ? { x: at.x, y: at.y, r: at.r + 62 + 52 } : null;
           }
 
           // A correlation or contradiction line names how two ideas connect —
@@ -4570,7 +4735,7 @@ function chordClearance(
           }
           // A stem says it can be picked up.
           if (!lockRef.current && flowerAt(e.clientX, e.clientY)) {
-            setCursor("grab");
+            setCursor("pointer");
             return;
           }
           // The lines keep their gate, though the nodes lost theirs: a relation line
@@ -4923,8 +5088,8 @@ function chordClearance(
             menu.node.kind === "conversation" && menu.node.session_id !== null
               ? [
                   {
-                    // Cheap and reversible, so it goes without asking.
                     label: "Archive it",
+                    confirm: "Yes, archive it",
                     onSelect: () =>
                       void setSessionArchived(menu.node.session_id!, true).then(() => build()),
                   },
@@ -5041,7 +5206,7 @@ function Nudges({
   at,
 }: {
   node: GraphNode;
-  at: { x: number; y: number; r: number; color: string; below: boolean; disc: boolean };
+  at: { x: number; y: number; r: number; color: string; below: boolean; disc: boolean; width: number };
 }) {
   const points = [
     ...node.strong.map((text) => ({ text, kind: "strong" as const })),
@@ -5049,8 +5214,11 @@ function Nudges({
   ];
   if (points.length === 0) return null;
 
-  const radius = at.r + 62;
-
+  // Beside the node and already open. The doubts used to hide behind a ring
+  // of "AI" bubbles round the node, each read only by pointing at it — over
+  // the node, and over its neighbours. Left of it where they fit, because its
+  // name is drawn to its right.
+  const left = at.x - at.r - 18 > 300 || at.x > at.width / 2;
   return (
     <div className="nudge-layer">
       <div className="wash" />
@@ -5069,22 +5237,25 @@ function Nudges({
         }
       />
       )}
-      {points.map((p, i) => {
-        const angle = (i / points.length) * Math.PI * 2 - Math.PI / 2;
-        const style = {
-          left: at.x,
+      <div
+        className={left ? "ai-notes left" : "ai-notes"}
+        style={{
+          left: left ? undefined : at.x + at.r + 18,
+          right: left ? at.width - at.x + at.r + 18 : undefined,
           top: at.y,
-          "--dx": `${Math.cos(angle) * radius}px`,
-          "--dy": `${Math.sin(angle) * radius}px`,
-          animationDelay: `${i * 45}ms`,
-        } as React.CSSProperties;
-        return (
-          <span key={i} className={`ai-nudge ${p.kind}${at.below ? " up" : ""}`} style={style}>
-            AI
-            <span className="ai-text">{p.text}</span>
-          </span>
-        );
-      })}
+        }}
+      >
+        {points.map((p, i) => (
+          <div
+            key={i}
+            className={`ai-note ${p.kind}`}
+            style={{ animationDelay: `${i * 45}ms` }}
+          >
+            <span className="ai-note-mark">{p.kind === "strong" ? "AI · holds" : "AI · doubts"}</span>
+            {p.text}
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import ArmedButton from "./ArmedButton";
 import {
   deleteSession,
   listSessions,
@@ -8,11 +9,12 @@ import {
 } from "../lib/chat";
 import Addenda from "./Addenda";
 import ContextMenu from "./ContextMenu";
-import Confirm from "./Confirm";
 import MoveTo from "./MoveTo";
 import Sheet from "./Sheet";
 import { IconArchive, IconPlus, IconRewind, IconTrash } from "./Icons";
 import ImportChat from "./ImportChat";
+import ImportNote from "./ImportNote";
+import { isImportConversation } from "../lib/import";
 import { ConversationFile, IdeaFile } from "./Deep";
 import { categoryColor } from "../lib/categories";
 import { ROOT_FOLDER } from "../lib/folders";
@@ -92,7 +94,6 @@ export default function Ideas({
   } | null>(null);
   const [progress, setProgress] = useState<ExtractionProgress | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; session: SessionSummary } | null>(null);
-  const [deleting, setDeleting] = useState<number | null>(null);
   const [moving, setMoving] = useState<number | null>(null);
   const [renaming, setRenaming] = useState<{ id: number; value: string } | null>(null);
   /** Subjects being shown. Empty means all of them — the same toggle the map's
@@ -142,11 +143,29 @@ export default function Ideas({
   // their claim and title; conversations on their title and opening. The map
   // is id -> the id of its closest match, when there is one worth pointing at.
   const ideaRepeats = useMemo(
-    () => repeatedAmong(shown, (i) => i.id, (i) => `${i.title} ${i.claim}`, 0.62),
-    [shown],
+    () => {
+      const imported = new Set(
+        sessions.filter((s) => isImportConversation(s.model)).map((s) => s.id),
+      );
+      return repeatedAmong(
+        // Ideas read out of imports repeat their export's framing, not the person.
+        shown.filter((i) => !i.evidence.some((e) => imported.has(e.session_id))),
+        (i) => i.id,
+        (i) => `${i.title} ${i.claim}`,
+        0.62,
+        (i) => i.evidence[0]?.session_id ?? null,
+      );
+    },
+    [shown, sessions],
   );
   const sessionRepeats = useMemo(
-    () => repeatedAmong(sessions, (s) => s.id, (s) => `${s.title} ${s.opening}`, 0.6),
+    () =>
+      repeatedAmong(
+        sessions.filter((s) => !isImportConversation(s.model)),
+        (s) => s.id,
+        (s) => `${s.title} ${s.opening}`,
+        0.6,
+      ),
     [sessions],
   );
 
@@ -436,6 +455,7 @@ export default function Ideas({
                       <span className={`tree-caret${isCollapsed ? " closed" : ""}`} aria-hidden="true" />
                     </button>
                     <button className="tree-title" onClick={() => openConversation(session.id)}>
+                      {isImportConversation(session.model) && <ImportNote />}
                       {label}
                       {session.tags.length > 0 && (
                         <span className="chat-tags">
@@ -481,22 +501,22 @@ export default function Ideas({
                       >
                         <IconRewind />
                       </button>
-                      <button
-                        className="icon-btn"
-                        data-tip={session.archived ? "Unarchive" : "Archive"}
-                        onClick={() =>
+                      <ArmedButton
+                        tip={session.archived ? "Unarchive" : "Archive"}
+                        once={session.archived}
+                        onFire={() =>
                           void setSessionArchived(session.id, !session.archived).then(refresh)
                         }
                       >
                         <IconArchive />
-                      </button>
-                      <button
-                        className="icon-btn"
-                        data-tip="Delete"
-                        onClick={() => setDeleting(session.id)}
+                      </ArmedButton>
+                      <ArmedButton
+                        tip="Delete"
+                        danger
+                        onFire={() => void deleteSession(session.id).then(refresh).catch(() => {})}
                       >
                         <IconTrash />
-                      </button>
+                      </ArmedButton>
                     </span>
                   </div>
                 )}
@@ -588,7 +608,10 @@ export default function Ideas({
                           }}
                         >
                           <span className="dot" aria-hidden="true" />
-                          <span className="row-main">{shortTitle(label)}</span>
+                          <span className="row-main">
+                            {isImportConversation(session.model) && <ImportNote />}
+                            {shortTitle(label)}
+                          </span>
                           <span className="row-meta">{session.turn_count} turns</span>
                         </button>
                         <span className="chat-actions">
@@ -599,22 +622,22 @@ export default function Ideas({
                           >
                             <IconRewind />
                           </button>
-                          <button
-                            className="icon-btn"
-                            data-tip={session.archived ? "Unarchive" : "Archive"}
-                            onClick={() =>
+                          <ArmedButton
+                            tip={session.archived ? "Unarchive" : "Archive"}
+                            once={session.archived}
+                            onFire={() =>
                               void setSessionArchived(session.id, !session.archived).then(refresh)
                             }
                           >
                             <IconArchive />
-                          </button>
-                          <button
-                            className="icon-btn"
-                            data-tip="Delete"
-                            onClick={() => setDeleting(session.id)}
+                          </ArmedButton>
+                          <ArmedButton
+                            tip="Delete"
+                            danger
+                            onFire={() => void deleteSession(session.id).then(refresh).catch(() => {})}
                           >
                             <IconTrash />
-                          </button>
+                          </ArmedButton>
                         </span>
                       </li>
                     );
@@ -671,6 +694,7 @@ export default function Ideas({
             },
             {
               label: menu.session.archived ? "Unarchive" : "Archive",
+              confirm: menu.session.archived ? undefined : "Yes, archive it",
               onSelect: () =>
                 setSessionArchived(menu.session.id, !menu.session.archived).then(refresh).catch(() => {}),
             },
@@ -683,7 +707,8 @@ export default function Ideas({
             {
               label: "Delete",
               danger: true,
-              onSelect: () => setDeleting(menu.session.id),
+              confirm: "Yes, delete it",
+              onSelect: () => void deleteSession(menu.session.id).then(refresh).catch(() => {}),
             },
           ]}
         />
@@ -691,19 +716,6 @@ export default function Ideas({
 
       {moving !== null && (
         <MoveTo sessionId={moving} onDone={refresh} onClose={() => setMoving(null)} />
-      )}
-
-      {deleting !== null && (
-        <Confirm
-          title="Move this conversation and its ideas to the trash?"
-          danger
-          onConfirm={() => {
-            const id = deleting;
-            setDeleting(null);
-            deleteSession(id).then(refresh).catch(() => {});
-          }}
-          onCancel={() => setDeleting(null)}
-        />
       )}
     </div>
     </div>

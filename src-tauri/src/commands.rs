@@ -99,6 +99,10 @@ pub struct AppState {
     /// The archived conversation being added to, if one was picked back up.
     /// Set by `continue_session` and cleared when the session ends.
     continuing: Mutex<Option<i64>>,
+    /// Branches of the live conversation that are not on screen. The window
+    /// owns the tree; this is its copy, so filing — by the idle timer too —
+    /// can keep them for the digest.
+    forks: Mutex<Vec<crate::journal::Fork>>,
     /// A conversation the last run left unfiled, filed at launch. Taken once
     /// by the window so it can offer to continue it.
     recovered: Mutex<Option<i64>>,
@@ -139,6 +143,7 @@ impl AppState {
             queue_progress: Mutex::new((0, 0)),
             stop_drain: Mutex::new(false),
             continuing: Mutex::new(None),
+            forks: Mutex::new(Vec::new()),
             recovered: Mutex::new(None),
             router_catalog: Mutex::new(None),
             embedded: Mutex::new(crate::llm::embedded::Embedded::new(
@@ -238,6 +243,13 @@ pub struct Selected {
     pub model: String,
 }
 
+/// Which local servers answer right now, choosing nothing. Cheap enough to
+/// ask every few seconds, which is what autodetect on the Models page does.
+#[tauri::command]
+pub async fn detect_local() -> Result<Vec<Detected>, String> {
+    Ok(detect::probe_local().await)
+}
+
 /// Probe for local servers and, when the choice is unambiguous, make it.
 #[tauri::command]
 pub async fn startup(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Startup, String> {
@@ -300,14 +312,35 @@ pub async fn startup(app: tauri::AppHandle, state: State<'_, AppState>) -> Resul
 
 #[tauri::command]
 pub async fn select_provider(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     kind: LocalKind,
     host: String,
     model: String,
 ) -> Result<Selected, String> {
+    let before = state.active.lock().await.as_ref().map(|a| a.model.clone());
     set_active(&state, kind, &host, &model).await;
     remember_choice(&state, kind, &host, &model).await;
+    if before.as_deref() != Some(model.as_str()) {
+        drop_auto_reasoning(&app, &state).await;
+    }
     Ok(Selected { kind, label: kind.label().to_string(), model })
+}
+
+/// Reasoning the app switched on for one model goes back off when another is
+/// picked — that model needed it, this one may not. Reasoning the person
+/// turned on themselves stays.
+async fn drop_auto_reasoning(app: &tauri::AppHandle, state: &State<'_, AppState>) {
+    let mut s = state.settings.lock().await;
+    if !(s.reasoning && s.reasoning_auto) {
+        return;
+    }
+    s.reasoning = false;
+    s.reasoning_auto = false;
+    if let Err(e) = s.save(&state.data_dir) {
+        tracing::error!(error = %e, "could not save reasoning being switched back off");
+    }
+    let _ = app.emit("settings:changed", s.clone());
 }
 
 /// Record which model is in use, so the settings file agrees with reality.
@@ -633,6 +666,16 @@ pub async fn send_message(
     // than noise: the model reads its own past answers, and starts offering
     // to open things nobody asked to see.
     let archived = crate::chat::strip_markers(&reply);
+    let recalled = crate::chat::recall_ids(&reply);
+    if !recalled.is_empty() {
+        let started = state.session.lock().await.as_ref().map(|s| s.started_at.to_rfc3339());
+        let continuing = *state.continuing.lock().await;
+        if let Err(e) =
+            state.store.lock().await.record_recall(&recalled, started.as_deref(), continuing)
+        {
+            tracing::error!(error = %e, "could not record what a reply recalled");
+        }
+    }
     {
         let mut guard = state.conversation.lock().await;
         match guard.as_mut() {
@@ -667,6 +710,7 @@ pub async fn send_message(
     if reasoning_on {
         let mut s = state.settings.lock().await;
         s.reasoning = true;
+        s.reasoning_auto = true;
         if let Err(e) = s.save(&state.data_dir) {
             tracing::error!(error = %e, "could not save reasoning being switched on");
         }
@@ -772,6 +816,39 @@ pub async fn answer_turn(
     Ok(SentReply { reply, timing, reasoning_on: false })
 }
 
+/// The window's branches of the live conversation. With `messages`, the
+/// conversation itself also becomes that branch — a different answer picked.
+#[tauri::command]
+pub async fn set_forks(
+    state: State<'_, AppState>,
+    forks: Vec<crate::journal::Fork>,
+    messages: Option<Vec<crate::llm::types::Message>>,
+) -> Result<(), String> {
+    if let Some(messages) = messages {
+        let mut guard = state.conversation.lock().await;
+        match guard.as_mut() {
+            Some(convo) => convo.replace_messages(messages),
+            None => {
+                let model =
+                    state.active.lock().await.as_ref().map(|a| a.model.clone()).unwrap_or_default();
+                let mut convo = Conversation::new(&model);
+                convo.replace_messages(messages);
+                *guard = Some(convo);
+            }
+        }
+    }
+    *state.forks.lock().await = forks;
+    persist_live(&state, None).await;
+    Ok(())
+}
+
+/// The live conversation's branches, for the window to rebuild its tree
+/// after continuing a filed conversation.
+#[tauri::command]
+pub async fn live_forks(state: State<'_, AppState>) -> Result<Vec<crate::journal::Fork>, String> {
+    Ok(state.forks.lock().await.clone())
+}
+
 /// Remove one turn from the conversation still being had, without touching
 /// the rest of it.
 #[tauri::command]
@@ -841,6 +918,7 @@ async fn persist_live(state: &AppState, pending: Option<&str>) {
         continuing: *state.continuing.lock().await,
         messages,
         pending: pending.map(str::to_string),
+        forks: state.forks.lock().await.clone(),
     };
     if let Err(e) = crate::journal::save_live(&state.data_dir, &live) {
         tracing::error!(error = %e, "could not write the live journal");
@@ -873,7 +951,8 @@ pub async fn recover_live(state: &AppState) {
         let _ = crate::journal::retire_live(&state.data_dir, 0);
         return;
     }
-    let rendered = crate::session::transcript::render(&live.messages);
+    let (all, spans) = crate::journal::with_forks(&live.messages, &live.forks);
+    let rendered = crate::session::transcript::render(&all);
     let filed = {
         let mut store = state.store.lock().await;
         let continued = live.continuing.and_then(|id| {
@@ -898,6 +977,7 @@ pub async fn recover_live(state: &AppState) {
     };
     match filed {
         Ok(id) => {
+            let _ = state.store.lock().await.set_session_forks(id, &spans);
             tracing::info!(
                 session = id,
                 turns = live.messages.len(),
@@ -952,12 +1032,36 @@ pub async fn continue_session(
         let _ = app.emit("session:archived", a);
     }
 
-    let turns = state.store.lock().await.turns(session_id).map_err(|e| e.to_string())?;
+    let (turns, spans) = {
+        let store = state.store.lock().await;
+        let turns = store.turns(session_id).map_err(|e| e.to_string())?;
+        (turns, store.session_forks(session_id).unwrap_or_default())
+    };
     let model = state.active.lock().await.as_ref().map(|a| a.model.clone()).unwrap_or_default();
+
+    // Filed branches come back as branches, not as more conversation.
+    let as_message = |t: &crate::store::StoredTurn| crate::llm::types::Message {
+        role: if t.role == "assistant" {
+            crate::llm::types::Role::Assistant
+        } else {
+            crate::llm::types::Role::User
+        },
+        content: t.text.clone(),
+    };
+    let (main, forks) = crate::journal::split_forks(&turns, &spans);
+    *state.forks.lock().await = forks
+        .into_iter()
+        .map(|(s, part)| crate::journal::Fork {
+            parent: s.parent,
+            from: s.from,
+            messages: part.iter().map(as_message).collect(),
+        })
+        .collect();
+    let turns = &turns[..main];
 
     let mut convo = Conversation::new(&model);
     convo.set_call_mode(state.settings.lock().await.call_mode);
-    for turn in &turns {
+    for turn in turns {
         if turn.role == "assistant" {
             convo.push_assistant(turn.text.clone());
         } else {
@@ -1000,8 +1104,12 @@ pub async fn end_session_inner(
             return Ok(None);
         }
         let model = state.active.lock().await.as_ref().map(|a| a.model.clone()).unwrap_or_default();
-        (convo.render(), model)
+        // Every branch goes in, so the digest reads all of them.
+        let forks = state.forks.lock().await;
+        let (all, spans) = crate::journal::with_forks(convo.messages(), &forks);
+        ((crate::session::transcript::render(&all), spans), model)
     };
+    let (rendered, fork_spans) = rendered;
 
     let started_at =
         state.session.lock().await.as_ref().map(|s| s.started_at).unwrap_or_else(chrono::Utc::now);
@@ -1051,6 +1159,16 @@ pub async fn end_session_inner(
         }
     };
 
+    if let Err(e) =
+        state.store.lock().await.file_recall_mentions(&started_at.to_rfc3339(), session_id)
+    {
+        tracing::error!(error = %e, "could not file what this conversation recalled");
+    }
+
+    if let Err(e) = state.store.lock().await.set_session_forks(session_id, &fork_spans) {
+        tracing::error!(error = %e, "could not record where the branches were filed");
+    }
+
     if resumed.is_none() {
         let folder = *state.current_folder.lock().await;
         let mut store = state.store.lock().await;
@@ -1067,6 +1185,7 @@ pub async fn end_session_inner(
 
     // Only now is it safe to let go of the conversation.
     *state.conversation.lock().await = Some(Conversation::new(&model));
+    state.forks.lock().await.clear();
     *state.session.lock().await = None;
 
     Ok(Some(Archived { session_id, reason, turn_count }))
@@ -1125,7 +1244,8 @@ pub async fn list_sessions(
     state: State<'_, AppState>,
     folder: Option<i64>,
 ) -> Result<Vec<SessionSummary>, String> {
-    state.store.lock().await.list_sessions(100, folder).map_err(|e| e.to_string())
+    // Every one: a cap here hid conversations past the hundredth from the rail.
+    state.store.lock().await.list_sessions(i64::MAX, folder).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1510,7 +1630,7 @@ pub async fn pending_sessions(
 ) -> Result<Vec<crate::store::SessionSummary>, String> {
     let store = state.store.lock().await;
     let ids = store.pending_extraction().map_err(|e| e.to_string())?;
-    let all = store.list_sessions(500, None).map_err(|e| e.to_string())?;
+    let all = store.list_sessions(i64::MAX, None).map_err(|e| e.to_string())?;
     Ok(ids.iter().filter_map(|id| all.iter().find(|s| s.id == *id).cloned()).collect())
 }
 
@@ -1524,7 +1644,7 @@ pub async fn pending_sessions(
 pub async fn archived_sessions(
     state: State<'_, AppState>,
 ) -> Result<Vec<crate::store::SessionSummary>, String> {
-    let all = state.store.lock().await.list_sessions(500, None).map_err(|e| e.to_string())?;
+    let all = state.store.lock().await.list_sessions(i64::MAX, None).map_err(|e| e.to_string())?;
     Ok(all.into_iter().filter(|s| s.archived && s.extract_state != "done").collect())
 }
 
@@ -2243,7 +2363,7 @@ pub async fn definitions(
     state.store.lock().await.definitions(folder).map_err(|e| e.to_string())
 }
 
-/// Take a definition off the list. Hidden, not deleted, so reading the
+/// Move a definition to the trash bin. The row stays, so reading the
 /// conversation again does not put it back.
 #[tauri::command]
 pub async fn remove_definition(
@@ -2251,9 +2371,35 @@ pub async fn remove_definition(
     state: State<'_, AppState>,
     definition_id: i64,
 ) -> Result<(), String> {
-    state.store.lock().await.remove_definition(definition_id).map_err(|e| e.to_string())?;
+    state.store.lock().await.trash_definition(definition_id).map_err(|e| e.to_string())?;
     let _ = app.emit("ideas:changed", ());
     Ok(())
+}
+
+/// Set a definition aside, or put it back on the list.
+#[tauri::command]
+pub async fn set_definition_archived(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    definition_id: i64,
+    archived: bool,
+) -> Result<(), String> {
+    state
+        .store
+        .lock()
+        .await
+        .set_definition_archived(definition_id, archived)
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit("ideas:changed", ());
+    Ok(())
+}
+
+/// Definitions set aside, from every folder.
+#[tauri::command]
+pub async fn archived_definitions(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::store::Definition>, String> {
+    state.store.lock().await.archived_definitions().map_err(|e| e.to_string())
 }
 
 /// Reword a definition, or the term it defines. Kept through a re-read.
@@ -2397,6 +2543,7 @@ pub async fn reset_runtime(
     settings.runtime = crate::settings::Runtime::default();
     settings.save(&state.data_dir).map_err(|e| e.to_string())?;
     crate::settings::pin_language(settings.language);
+    crate::llm::ollama::pin_runtime(&settings.runtime);
     crate::llm::openai_compat::pin_router_routes(settings.router_routes.clone());
     *state.settings.lock().await = settings.clone();
     let _ = app.emit("settings:changed", settings.clone());
@@ -2514,12 +2661,35 @@ pub async fn install_llama_server(
     .map_err(|e| e.to_string())?
 }
 
+/// Install the CUDA toolkit through the package manager, then build a CUDA
+/// `llama-server` with it. The whole Linux CUDA path, from one button.
+#[tauri::command]
+pub async fn setup_cuda(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    if let Err(e) = state.embedded.lock().await.stop() {
+        return Err(format!("could not stop the running model before installing: {e}"));
+    }
+    let handle = app.clone();
+    let embedded = crate::llm::embedded::Embedded::new(&state.data_dir);
+    tauri::async_runtime::spawn_blocking(move || {
+        let _ = handle.emit(
+            "server:download",
+            crate::stt::model::DownloadProgress { what: "toolkit".into(), received: 0, total: 0 },
+        );
+        crate::llm::embedded::install_cuda_toolkit()?;
+        embedded.install_server("cuda", &move |p| {
+            let _ = handle.emit("server:download", p);
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub async fn start_embedded(
     state: State<'_, AppState>,
     file: Option<String>,
 ) -> Result<String, String> {
-    let rt = state.settings.lock().await.runtime;
+    let rt = state.settings.lock().await.runtime.clone();
     let host = {
         let mut e = state.embedded.lock().await;
         e.start(&rt, file.as_deref())?;
@@ -2608,9 +2778,15 @@ fn folder_label(store: &Store, folder: Option<i64>) -> String {
 async fn book_material(
     state: &AppState,
     folder: Option<i64>,
+    // Only these ideas, when the Make tab's picker narrowed the folder.
+    only: Option<&[i64]>,
 ) -> Result<(String, Vec<crate::writer::Material>), String> {
     let store = state.store.lock().await;
     let rows = store.book_rows(folder).map_err(|e| e.to_string())?;
+    let rows = match only {
+        Some(ids) => rows.into_iter().filter(|r| ids.contains(&r.idea_id)).collect(),
+        None => rows,
+    };
     Ok((folder_label(&store, folder), crate::writer::gather(rows)))
 }
 
@@ -2687,8 +2863,9 @@ pub async fn book_outline(
     folder: Option<i64>,
     brief: String,
     chapters: usize,
+    ideas: Option<Vec<i64>>,
 ) -> Result<crate::writer::Project, String> {
-    let (name, material) = book_material(&state, folder).await?;
+    let (name, material) = book_material(&state, folder, ideas.as_deref()).await?;
     if material.is_empty() {
         return Err("nothing to write from — this folder has no recorded ideas yet".into());
     }
@@ -2723,11 +2900,12 @@ pub async fn book_write_chapter(
     state: State<'_, AppState>,
     folder: Option<i64>,
     index: usize,
+    ideas: Option<Vec<i64>>,
 ) -> Result<crate::writer::Project, String> {
     let path = crate::writer::path_for(&state.data_dir, folder);
     let project = crate::writer::load(&path);
     let chapter = project.chapters.get(index).ok_or("no such chapter")?.clone();
-    let (_, material) = book_material(&state, folder).await?;
+    let (_, material) = book_material(&state, folder, ideas.as_deref()).await?;
     let recorded = state.store.lock().await.folder_turns(folder).map_err(|e| e.to_string())?;
     let voice = crate::writer::voice_samples(&recorded, 6000);
 
@@ -2966,6 +3144,16 @@ pub async fn compose_selectable(
     folder: Option<i64>,
 ) -> Result<Vec<crate::store::Selectable>, String> {
     state.store.lock().await.selectable(folder).map_err(|e| e.to_string())
+}
+
+/// Lines of thought that keep coming back in a folder, strongest first —
+/// suggested as what a book could be about. See `Store::idea_threads`.
+#[tauri::command]
+pub async fn idea_threads(
+    state: State<'_, AppState>,
+    folder: Option<i64>,
+) -> Result<Vec<crate::store::IdeaThread>, String> {
+    state.store.lock().await.idea_threads(folder).map_err(|e| e.to_string())
 }
 
 /// Narrow the context to the conversations and ideas actually ticked.
@@ -3644,6 +3832,162 @@ pub async fn write_preset_prompt(
     Ok(written)
 }
 
+/// One turn of the in-app helper's conversation.
+///
+/// The frontend builds the whole request — the app's documentation, a
+/// snapshot of folders and settings, the conversation so far — so nothing
+/// here is kept, and nothing reaches the chat or is read for ideas.
+#[derive(Deserialize)]
+pub struct HelperMessage {
+    pub role: String,
+    pub content: String,
+}
+
+#[tauri::command]
+pub async fn helper_send(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    system: String,
+    messages: Vec<HelperMessage>,
+) -> Result<String, String> {
+    let (provider, model) = {
+        let active = state.active.lock().await;
+        let a = active.as_ref().ok_or("No model is loaded. Pick one with the model pill first.")?;
+        (a.provider.clone(), a.model.clone())
+    };
+    let request = crate::llm::ChatRequest {
+        model,
+        messages: messages
+            .into_iter()
+            .map(|m| crate::llm::types::Message {
+                role: if m.role == "assistant" {
+                    crate::llm::types::Role::Assistant
+                } else {
+                    crate::llm::types::Role::User
+                },
+                content: m.content,
+            })
+            .collect(),
+        system: Some(system),
+        reasoning: false,
+    };
+    let emitter = app.clone();
+    let reply = provider
+        .chat_stream(&request, &move |kind, text| {
+            if kind == ChunkKind::Content {
+                let _ = emitter.emit("helper:token", Token { text: text.to_string() });
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(reply)
+}
+
+/// Guess what the person will type next to the helper. Quiet: no token events.
+#[tauri::command]
+pub async fn helper_suggest(
+    state: State<'_, AppState>,
+    system: String,
+    messages: Vec<HelperMessage>,
+) -> Result<String, String> {
+    let (provider, model) = {
+        let active = state.active.lock().await;
+        let Some(a) = active.as_ref() else { return Ok(String::new()) };
+        (a.provider.clone(), a.model.clone())
+    };
+    let transcript = messages
+        .iter()
+        .rev()
+        .take(6)
+        .rev()
+        .map(|m| {
+            format!("{}: {}", if m.role == "assistant" { "Helper" } else { "User" }, m.content)
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let request = crate::llm::ChatRequest {
+        model,
+        messages: vec![crate::llm::types::Message {
+            role: crate::llm::types::Role::User,
+            content: format!(
+                "{transcript}\n\nWrite the single short message the user is most likely to send next, \
+                 in their voice, under 12 words. Reply with that message only: no quotes, no preamble."
+            ),
+        }],
+        system: Some(system),
+        reasoning: false,
+    };
+    let reply = provider.chat_stream(&request, &|_, _| {}).await.map_err(|e| e.to_string())?;
+    let line = reply.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    Ok(line.trim_matches(|c| c == '"' || c == '\'' || c == '`').to_string())
+}
+
+/// Read the helper's system prompt into a local model ahead of the question.
+///
+/// Local servers keep the processed prompt, so the first real question only
+/// pays for what comes after it. Stops at the first token: nothing is kept.
+/// Cloud models are left alone — this would be a paid request.
+#[tauri::command]
+pub async fn helper_warm(state: State<'_, AppState>, system: String) -> Result<(), String> {
+    let (provider, model, kind) = {
+        let active = state.active.lock().await;
+        let Some(a) = active.as_ref() else { return Ok(()) };
+        (a.provider.clone(), a.model.clone(), a.kind)
+    };
+    if !matches!(kind, LocalKind::Ollama | LocalKind::LmStudio | LocalKind::Embedded) {
+        return Ok(());
+    }
+    let request = crate::llm::ChatRequest {
+        model,
+        messages: vec![crate::llm::types::Message {
+            role: crate::llm::types::Role::User,
+            content: "Hi".to_string(),
+        }],
+        system: Some(system),
+        reasoning: false,
+    };
+    let first = std::sync::Arc::new(tokio::sync::Notify::new());
+    let seen = first.clone();
+    let on = move |_: ChunkKind, _: &str| seen.notify_one();
+    tokio::select! {
+        _ = provider.chat_stream(&request, &on) => {}
+        _ = first.notified() => {}
+        _ = tokio::time::sleep(std::time::Duration::from_secs(120)) => {}
+    }
+    Ok(())
+}
+
+/// Give an idea a new short title. The claim and its quotes are untouched.
+#[tauri::command]
+pub async fn rename_idea(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    idea_id: i64,
+    title: String,
+) -> Result<(), String> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err("a title cannot be empty".into());
+    }
+    state.store.lock().await.rename_idea(idea_id, title).map_err(|e| e.to_string())?;
+    let _ = app.emit("ideas:changed", ());
+    Ok(())
+}
+
+/// Rename a subject on every idea that carries it. An empty `to` removes it.
+#[tauri::command]
+pub async fn rename_category(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    from: String,
+    to: String,
+) -> Result<usize, String> {
+    let n =
+        state.store.lock().await.rename_category(&from, to.trim()).map_err(|e| e.to_string())?;
+    let _ = app.emit("ideas:changed", ());
+    Ok(n)
+}
+
 /// Run one export command the Make tab's model wrote, by hand.
 ///
 /// The directive loop runs inside `compose_send`, but a failed run should not
@@ -3915,6 +4259,7 @@ pub async fn choose_model(
     drop(settings.save(&state.data_dir));
     *state.settings.lock().await = settings.clone();
 
+    let before = state.active.lock().await.as_ref().map(|a| a.model.clone());
     match role.as_str() {
         "chat" => {
             set_active(&state, kind, &host, &model).await;
@@ -3929,6 +4274,9 @@ pub async fn choose_model(
     }
 
     let _ = app.emit("settings:changed", settings);
+    if role == "chat" && before.as_deref() != Some(model.as_str()) {
+        drop_auto_reasoning(&app, &state).await;
+    }
     Ok(())
 }
 
@@ -4136,6 +4484,46 @@ pub async fn test_model(kind: LocalKind, host: String, model: String) -> Result<
     })
 }
 
+/// One real task put to a model, for the helper comparing models on a use
+/// case: the answer (cut short) and how long it took.
+#[tauri::command]
+pub async fn trial_model(
+    kind: LocalKind,
+    host: String,
+    model: String,
+    prompt: String,
+) -> Result<ModelTest, String> {
+    let provider = detect::chat_provider(kind, &host, &model);
+    let request = crate::llm::ChatRequest {
+        model,
+        messages: vec![crate::llm::types::Message {
+            role: crate::llm::types::Role::User,
+            content: prompt,
+        }],
+        system: None,
+        reasoning: false,
+    };
+    let started = std::time::Instant::now();
+    let noop = |_: crate::llm::ChunkKind, _: &str| {};
+    let waited = tokio::time::timeout(std::time::Duration::from_secs(120), async {
+        provider.chat_stream(&request, &noop).await
+    })
+    .await;
+    let ms = started.elapsed().as_millis() as u64;
+    Ok(match waited {
+        Ok(Ok(reply)) => {
+            ModelTest { ok: true, ms, reply: reply.trim().chars().take(700).collect(), error: None }
+        }
+        Ok(Err(e)) => ModelTest { ok: false, ms, reply: String::new(), error: Some(e.to_string()) },
+        Err(_) => ModelTest {
+            ok: false,
+            ms,
+            reply: String::new(),
+            error: Some("no answer within 120s".to_string()),
+        },
+    })
+}
+
 // ------------------------------------------------- the OpenRouter catalogue
 
 /// One model from OpenRouter's public listing, with the fields worth filtering
@@ -4159,9 +4547,15 @@ pub struct OpenRouterModel {
     /// Takes a JSON schema and holds its answer to it. Reads depend on this:
     /// without it the ideas come back as prose the parser has to dig out of.
     pub structured: bool,
+    /// No endpoint of this model is on OpenRouter's zero-data-retention list,
+    /// so whichever provider serves it may keep the prompts, or train on them.
+    /// False when the list could not be fetched: unknown is not a warning.
+    pub keeps_data: bool,
 }
 
 const OPENROUTER_CATALOG_URL: &str = "https://openrouter.ai/api/v1/models";
+/// Every endpoint that keeps nothing of a request. Public, like the listing.
+const OPENROUTER_ZDR_URL: &str = "https://openrouter.ai/api/v1/endpoints/zdr";
 
 /// The catalogue, fresh from OpenRouter. No key is needed — the listing is
 /// public — and it is remembered for a few minutes so flipping filters is not
@@ -4237,12 +4631,36 @@ pub async fn openrouter_catalog(
         .await
         .map_err(|e| format!("OpenRouter's listing did not parse: {e}"))?;
 
+    #[derive(Deserialize)]
+    struct ZdrListing {
+        data: Vec<ZdrEndpoint>,
+    }
+    #[derive(Deserialize)]
+    struct ZdrEndpoint {
+        model_id: String,
+    }
+    let zdr: Option<std::collections::HashSet<String>> = async {
+        let l: ZdrListing = client
+            .get(OPENROUTER_ZDR_URL)
+            .send()
+            .await
+            .ok()?
+            .error_for_status()
+            .ok()?
+            .json()
+            .await
+            .ok()?;
+        Some(l.data.into_iter().map(|e| e.model_id).collect())
+    }
+    .await;
+
     let per_million = |s: &str| s.parse::<f64>().unwrap_or(0.0) * 1_000_000.0;
     let models: Vec<OpenRouterModel> = listing
         .data
         .into_iter()
         .map(|m| OpenRouterModel {
             reasoning_mandatory: m.reasoning.as_ref().is_some_and(|r| r.mandatory),
+            keeps_data: zdr.as_ref().is_some_and(|z| !z.contains(&m.id)),
             tools: m.supported_parameters.iter().any(|p| p == "tools"),
             structured: m.supported_parameters.iter().any(|p| p == "structured_outputs"),
             reasoning: m
@@ -4701,7 +5119,7 @@ pub struct ClaudeImport {
 /// message whose content is either a string or a list of blocks. Everything
 /// else — tool calls and their results, thinking blocks, queued interruptions,
 /// metadata — is machinery, not something anyone said.
-fn claude_line_to_text(kind: &str, value: &serde_json::Value) -> Option<String> {
+pub(crate) fn claude_line_to_text(kind: &str, value: &serde_json::Value) -> Option<String> {
     if kind != "user" && kind != "assistant" {
         return None;
     }
@@ -4950,7 +5368,7 @@ pub async fn import_conversation(
 /// out of cleanly, and on a local model it overruns the context. Paragraph
 /// boundaries are where meaning already breaks, so they are where the turns
 /// break, regrouped up to a readable size.
-fn chunk_document(text: &str) -> Vec<String> {
+pub(crate) fn chunk_document(text: &str) -> Vec<String> {
     const TARGET: usize = 1800;
     let mut chunks: Vec<String> = Vec::new();
     let mut current = String::new();
@@ -5207,4 +5625,188 @@ pub async fn import_obsidian_note(
     );
 
     Ok(session_id)
+}
+
+// ------------------------------------------------------------ drop anything
+
+/// What a dropped set of paths holds, before anything is kept.
+#[tauri::command]
+pub async fn scan_import(paths: Vec<String>) -> Result<crate::intake::Summary, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (found, skipped) = crate::intake::scan(&paths);
+        crate::intake::summarize(&found, skipped)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[derive(Serialize, Clone)]
+pub struct IntakeProgress {
+    pub done: usize,
+    pub total: usize,
+}
+
+#[derive(Serialize)]
+pub struct IntakeReport {
+    pub imported: usize,
+    /// Already here, byte for byte — dropping the same export twice is harmless.
+    pub duplicates: usize,
+    pub failed: usize,
+    pub skipped: usize,
+    pub origins: Vec<(String, usize)>,
+    /// Every conversation this import filed, so it can be moved as one batch.
+    pub session_ids: Vec<i64>,
+}
+
+/// Import everything under these paths, whatever it turns out to be.
+///
+/// Files, folders, vaults and export zips are all sniffed by `intake`; each
+/// thing found is filed into the current folder and waits to be read, like
+/// any other import.
+#[tauri::command]
+pub async fn import_paths(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+) -> Result<IntakeReport, String> {
+    let (found, skipped) =
+        tauri::async_runtime::spawn_blocking(move || crate::intake::scan(&paths))
+            .await
+            .map_err(|e| e.to_string())?;
+    let summary = crate::intake::summarize(&found, skipped);
+    let total = found.len();
+    let mut report = IntakeReport {
+        imported: 0,
+        duplicates: 0,
+        failed: 0,
+        skipped,
+        origins: summary.origins,
+        session_ids: Vec::new(),
+    };
+    let _ = app.emit("intake:progress", IntakeProgress { done: 0, total });
+    for (i, item) in found.into_iter().enumerate() {
+        use crate::llm::types::{Message, Role};
+        let messages: Vec<Message> = match item.body {
+            crate::intake::Body::Pdf(path) => {
+                match learn_document(app.clone(), state.clone(), path.to_string_lossy().to_string())
+                    .await
+                {
+                    Ok(id) => {
+                        report.imported += 1;
+                        report.session_ids.push(id);
+                    }
+                    Err(_) => report.failed += 1,
+                }
+                let _ = app.emit("intake:progress", IntakeProgress { done: i + 1, total });
+                continue;
+            }
+            crate::intake::Body::Conversation(turns) => turns
+                .into_iter()
+                .map(|(user, content)| Message {
+                    role: if user { Role::User } else { Role::Assistant },
+                    content,
+                })
+                .collect(),
+            crate::intake::Body::Document(text) => chunk_document(&text)
+                .into_iter()
+                .map(|content| Message { role: Role::User, content })
+                .collect(),
+        };
+        if messages.is_empty() {
+            report.failed += 1;
+            continue;
+        }
+        let rendered = crate::session::transcript::render(&messages);
+        let label = format!("imported/{}/{}", item.origin.label(), item.title.replace('/', "-"));
+        let filed = {
+            let mut store = state.store.lock().await;
+            if store.has_transcript(&rendered.text).unwrap_or(false) {
+                None
+            } else {
+                let id = store
+                    .archive_session(&rendered, &label, chrono::Utc::now(), Some(&state.md_dir))
+                    .map_err(|e| e.to_string());
+                if let Ok(id) = id {
+                    let _ = store.set_session_title_ai(id, item.title.trim());
+                }
+                Some(id)
+            }
+        };
+        match filed {
+            None => report.duplicates += 1,
+            Some(Err(_)) => report.failed += 1,
+            Some(Ok(session_id)) => {
+                file_import_into_current_folder(&state, session_id).await;
+                report.imported += 1;
+                report.session_ids.push(session_id);
+                let _ = app.emit(
+                    "session:archived",
+                    Archived {
+                        session_id,
+                        reason: EndReason::Done,
+                        turn_count: rendered.spans.len(),
+                    },
+                );
+            }
+        }
+        let _ = app.emit("intake:progress", IntakeProgress { done: i + 1, total });
+    }
+    Ok(report)
+}
+
+/// Everything, in one zip: every conversation as markdown, every idea as
+/// JSON and as a readable list. What an import of this app's own export
+/// would need to put it back, and what anyone else would need to read it.
+#[tauri::command]
+pub async fn export_everything(state: State<'_, AppState>, path: String) -> Result<usize, String> {
+    use std::io::Write;
+    let (sessions, ideas, transcripts) = {
+        let store = state.store.lock().await;
+        let sessions = store.list_sessions(i64::MAX, None).map_err(|e| e.to_string())?;
+        let ideas = store.ideas(None).map_err(|e| e.to_string())?;
+        let transcripts: Vec<Option<String>> =
+            sessions.iter().map(|s| store.transcript(s.id).ok().flatten()).collect();
+        (sessions, ideas, transcripts)
+    };
+    tauri::async_runtime::spawn_blocking(move || -> Result<usize, String> {
+        let file = std::fs::File::create(&path).map_err(|e| e.to_string())?;
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        let mut used = std::collections::HashSet::new();
+        for (s, t) in sessions.iter().zip(transcripts) {
+            let Some(t) = t else { continue };
+            let name: String = if s.title.is_empty() { s.opening.clone() } else { s.title.clone() }
+                .chars()
+                .filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '-')
+                .take(60)
+                .collect();
+            let mut file_name = format!("conversations/{} {}.md", s.id, name.trim());
+            if !used.insert(file_name.clone()) {
+                file_name = format!("conversations/{}.md", s.id);
+            }
+            zip.start_file(file_name, opts).map_err(|e| e.to_string())?;
+            let head = format!(
+                "---\ntitle: {}\nstarted: {}\nmodel: {}\n---\n\n",
+                s.title.replace('\n', " "),
+                s.started_at,
+                s.model
+            );
+            zip.write_all(head.as_bytes()).map_err(|e| e.to_string())?;
+            zip.write_all(t.as_bytes()).map_err(|e| e.to_string())?;
+        }
+        zip.start_file("ideas.json", opts).map_err(|e| e.to_string())?;
+        let json = serde_json::to_vec_pretty(&ideas).map_err(|e| e.to_string())?;
+        zip.write_all(&json).map_err(|e| e.to_string())?;
+        zip.start_file("ideas.md", opts).map_err(|e| e.to_string())?;
+        let mut md = String::from("# Ideas\n\n");
+        for i in &ideas {
+            md.push_str(&format!("- **{}** — {}\n", i.title, i.claim));
+        }
+        zip.write_all(md.as_bytes()).map_err(|e| e.to_string())?;
+        zip.finish().map_err(|e| e.to_string())?;
+        Ok(sessions.len())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

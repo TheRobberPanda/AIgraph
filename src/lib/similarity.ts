@@ -33,7 +33,9 @@ function tokens(text: string): Set<string> {
 export function textSimilarity(a: string, b: string): number {
   const ta = tokens(a);
   const tb = tokens(b);
-  if (ta.size === 0 || tb.size === 0) return 0;
+  // Too few words to say anything: two untitled imports ("New chat") share
+  // their one word completely, and containment scored that as a repeat.
+  if (Math.min(ta.size, tb.size) < 4) return 0;
   let shared = 0;
   for (const t of ta) if (tb.has(t)) shared++;
   const jaccard = shared / (ta.size + tb.size - shared);
@@ -54,10 +56,17 @@ export function repeatedAmong<T>(
   idOf: (item: T) => number,
   textOf: (item: T) => string,
   floor = 0.6,
+  /** Items in the same group are never each other's repeat — two ideas from
+   *  one conversation are that conversation, not something said again. */
+  groupOf?: (item: T) => number | null,
 ): Map<number, number> {
   const matches = new Map<number, number>();
   for (let i = 0; i < items.length; i++) {
     for (let j = i + 1; j < items.length; j++) {
+      if (groupOf) {
+        const g = groupOf(items[i]);
+        if (g !== null && g === groupOf(items[j])) continue;
+      }
       if (textSimilarity(textOf(items[i]), textOf(items[j])) < floor) continue;
       const a = idOf(items[i]);
       const b = idOf(items[j]);

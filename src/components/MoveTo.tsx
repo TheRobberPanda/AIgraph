@@ -13,13 +13,20 @@ import { createFolder, listFolders, moveSession, type Folder } from "../lib/fold
  */
 export default function MoveTo({
   sessionId,
+  sessionIds,
+  title,
   onDone,
   onClose,
 }: {
-  sessionId: number;
-  onDone: () => void;
+  sessionId?: number;
+  /** Several at once — an import batch. */
+  sessionIds?: number[];
+  title?: string;
+  /** Told where they went. */
+  onDone: (folder: Folder) => void;
   onClose: () => void;
 }) {
+  const ids = sessionIds ?? (sessionId !== undefined ? [sessionId] : []);
   const [folders, setFolders] = useState<Folder[]>([]);
   const [query, setQuery] = useState("");
   const [newName, setNewName] = useState("");
@@ -35,10 +42,17 @@ export default function MoveTo({
     return () => document.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  function moveTo(folderId: number) {
-    void moveSession(sessionId, folderId)
+  function moveTo(folderId: number, name?: string) {
+    void (async () => {
+      // One at a time: the store is behind one lock anyway, and a failure
+      // part way says where it stopped rather than half-happening in silence.
+      for (const id of ids) await moveSession(id, folderId);
+    })()
       .then(() => {
-        onDone();
+        onDone(
+          folders.find((f) => f.id === folderId) ??
+            ({ id: folderId, name: name ?? "", session_count: ids.length } as Folder),
+        );
         onClose();
       })
       .catch((e) => setError(String(e)));
@@ -50,7 +64,7 @@ export default function MoveTo({
     if (!name) return;
     try {
       const id = await createFolder(name);
-      moveTo(id);
+      moveTo(id, name);
     } catch (err) {
       setError(String(err));
     }
@@ -63,7 +77,10 @@ export default function MoveTo({
   return (
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal folder-modal" onClick={(e) => e.stopPropagation()}>
-        <h2 className="section">Move this conversation to</h2>
+        <h2 className="section">
+          {title ??
+            (ids.length === 1 ? "Move this conversation to" : `Move ${ids.length} conversations to`)}
+        </h2>
         {error && <p className="error">{error}</p>}
         {folders.length > 6 && (
           <input

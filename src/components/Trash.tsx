@@ -19,6 +19,7 @@ const KINDS: { kind: TrashedKind; heading: string; one: string; many: string }[]
   { kind: "session", heading: "Conversations", one: "conversation", many: "conversations" },
   { kind: "idea", heading: "Ideas", one: "idea", many: "ideas" },
   { kind: "make_output", heading: "Outputs", one: "output", many: "outputs" },
+  { kind: "definition", heading: "Terms", one: "term", many: "terms" },
   { kind: "message", heading: "Messages", one: "message", many: "messages" },
 ];
 
@@ -31,13 +32,24 @@ const KINDS: { kind: TrashedKind; heading: string; one: string; many: string }[]
  * be destroyed for good, and it asks three times before it does — for one
  * thing, for a selection, or for the whole bin.
  */
-export default function Trash({ onClose, onChanged }: { onClose: () => void; onChanged: () => void }) {
+export default function Trash({
+  onClose,
+  onChanged,
+  inline = false,
+}: {
+  onClose: () => void;
+  onChanged: () => void;
+  /** Shown in a side panel rather than over the app. */
+  inline?: boolean;
+}) {
+  const Wrap = inline ? InlineWrap : Sheet;
   const [items, setItems] = useState<TrashedItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [picked, setPicked] = useState<Set<number>>(new Set());
   /** What is about to be destroyed, once the three questions are answered. */
   const [purging, setPurging] = useState<{ ids: number[] | "all"; what: string } | null>(null);
   const [category, setCategory] = useState<TrashedKind | "all">("all");
+  const [query, setQuery] = useState("");
 
   const refresh = useCallback(() => {
     listTrash()
@@ -57,12 +69,20 @@ export default function Trash({ onClose, onChanged }: { onClose: () => void; onC
     };
   }, [refresh]);
 
+  const q = query.trim().toLowerCase();
+  const matched = useMemo(
+    () =>
+      q
+        ? (items ?? []).filter((i) => `${i.label}\n${i.detail ?? ""}`.toLowerCase().includes(q))
+        : (items ?? []),
+    [items, q],
+  );
   const sections = useMemo(
     () =>
-      KINDS.map((k) => ({ ...k, rows: (items ?? []).filter((i) => i.kind === k.kind) })).filter(
+      KINDS.map((k) => ({ ...k, rows: matched.filter((i) => i.kind === k.kind) })).filter(
         (s) => s.rows.length > 0,
       ),
-    [items],
+    [matched],
   );
   // A category that has just been emptied falls back to showing everything.
   const current = sections.some((s) => s.kind === category) ? category : "all";
@@ -84,7 +104,7 @@ export default function Trash({ onClose, onChanged }: { onClose: () => void; onC
     try {
       // A deleted message has no conversation to go back into, so it is
       // kept to be read here and nothing else.
-      for (const id of ids) if (id > 0) await restoreTrashed(id);
+      for (const id of ids) if (items?.find((i) => i.id === id)?.kind !== "message") await restoreTrashed(id);
     } catch (e) {
       setError(String(e));
     }
@@ -106,12 +126,14 @@ export default function Trash({ onClose, onChanged }: { onClose: () => void; onC
   const count = (n: number) => `${n} ${n === 1 ? "item" : "items"}`;
 
   return (
-    <Sheet onClose={onClose}>
+    <Wrap onClose={onClose}>
       <div className="pane-inner">
         <header className="head">
-          <button className="btn" onClick={onClose}>
-            Back
-          </button>
+          {!inline && (
+            <button className="btn" onClick={onClose}>
+              Back
+            </button>
+          )}
           <h1>Trash bin</h1>
           <span className="muted">{items === null ? "Loading…" : count(items.length)}</span>
           {items !== null && items.length > 0 &&
@@ -131,15 +153,32 @@ export default function Trash({ onClose, onChanged }: { onClose: () => void; onC
             ) : (
               <button
                 className="btn quiet-danger head-end"
-                onClick={() => setPurging({ ids: "all", what: `everything in the trash (${count(items.length)})` })}
+                disabled={matched.length === 0}
+                onClick={() =>
+                  setPurging(
+                    q
+                      ? { ids: matched.map((i) => i.id), what: `everything matching “${query.trim()}” (${count(matched.length)})` }
+                      : { ids: "all", what: `everything in the trash (${count(items.length)})` },
+                  )
+                }
               >
                 <IconTrash />
-                Empty the trash
+                {q ? "Delete matches for good" : "Empty the trash"}
               </button>
             ))}
         </header>
 
         {error && <p className="error">{error}</p>}
+
+        {items !== null && items.length > 0 && (
+          <input
+            className="field defs-search"
+            type="search"
+            placeholder="Filter"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        )}
 
         {sections.length > 1 && (
           <div className="row source-tabs bin-tabs" role="tablist">
@@ -149,7 +188,7 @@ export default function Trash({ onClose, onChanged }: { onClose: () => void; onC
               aria-selected={current === "all"}
               onClick={() => setCategory("all")}
             >
-              All <span className="muted">{items?.length ?? 0}</span>
+              All <span className="muted">{matched.length}</span>
             </button>
             {sections.map((s) => (
               <button
@@ -189,10 +228,12 @@ export default function Trash({ onClose, onChanged }: { onClose: () => void; onC
           <p className="empty">Loading…</p>
         ) : items.length === 0 ? (
           <p className="empty">
-            Nothing here. Deleted conversations, ideas, outputs and messages wait in this
+            Nothing here. Deleted conversations, ideas, outputs, terms and messages wait in this
             bin rather than vanishing — restore them, or delete them for good
             from here.
           </p>
+        ) : q && matched.length === 0 ? (
+          <p className="empty">Nothing in the trash matches “{query}”.</p>
         ) : (
           shownSections.map((s) => (
             <BinSection
@@ -247,6 +288,11 @@ export default function Trash({ onClose, onChanged }: { onClose: () => void; onC
           />
         )}
       </div>
-    </Sheet>
+    </Wrap>
   );
+}
+
+/** The panel version: no overlay, nothing to close. */
+function InlineWrap({ children }: { onClose: () => void; children: React.ReactNode }) {
+  return <>{children}</>;
 }

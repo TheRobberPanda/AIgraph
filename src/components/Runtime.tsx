@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
 import { useNoWheel } from "../lib/noWheel";
+import { IconRewind, IconSliders, IconWarning } from "./Icons";
 import {
   embeddedStatus,
   getSettings,
+  onSettingsChanged,
   resetRuntime,
   saveSettings,
   type EmbeddedStatus,
@@ -23,6 +25,7 @@ import {
  *  cannot miss. */
 const CONTEXTS = [2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144];
 const BATCHES = [64, 128, 256, 512, 1024, 2048, 4096];
+const KV_TYPES: R["kv_cache_type"][] = ["f16", "q8_0", "q4_0"];
 
 function fmtTokens(n: number): string {
   return n >= 1024 ? `${n / 1024}K` : String(n);
@@ -75,6 +78,9 @@ function Slider({
   );
 }
 
+/** Logical cores the machine has. More threads than this only fight each other. */
+const CORES = Math.max(1, navigator.hardwareConcurrency || 1);
+
 const SWITCHES: { key: keyof R; label: string; hint: string }[] = [
   { key: "kv_cache_on_gpu", label: "KV cache on the GPU", hint: "several GB at a large context — left in system memory, every token of it crosses the bus" },
   { key: "kv_unified", label: "Unified KV cache", hint: "one cache shared across slots instead of one each" },
@@ -83,16 +89,41 @@ const SWITCHES: { key: keyof R; label: string; hint: string }[] = [
   { key: "keep_in_memory", label: "Keep loaded", hint: "hold the weights between sessions instead of reloading" },
 ];
 
-export default function RuntimePanel() {
+/**
+ * The settings the running model was started with, as JSON. Kept outside the
+ * panel so closing and reopening the model list does not forget them. Null
+ * while nothing is running.
+ */
+let applied: string | null = null;
+
+export default function RuntimePanel({
+  running,
+  onReload,
+}: {
+  /** The model the app runs itself is up. */
+  running: boolean;
+  /** Stop it and start it again, so it reads these settings. */
+  onReload: () => Promise<void>;
+}) {
   const [s, setS] = useState<S | null>(null);
+  const [reloading, setReloading] = useState(false);
   const [status, setStatus] = useState<EmbeddedStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [advanced, setAdvanced] = useState(false);
   const [resetting, setResetting] = useState(false);
 
   useEffect(() => {
-    void getSettings().then(setS);
+    // A thread count saved on a bigger machine, or before the cap, is pulled
+    // down to what this one has.
+    void getSettings().then((n) =>
+      setS(n.runtime.threads > CORES ? { ...n, runtime: { ...n.runtime, threads: CORES } } : n),
+    );
     void embeddedStatus().then(setStatus).catch(() => {});
+    // Reasoning can also be switched on by the app, for a model that needs it.
+    const un = onSettingsChanged((n) =>
+      setS((cur) => (cur ? { ...cur, reasoning: n.reasoning, reasoning_auto: n.reasoning_auto } : cur)),
+    );
+    return () => void un.then((f) => f());
   }, []);
 
   function set(patch: Partial<R>, save = true) {
@@ -124,8 +155,28 @@ export default function RuntimePanel() {
     });
   }
 
+  if (s) {
+    if (!running) applied = null;
+    else if (applied === null) applied = JSON.stringify(s.runtime);
+  }
+
+  async function reload() {
+    setReloading(true);
+    setError(null);
+    try {
+      await onReload();
+      if (s) applied = JSON.stringify(s.runtime);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setReloading(false);
+    }
+  }
+
   if (!s) return null;
   const r = s.runtime;
+  // Read only when the model starts: changed since, they do nothing yet.
+  const stale = running && applied !== null && applied !== JSON.stringify(r);
   const tuned =
     r.kv_cache_on_gpu &&
     r.kv_unified &&
@@ -136,6 +187,16 @@ export default function RuntimePanel() {
   return (
     <section className="model-role">
       {error && <p className="error">{error}</p>}
+      {stale && (
+        <div className="runtime-stale" role="alert">
+          <IconWarning />
+          <span>Settings changed. The model reads them when it starts — reload it to use them.</span>
+          <button className="btn on" disabled={reloading} onClick={() => void reload()}>
+            {reloading && <span className="spinner" aria-hidden="true" />}
+            {reloading ? "Reloading…" : "Reload model"}
+          </button>
+        </div>
+      )}
       {!status?.server_ready && (
         <p className="blurb warn">
           Nothing to run a model with yet. Install an engine in{" "}
@@ -193,9 +254,9 @@ export default function RuntimePanel() {
         />
         <Slider
           label="CPU threads"
-          hint="0 lets it decide from the machine"
+          hint={`0 lets it decide — this machine has ${CORES}`}
           min={0}
-          max={64}
+          max={CORES}
           step={1}
           value={r.threads}
           display={r.threads === 0 ? "auto" : String(r.threads)}
@@ -204,9 +265,28 @@ export default function RuntimePanel() {
         />
       </div>
 
-      <div className="row">
-        <button className="link" onClick={() => setAdvanced(!advanced)}>
-          {advanced ? "Fewer settings" : "More settings"}
+      <div className="row runtime-actions">
+        <button
+          type="button"
+          className={s.reasoning ? "btn on" : "btn"}
+          aria-pressed={s.reasoning}
+          onClick={() => {
+            const next = { ...s, reasoning: !s.reasoning, reasoning_auto: false };
+            setS(next);
+            void saveSettings(next).catch((e) => setError(String(e)));
+          }}
+        >
+          Reasoning
+        </button>
+        <button
+          type="button"
+          className={advanced ? "icon-btn on" : "icon-btn"}
+          data-tip={advanced ? "Fewer settings" : "More settings"}
+          aria-label={advanced ? "Fewer settings" : "More settings"}
+          aria-pressed={advanced}
+          onClick={() => setAdvanced(!advanced)}
+        >
+          <IconSliders />
         </button>
         {/* Two clicks, like anything else that throws work away — these are
             settings people spend an evening on. */}
@@ -228,8 +308,14 @@ export default function RuntimePanel() {
             </button>
           </span>
         ) : (
-          <button className="link" onClick={() => setResetting(true)}>
-            Reset to defaults
+          <button
+            type="button"
+            className="icon-btn"
+            data-tip="Reset to defaults"
+            aria-label="Reset to defaults"
+            onClick={() => setResetting(true)}
+          >
+            <IconRewind />
           </button>
         )}
       </div>
@@ -270,6 +356,75 @@ export default function RuntimePanel() {
               onInput={(v) => set({ parallel: v }, false)}
               onCommit={commit}
             />
+          </div>
+
+          <div className="knobs">
+            <Slider
+              label="KV cache"
+              hint="q8_0 halves the cache for no visible loss; needs flash attention"
+              min={0}
+              max={KV_TYPES.length - 1}
+              step={1}
+              value={Math.max(0, KV_TYPES.indexOf(r.kv_cache_type))}
+              display={r.flash_attention ? r.kv_cache_type : "f16 (flash attention off)"}
+              onInput={(i) => set({ kv_cache_type: KV_TYPES[i] }, false)}
+              onCommit={commit}
+            />
+            <Slider
+              label="Cache reuse"
+              hint="shared prompt chunks this long are reused instead of read again"
+              min={0}
+              max={1024}
+              step={32}
+              value={r.cache_reuse}
+              display={r.cache_reuse === 0 ? "off" : String(r.cache_reuse)}
+              onInput={(v) => set({ cache_reuse: v }, false)}
+              onCommit={commit}
+            />
+            <Slider
+              label="Ollama context"
+              hint="the same on every request, so Ollama never reloads to resize"
+              min={0}
+              max={CONTEXTS.length - 1}
+              step={1}
+              value={Math.max(0, CONTEXTS.indexOf(r.ollama_context))}
+              display={String(r.ollama_context)}
+              onInput={(i) => set({ ollama_context: CONTEXTS[i] }, false)}
+              onCommit={commit}
+            />
+          </div>
+
+          <div className="knobs">
+            <div className="knob">
+              <label className="knob-name">Draft model</label>
+              <select
+                value={r.draft_model}
+                onChange={(e) => set({ draft_model: e.target.value })}
+              >
+                <option value="">Off</option>
+                {(status?.downloaded ?? []).map((f) => (
+                  <option key={f} value={f}>
+                    {f}
+                  </option>
+                ))}
+              </select>
+              <span className="knob-hint">
+                a small model from the same family guesses tokens the big one checks in one pass
+              </span>
+            </div>
+            {r.draft_model && (
+              <Slider
+                label="Draft length"
+                hint="longest run guessed before checking"
+                min={1}
+                max={32}
+                step={1}
+                value={r.draft_max}
+                display={String(r.draft_max)}
+                onInput={(v) => set({ draft_max: v }, false)}
+                onCommit={commit}
+              />
+            )}
           </div>
 
           <p className="blurb">
@@ -338,9 +493,6 @@ export default function RuntimePanel() {
         </>
       )}
 
-      <p className="blurb">
-        Read when the model starts, so stop and start it to apply a change.
-      </p>
     </section>
   );
 }

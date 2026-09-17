@@ -38,6 +38,9 @@ export interface Settings {
   recall: boolean;
   /** Let the model think out loud before answering. */
   reasoning: boolean;
+  /** Reasoning was switched on by the app for a model that needed it, not by
+   *  the person. Picking another model switches it back off. */
+  reasoning_auto?: boolean;
   /** The language everything is written in. "auto" follows the text. */
   language: Language;
   /** Whether the chat pushes back on what's said, or just helps lay it out. */
@@ -72,6 +75,8 @@ export interface Settings {
   show_timing: boolean;
   /** Offer one quick change to how the AI behaves on some new chats. */
   quick_tune: boolean;
+  /** Bubik, the helper tree. On. */
+  helper: boolean;
   /** Extra ways of answering, on top of how it responds. */
   answer_styles: AnswerStyle[];
   /** The accent colour id. Empty means the theme's own. */
@@ -202,7 +207,7 @@ export const MAP_STYLES: { value: MapStyle; label: string; blurb: string }[] = [
   {
     value: "simplified",
     label: "Simplified",
-    blurb: "Each conversation with its ideas on a circle around it, set out in rows. Nothing moves.",
+    blurb: "Obsidian's graph view: grey dots sized by their links, names that fade in as you zoom, hover to light up what connects.",
   },
 ];
 export type Voice = "off" | "system" | "neural";
@@ -251,6 +256,15 @@ export interface Runtime {
   top_p: number;
   top_k: number;
   repeat_penalty: number;
+  /** Key/value cache storage; quantised needs flash attention. */
+  kv_cache_type: "f16" | "q8_0" | "q4_0";
+  /** Tokens of shared prefix worth shifting into place instead of rereading. 0 is off. */
+  cache_reuse: number;
+  /** GGUF file name of a small same-family model for speculative decoding. Empty is off. */
+  draft_model: string;
+  draft_max: number;
+  /** Context Ollama allocates, the same on every request. */
+  ollama_context: number;
 }
 
 export interface ActiveModels {
@@ -463,6 +477,8 @@ export interface OpenRouterModel {
   reasoning_mandatory?: boolean;
   /** Takes a JSON schema and holds its answer to it. */
   structured?: boolean;
+  /** No zero-data-retention endpoint: the provider may keep or train on prompts. */
+  keeps_data?: boolean;
 }
 
 /**
@@ -543,6 +559,8 @@ export interface EmbeddedStatus {
   /** Whether a CUDA llama-server can be installed: a prebuilt archive on
    *  Windows, or — on Linux — a build from source when the toolkit is here. */
   cuda_available?: boolean;
+  /** Linux with an Nvidia card and no toolkit: one button installs it and builds. */
+  cuda_setup_available?: boolean;
   model_ready: boolean;
   server_ready: boolean;
   server_path: string | null;
@@ -624,6 +642,11 @@ export function downloadModelFile(repo: string, file: string, size: number): Pro
 /** Fetch a llama-server, so a model can run without one installed. */
 export function installLlamaServer(flavour: "cpu" | "vulkan" | string = "cpu"): Promise<void> {
   return invoke("install_llama_server", { flavour });
+}
+
+/** Install the CUDA toolkit with the system package manager, then build CUDA llama.cpp. */
+export function setupCuda(): Promise<void> {
+  return invoke("setup_cuda");
 }
 
 export function onServerDownload(

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import ArmedButton from "./ArmedButton";
 import { setSessionArchived, type SessionSummary } from "../lib/chat";
 import {
   extractionProgress,
@@ -17,6 +18,11 @@ import { longDate } from "../lib/format";
 import Sheet from "./Sheet";
 import { IconArchive, IconBook, IconChevron } from "./Icons";
 import { t, useLang } from "../lib/i18n";
+import { activeModels, type ActiveModels } from "../lib/settings";
+
+/** Past this many, a read is worth a word about cost before it starts. */
+const MANY = 100;
+const LOCAL_LABELS = ["Ollama", "LM Studio", "In the app"];
 
 /** What a read ends with when Stop was pressed; `STOPPED_READ` in commands.rs. */
 const STOPPED_READ = "stopped before it finished";
@@ -59,13 +65,22 @@ export default function Queue({
   onClose,
   onChanged,
   onDigest,
+  onPickModel,
 }: {
   onClose: () => void;
   onChanged: () => void;
   /** Begin reading the waiting conversations, once confirmed. */
   onDigest: () => void;
+  /** Open the model picker, to read a big backlog with something cheaper. */
+  onPickModel?: () => void;
 }) {
   useLang();
+  /** "Read these now" pressed over a backlog big enough to warn about. */
+  const [warnMany, setWarnMany] = useState(false);
+  const [models, setModels] = useState<ActiveModels | null>(null);
+  useEffect(() => {
+    void activeModels().then(setModels).catch(() => {});
+  }, []);
   const [rows, setRows] = useState<SessionSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** What went wrong, and what is still going. */
@@ -198,10 +213,9 @@ export default function Queue({
             )}
             {!isReading && (
               <span className="chat-actions">
-                <button
-                  className="icon-btn"
-                  data-tip="Set it aside without reading it"
-                  onClick={() =>
+                <ArmedButton
+                  tip="Set it aside without reading it"
+                  onFire={() =>
                     void setSessionArchived(s.id, true)
                       .then(refresh)
                       .then(onChanged)
@@ -209,7 +223,7 @@ export default function Queue({
                   }
                 >
                   <IconArchive />
-                </button>
+                </ArmedButton>
               </span>
             )}
           </div>
@@ -250,6 +264,10 @@ export default function Queue({
             <button
               className="btn btn-send head-end"
               onClick={() => {
+                if (rows.length >= MANY && !warnMany) {
+                  setWarnMany(true);
+                  return;
+                }
                 onDigest();
                 onClose();
               }}
@@ -261,6 +279,25 @@ export default function Queue({
         </header>
 
         {error && <p className="error">{error}</p>}
+
+        {warnMany && rows !== null && (
+          <ManyWarning
+            count={rows.length}
+            models={models}
+            onRead={() => {
+              onDigest();
+              onClose();
+            }}
+            onPickModel={
+              onPickModel &&
+              (() => {
+                setWarnMany(false);
+                onPickModel();
+              })
+            }
+            onCancel={() => setWarnMany(false)}
+          />
+        )}
 
         {/* What is happening, in the place people come to when it looks
             like nothing is. Reading stops between conversations, backs
@@ -401,5 +438,62 @@ function LivePanel({ wire, progress }: { wire: WireRequest | null; progress: Ext
         </p>
       )}
     </aside>
+  );
+}
+
+/**
+ * Said once before a read of a hundred or more starts.
+ *
+ * Every conversation is at least one request. On a cloud model that many in a
+ * row hits rate limits and spends real credit; a local or cheap model reads
+ * the same backlog for nothing, only slower.
+ */
+function ManyWarning({
+  count,
+  models,
+  onRead,
+  onPickModel,
+  onCancel,
+}: {
+  count: number;
+  models: ActiveModels | null;
+  onRead: () => void;
+  onPickModel?: () => void;
+  onCancel: () => void;
+}) {
+  const reader = models?.extraction ?? models?.chat ?? null;
+  const local = reader !== null && LOCAL_LABELS.includes(reader.label);
+  return (
+    <div className="many-warning" role="alert">
+      <p>
+        <strong>That is {count} conversations to read.</strong> Each one is at least one request to
+        the model.
+      </p>
+      {local ? (
+        <p className="muted">
+          {reader!.model} runs on this machine, so it costs no credit — but expect it to take a
+          long while.
+        </p>
+      ) : (
+        <p className="muted">
+          {reader ? `${reader.model} (${reader.label})` : "A cloud model"} may hit rate limits
+          partway through and will spend credit on every one. For a backlog this size, a cheap
+          model or a local one (Ollama, LM Studio, or one run in the app) is the better pick.
+        </p>
+      )}
+      <div className="row many-warning-actions">
+        {onPickModel && !local && (
+          <button className="btn btn-send" onClick={onPickModel}>
+            Pick a cheaper or local model
+          </button>
+        )}
+        <button className={local || !onPickModel ? "btn btn-send" : "btn"} onClick={onRead}>
+          Read all {count} anyway
+        </button>
+        <button className="btn subtle" onClick={onCancel}>
+          Not now
+        </button>
+      </div>
+    </div>
   );
 }

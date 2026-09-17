@@ -430,6 +430,11 @@ pub fn migrate(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
     if !session_cols.iter().any(|c| c == "archived") {
         conn.execute_batch("ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;")?;
     }
+    if !session_cols.iter().any(|c| c == "forks") {
+        // JSON spans, see `journal::ForkSpan`. Null for a conversation that
+        // never branched, which is every one filed before branches existed.
+        conn.execute_batch("ALTER TABLE sessions ADD COLUMN forks TEXT;")?;
+    }
     if !session_cols.iter().any(|c| c == "folder_id") {
         // No REFERENCES here: SQLite cannot add a column with a foreign key
         // that has a non-constant default. The constraint holds on new
@@ -525,6 +530,21 @@ pub fn migrate(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
          );",
     )?;
 
+    // An earlier idea the chat tied what was being said to — a `[[recall:N]]`
+    // marker in a reply. Keyed by the live conversation's start until it is
+    // filed, then by the session it became. Read by `idea_threads`: ideas
+    // brought back again and again, together, are one line of thought.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS recall_mentions (
+             id                      INTEGER PRIMARY KEY,
+             idea_id                 INTEGER NOT NULL,
+             conversation_started_at TEXT,
+             session_id              INTEGER,
+             created_at              TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_recall_mentions_idea ON recall_mentions(idea_id);",
+    )?;
+
     // What the person said their words mean, found by the same read that
     // finds ideas. No foreign key on the session: a conversation in the bin
     // hides its definitions through the join that lists them, and restoring
@@ -552,6 +572,11 @@ pub fn migrate(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
         conn.execute_batch(
             "ALTER TABLE definitions ADD COLUMN edited INTEGER NOT NULL DEFAULT 0;",
         )?;
+    }
+    if !definition_cols.iter().any(|c| c == "binned_at") {
+        // In the trash bin since then. `archived` is 0 on the list, 1 set
+        // aside, 2 deleted for good — kept as a row so a re-read skips it.
+        conn.execute_batch("ALTER TABLE definitions ADD COLUMN binned_at TEXT;")?;
     }
 
     // Root always exists, on a fresh database and on one made before folders.

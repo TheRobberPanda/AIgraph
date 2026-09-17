@@ -1,3 +1,4 @@
+import { useRememberedText } from "./lib/remembered";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
@@ -18,15 +19,30 @@ import {
   IconClose,
   IconLoading,
   IconSpeaker,
+  IconWarning,
   IconStop,
   IconRemake,
   IconCall,
   IconChevron,
   IconArchive,
   IconTrash,
+  IconDownload,
+  IconUpload,
 } from "./components/Icons";
+import DropImport from "./components/DropImport";
+import { pickAndExport, pickAndImport } from "./lib/intake";
+import ForkMap from "./components/ForkMap";
+import {
+  collectForks,
+  graftForks,
+  liveForks,
+  pathMessages,
+  setForks,
+  switchVariant,
+  type Variant,
+} from "./lib/forks";
 import Notice from "./components/Notice";
-import { enableReasoningFor, notify, REASONING_TURNED_ON } from "./lib/notice";
+import { CONTENT_REFUSED, enableReasoningFor, notify, REASONING_TURNED_ON, warn } from "./lib/notice";
 import { ConversationFile, IdeaFile } from "./components/Deep";
 import { t as tr, useLang } from "./lib/i18n";
 import { useUndoable } from "./lib/undo";
@@ -59,6 +75,8 @@ import Ideas from "./components/Ideas";
 import Models from "./components/Models";
 import RoutePicker from "./components/RoutePicker";
 import WireLog from "./components/WireLog";
+import Helper from "./components/Helper";
+import { onHelperUi, type HelperUi } from "./lib/helper";
 import Boundary from "./components/Boundary";
 import SettingsPanel from "./components/Settings";
 import {
@@ -80,14 +98,13 @@ import {
   extractNow,
   pace,
   stopDigest,
+  extractionTrouble,
   onExtractionProgress,
   onIdeasChanged,
   type ExtractionProgress,
   type LastExtraction,
 } from "./lib/ideas";
 import Mic from "./components/Mic";
-import BookWriter from "./components/BookWriter";
-import { IconPencil as IconBookTab } from "./components/Icons";
 import {
   currentFolder,
   folderColor,
@@ -107,7 +124,7 @@ import {
   visibleReply,
 } from "./lib/voice";
 import { modelName } from "./lib/format";
-import { runtimeStatus } from "./lib/settings";
+import { activeModels, runtimeStatus } from "./lib/settings";
 import { sessionTurns } from "./lib/sessions";
 import { startDictation, stopDictation } from "./lib/dictation";
 import { OPEN_CONVERSATION_EVENT } from "./components/RecallHighlight";
@@ -138,8 +155,8 @@ import {
  * the same list twice — once with the ideas hidden and once with the
  * conversations reduced to headings.
  */
-type Tab = "chat" | "map" | "ideas" | "definitions" | "ask" | "make" | "book" | "settings";
-const TABS: Tab[] = ["chat", "map", "ideas", "definitions", "ask", "make", "book", "settings"];
+type Tab = "chat" | "map" | "ideas" | "definitions" | "ask" | "make" | "settings";
+const TABS: Tab[] = ["chat", "map", "ideas", "definitions", "ask", "make", "settings"];
 
 /** What each place is called, in the app's own language. */
 function tabName(tab: Tab): string {
@@ -156,11 +173,10 @@ const TAB_ICONS: Record<Tab, React.ComponentType<React.SVGProps<SVGSVGElement>>>
   definitions: IconDefinitions,
   ask: IconAsk,
   make: IconBook,
-  book: IconBookTab,
   settings: IconSettings,
 };
 
-const MAIN: Tab[] = ["chat", "map", "ideas", "definitions", "ask", "make", "book"];
+const MAIN: Tab[] = ["chat", "map", "ideas", "definitions", "ask", "make"];
 /**
  * Settings only.
  *
@@ -224,6 +240,8 @@ function tabFromHash(): Tab {
   if (raw === "idea") return "ideas";
   // Conversations folded into Think — old links land there.
   if (raw === "conversation" || raw === "said") return "chat";
+  // The book moved into Make.
+  if (raw === "book") return "make";
   return (TABS as string[]).includes(raw) ? (raw as Tab) : "chat";
 }
 
@@ -238,6 +256,54 @@ function deepFromHash(): Deep {
 }
 
 /** Minimise, maximise, close. The window has no frame of its own. */
+type PanelKind =
+  | "make"
+  | "conversations"
+  | "map"
+  | "ideas"
+  | "definitions"
+  | "ask"
+  | "archive"
+  | "trash";
+type Sides = { left: PanelKind; right: PanelKind };
+
+/** The places advanced mode can show, in toolbar order. */
+const PLACES: PanelKind[] = ["make", "conversations", "map", "ideas", "definitions", "ask"];
+/** Also placeable, but kept in their own pair in the bar. */
+const BINS: PanelKind[] = ["archive", "trash"];
+const PLACE_NAMES: Record<PanelKind, string> = {
+  make: "Make",
+  conversations: "Conversations",
+  map: "Map",
+  ideas: "Ideas",
+  definitions: "Definitions",
+  ask: "Ask",
+  archive: "Archived",
+  trash: "Trash bin",
+};
+const PLACE_ICONS: Record<PanelKind, typeof IconMap> = {
+  make: IconBook,
+  conversations: IconChats,
+  map: IconMap,
+  ideas: IconIdeas,
+  definitions: IconDefinitions,
+  ask: IconAsk,
+  archive: IconArchive,
+  trash: IconTrash,
+};
+const SIDES_KEY = "aigraph.advanced-sides";
+
+function loadSides(): Sides {
+  try {
+    const v = JSON.parse(localStorage.getItem(SIDES_KEY) ?? "null");
+    const all = [...PLACES, ...BINS];
+    if (v && all.includes(v.left) && all.includes(v.right) && v.left !== v.right) return v;
+  } catch {
+    // Fall through to the default.
+  }
+  return { left: "make", right: "conversations" };
+}
+
 function WindowControls() {
   return (
     <div className="window-controls">
@@ -296,7 +362,7 @@ export default function App() {
   // than waiting for some unrelated state change to trigger a render.
   useLang();
   const [turns, setTurns] = useState<Turn[]>([]);
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useRememberedText("draft.chat");
   const undoDraft = useUndoable(draft, setDraft);
   const [streaming, setStreaming] = useState(false);
   /** The turn a missing reply is being written for, in the middle of the chat. */
@@ -345,6 +411,8 @@ export default function App() {
     text: string;
     /** Mid-answer, or not sent yet: copying is the only thing that makes sense. */
     copyOnly: boolean;
+    /** Text highlighted inside the message when it was right-clicked. */
+    selected?: string;
   } | null>(null);
   // Where this stretch of thinking gets filed. The backend is the source of
   // truth, since an idle timeout can archive without the UI involved.
@@ -360,6 +428,9 @@ export default function App() {
    * button that was about something else.
    */
   const [voiceSetting, setVoiceSetting] = useState(false);
+  /** Thinking before answering, and whether the app turned it on itself. */
+  const [reasoningOn, setReasoningOn] = useState(false);
+  const [reasoningAuto, setReasoningAuto] = useState(false);
   /** Which voice reads replies, chosen in Settings. */
   const [voiceKind, setVoiceKind] = useState<"system" | "neural">("system");
   /** Whether the microphone is hearing anything, for the waveform. */
@@ -408,8 +479,19 @@ export default function App() {
   /** Bumped per exchange, and on giving up on one — a request let go of can
    *  still settle later, and must not touch the chat when it does. */
   const exchangeRef = useRef(0);
+  /**
+   * An answer being asked for again: where it goes, the answers it already
+   * had, and the turns to put back if the new one never arrives.
+   */
+  const remakeRef = useRef<{ at: number; variants: Variant[]; before: Turn[] } | null>(null);
+  /** The forks last sent to the backend, so an unchanged tree is not re-sent. */
+  const sentForksRef = useRef("[]");
   /** When anything last came back from the model. */
   const lastChunkRef = useRef(0);
+  /** Whether this exchange has had anything back yet. A local model reading a
+   *  long context sends nothing for minutes and is not stalled — only silence
+   *  after it started answering is. */
+  const firstChunkRef = useRef(false);
   /** In a call right now. Never restored from settings — see the note where
    *  the rest of them are read. */
   const [callMode, setCallMode] = useState(false);
@@ -429,13 +511,25 @@ export default function App() {
   /** Which tab the model picker opens on, when the welcome chose one. */
   const [modelsSource, setModelsSource] = useState<"local" | "cloud" | undefined>(undefined);
   /** Which workspace panel is filling the pane, if any. */
-  const [expanded, setExpanded] = useState<"make" | "conversations" | null>(null);
-  /** Map and Ideas in advanced mode: popups over the workspace, not panels. */
-  const [popup, setPopup] = useState<"map" | "ideas" | "definitions" | "ask" | "book" | null>(null);
+  const [expanded, setExpanded] = useState<"left" | "right" | null>(null);
+  /** Whatever is not in a side panel opens as a popup over the workspace. */
+  const [popup, setPopup] = useState<PanelKind | null>(null);
+  /** What each advanced side panel holds; a toolbar button dropped on one replaces it. */
+  const [sides, setSides] = useState<Sides>(loadSides);
+  /** A toolbar button being dragged toward a panel, and the panel under it. */
+  const [panelDrag, setPanelDrag] = useState<{
+    kind: PanelKind;
+    x: number;
+    y: number;
+    over: "left" | "right" | null;
+  } | null>(null);
+  const dragStart = useRef<{ kind: PanelKind; x: number; y: number; moved: boolean } | null>(null);
   /** The debug log: what the model is sending back, live. */
   const [showWire, setShowWire] = useState(false);
   /** Whether the conversations rail sits beside the stream (simple layout). */
   const [railOpen, setRailOpen] = useState(true);
+  /** Bumped whenever a conversation is filed, so the rail reads the list again. */
+  const [railVersion, setRailVersion] = useState(0);
   /** Simple visits one place at a time; advanced puts them all on screen. */
   const [layout, setLayout] = useState<"simple" | "advanced">("simple");
   /** Advanced layout flipped: conversations left, Make right. */
@@ -575,6 +669,8 @@ export default function App() {
       applyAccent(s.accent);
       applyUiScale(s.ui_scale);
       setVoiceSetting(s.voice !== "off");
+      setReasoningOn(s.reasoning);
+      setReasoningAuto(!!s.reasoning_auto);
       if (s.voice === "neural") setVoiceKind("neural");
       // Deliberately not restored. A call is something you start, not a
       // preference — and restoring it opened the microphone and covered the
@@ -590,10 +686,14 @@ export default function App() {
       layout?: "simple" | "advanced";
       show_timing?: boolean;
       call_silence_seconds?: number;
+      reasoning?: boolean;
+      reasoning_auto?: boolean;
     }>(
       "settings:changed",
       (e) => {
       if (e.payload.show_timing !== undefined) setShowTiming(e.payload.show_timing);
+      if (e.payload.reasoning !== undefined) setReasoningOn(e.payload.reasoning);
+      if (e.payload.reasoning !== undefined) setReasoningAuto(!!e.payload.reasoning_auto);
       // Read once at startup and never again, so moving the slider changed
       // the saved file and nothing about the call until the app restarted.
       if (e.payload.call_silence_seconds !== undefined)
@@ -606,6 +706,11 @@ export default function App() {
         else setVoiceKind("system");
       }
       if (e.payload.layout) setLayout(e.payload.layout);
+      // A model chosen on the Models page. The name at the top was only read
+      // at startup, so it kept naming the old provider after a switch.
+      void activeModels()
+        .then((a) => setProvider(a.chat))
+        .catch(() => {});
       },
     );
     return () => {
@@ -660,8 +765,12 @@ export default function App() {
 
   useEffect(() => {
     const onHash = () => {
-      setDeep(deepFromHash());
-      setView(tabFromHash());
+      const d = deepFromHash();
+      setDeep(d);
+      // A file's address says nothing about the tab under it — a conversation
+      // opened from the map is still over the map. Taking the tab from it put
+      // you back on Think when the file closed.
+      if (!d) setView(tabFromHash());
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
@@ -678,19 +787,67 @@ export default function App() {
     return () => window.removeEventListener(OPEN_CONVERSATION_EVENT, onOpen);
   }, []);
 
+  // Bubik, the helper, drives the parts of the window only App holds.
+  const helperUi = useRef<(d: HelperUi) => void>(() => {});
+  helperUi.current = (d) => {
+    switch (d.what) {
+      case "tab":
+        setDeep(null);
+        if (d.tab && (TABS as string[]).includes(d.tab)) setView(d.tab as Tab);
+        break;
+      case "open_conversation":
+        if (d.id) setDeep({ kind: "conversation", id: d.id });
+        break;
+      case "open_idea":
+        if (d.id) setDeep({ kind: "idea", id: d.id });
+        break;
+      case "folder":
+        if (d.id) setFolderId(d.id);
+        setRailVersion((v) => v + 1);
+        break;
+      case "archive":
+        setShowArchive(true);
+        break;
+      case "trash":
+        setShowTrash(true);
+        break;
+      case "folders":
+        setPickingFolder(true);
+        break;
+      case "done":
+        void done();
+        break;
+      case "new":
+        void startNew();
+        break;
+      case "draft":
+        setView("chat");
+        setDraft(d.text ?? "");
+        break;
+      case "continue":
+        if (d.id) void resume(d.id);
+        break;
+      case "refresh":
+        setRailVersion((v) => v + 1);
+        break;
+    }
+  };
+  useEffect(() => onHelperUi((d) => helperUi.current(d)), []);
+
   useEffect(() => {
     if (!streaming) return;
     const tick = setInterval(() => setWaitTick((n) => n + 1), 3500);
     const watch = setInterval(() => {
       const quiet = Date.now() - lastChunkRef.current;
       if (quiet > QUIET_MS) setReceiving(false);
-      if (quiet > STALL_MS) giveUpWaiting();
+      const local = provider && ["ollama", "lmstudio", "embedded"].includes(provider.kind);
+      if (quiet > STALL_MS && (firstChunkRef.current || !local)) giveUpWaiting();
     }, 1000);
     return () => {
       clearInterval(tick);
       clearInterval(watch);
     };
-  }, [streaming]);
+  }, [streaming, provider]);
 
   /**
    * A model that has gone silent for too long — a local server that died, a
@@ -698,6 +855,17 @@ export default function App() {
    * forever with Send locked. It is told to stop, and the exchange is let go
    * of here rather than whenever (if ever) its request settles.
    */
+  // Deletes, rewinds and answers slotted in move the tree's turns; the
+  // backend's copy of the branches follows once nothing is being written.
+  useEffect(() => {
+    if (streaming || answering !== null) return;
+    const forks = collectForks(turns.filter((t) => !t.queued));
+    const json = JSON.stringify(forks);
+    if (json === sentForksRef.current) return;
+    sentForksRef.current = json;
+    void setForks(forks).catch(() => {});
+  }, [turns, streaming, answering]);
+
   function giveUpWaiting() {
     const ex = activeExchangeRef.current;
     exchangeRef.current++;
@@ -708,10 +876,12 @@ export default function App() {
     setStreaming(false);
     setThinking(false);
     setReceiving(false);
-    setTurns((t) => {
-      const last = t[t.length - 1];
-      return last?.role === "assistant" && !last.content ? t.slice(0, -1) : t;
-    });
+    if (!restoreRemade()) {
+      setTurns((t) => {
+        const last = t[t.length - 1];
+        return last?.role === "assistant" && !last.content ? t.slice(0, -1) : t;
+      });
+    }
     if (ex) failedRef.current = ex.text;
     setError("The model stopped answering, so the wait was called off. Send it again to retry.");
   }
@@ -778,7 +948,25 @@ export default function App() {
   // outside the Ideas tab — otherwise the work is invisible from where you are.
   useEffect(() => {
     void extractionProgress().then(setDigesting);
-    const p = onExtractionProgress(setDigesting);
+    // A read the provider refused for what the conversation says fails the
+    // same way every retry, so it is said once, loudly, rather than left as
+    // a line in the Queue nobody has open.
+    const warned = new Set<number>();
+    const p = onExtractionProgress((prog) => {
+      setDigesting(prog);
+      void extractionTrouble()
+        .then((trouble) => {
+          for (const t of trouble) {
+            if (warned.has(t.session_id) || !t.error.includes(CONTENT_REFUSED)) continue;
+            warned.add(t.session_id);
+            warn(
+              `The model refused to read "${t.title || `Conversation ${t.session_id}`}". ` +
+                "Its provider filters some content — read this one with a different model.",
+            );
+          }
+        })
+        .catch(() => {});
+    });
     // Deleting, archiving or restoring a conversation changes how many are
     // waiting without any read starting or finishing, so no progress event
     // follows — and the count on the Read button stayed at whatever it was,
@@ -802,13 +990,17 @@ export default function App() {
    */
   async function resume(sessionId: number) {
     try {
-      await continueSession(sessionId);
+      const main = await continueSession(sessionId);
       const turns = await sessionTurns(sessionId);
+      // Turns past `main` are its filed branches, which come back as branches.
+      const forks = await liveForks().catch(() => []);
+      const tree = graftForks(
+        turns.slice(0, main).map((t) => ({ role: t.role as Turn["role"], content: t.text })),
+        forks,
+      );
+      sentForksRef.current = JSON.stringify(collectForks(tree));
       // Anything still waiting for a model follows onto the resumed one.
-      setTurns((now) => [
-        ...turns.map((t) => ({ role: t.role as Turn["role"], content: t.text })),
-        ...now.filter((t) => t.queued),
-      ]);
+      setTurns((now) => [...tree, ...now.filter((t) => t.queued)]);
       setDeep(null);
       setPopup(null);
       setExpanded(null);
@@ -999,7 +1191,7 @@ export default function App() {
    */
   async function retryWithReasoning() {
     const text = failedRef.current;
-    await patchSetting({ reasoning: true });
+    await patchSetting({ reasoning: true, reasoning_auto: false });
     setError(null);
     if (text) await sendText(text, true);
   }
@@ -1014,6 +1206,7 @@ export default function App() {
    * same way here, so the two never disagree about what was actually said.
    */
   function unwindInterrupted(ex: { index: number; text: string }) {
+    remakeRef.current = null;
     setTurns((t) => t.slice(0, ex.index));
     void rewindConversation(ex.index).catch(() => {});
     heardRef.current = [ex.text, heardRef.current].filter(Boolean).join(" ").trim();
@@ -1021,28 +1214,76 @@ export default function App() {
   }
 
   /**
-   * Ask the last question again and replace the answer it got.
+   * Ask a question again, keeping the answer it got.
    *
-   * The backend drops the exchange first, so the conversation never holds
-   * both answers — the next reply would read the one that was thrown away.
+   * `at` is the question. The old answer, and everything said after it, stay
+   * as a variant of that turn — a fork — and the new answer starts a branch of
+   * its own. The backend is put back to just before the question first, so
+   * the conversation it holds never has both answers in it.
    */
-  async function remake() {
-    const at = turns.length - 2;
+  async function remake(at: number) {
     const asked = turns[at];
-    if (streaming || asked?.role !== "user") return;
+    const old = turns[at + 1];
+    if (streaming || answering !== null || asked?.role !== "user" || old?.role !== "assistant") return;
     if (!provider) {
       setError("No model is loaded. Pick one and try again.");
       setShowModels(true);
       return;
     }
     stopSpeaking();
+    const variants: Variant[] = old.variants ? [...old.variants] : [];
+    variants[old.variant ?? 0] = { content: old.content, timing: old.timing, tail: turns.slice(at + 2) };
+    const pending: Turn[] = [
+      ...turns.slice(0, at + 1),
+      { role: "assistant", content: "", variants: [...variants, { content: "", tail: [] }], variant: variants.length },
+    ];
     try {
-      await rewindConversation(at);
+      const forks = collectForks(pending);
+      await setForks(forks, pathMessages(turns.slice(0, at)));
+      sentForksRef.current = JSON.stringify(forks);
     } catch (e) {
       setError(String(e));
       return;
     }
-    await sendText(asked.content, false, at);
+    remakeRef.current = { at: at + 1, variants, before: turns };
+    await sendText(asked.content, false, at, false, false);
+  }
+
+  /**
+   * An answer asked for again did not come: the turns go back to how they
+   * were, old answer on screen, and so does the backend.
+   */
+  function restoreRemade(): boolean {
+    const r = remakeRef.current;
+    if (!r) return false;
+    remakeRef.current = null;
+    setTurns(r.before);
+    const forks = collectForks(r.before);
+    sentForksRef.current = JSON.stringify(forks);
+    void setForks(forks, pathMessages(r.before)).catch(() => {});
+    return true;
+  }
+
+  /** Show another of a turn's answers, and everything that followed it. */
+  async function pickVariant(at: number, pick: number) {
+    if (streaming || answering !== null) return;
+    stopSpeaking();
+    setReadingTurn(null);
+    await showBranch(switchVariant(turns, at, pick));
+  }
+
+  /** Put a different branch on screen and in the backend. */
+  async function showBranch(next: Turn[]) {
+    const queued = turns.filter((t) => t.queued);
+    const tree = [...next.filter((t) => !t.queued), ...queued];
+    try {
+      const forks = collectForks(tree);
+      await setForks(forks, pathMessages(tree));
+      sentForksRef.current = JSON.stringify(forks);
+      setTurns(tree);
+    } catch (e) {
+      setError(String(e));
+    }
   }
 
   /**
@@ -1081,11 +1322,14 @@ export default function App() {
     }
     // No live conversation yet (a freshly opened one) is fine: nothing to drop.
     await rewindConversation(at).catch(() => {});
-    await sendText(asked.content, false, at);
+    await sendText(asked.content, false, at, false, false);
   }
 
-  /** `from`, when given, is where this exchange goes — the turns from there on are replaced. */
-  async function sendText(text: string, resend = false, from?: number, retried = false) {
+  /** `from`, when given, is where this exchange goes — the turns from there on are replaced.
+   *  `follow` lets a reply's `[[open:…]]` take you somewhere; off for anything
+   *  the person did not just ask in words — a remade answer or an "expand on
+   *  that" is not a request to leave the conversation. */
+  async function sendText(text: string, resend = false, from?: number, retried = false, follow = true) {
     // Not while a reply is being slotted in above: it would land at an index
     // this exchange had already moved.
     if (!text || streaming || answering !== null) return;
@@ -1108,6 +1352,7 @@ export default function App() {
     interruptedRef.current = false;
     const mine = ++exchangeRef.current;
     lastChunkRef.current = Date.now();
+    firstChunkRef.current = false;
     setStreaming(true);
     setThinking(false);
     setReceiving(false);
@@ -1119,10 +1364,20 @@ export default function App() {
     const ghost = resend && last?.role === "user" && last.content === text;
     const base = from ?? (ghost ? turns.length - 1 : turns.length);
     activeExchangeRef.current = { index: base, text };
+    // An answer asked for again keeps the ones it had; see `remake`.
+    const remade = remakeRef.current?.at === base + 1 ? remakeRef.current : null;
+    if (!remade) remakeRef.current = null;
     setTurns((t) => [
       ...t.slice(0, base),
       { role: "user", content: text },
-      { role: "assistant", content: "" },
+      remade
+        ? {
+            role: "assistant",
+            content: "",
+            variants: [...remade.variants, { content: "", tail: [] }],
+            variant: remade.variants.length,
+          }
+        : { role: "assistant", content: "" },
     ]);
 
     try {
@@ -1134,6 +1389,7 @@ export default function App() {
           // unwinds the whole exchange once this settles.
           if (interruptedRef.current || exchangeRef.current !== mine) return;
           lastChunkRef.current = Date.now();
+          firstChunkRef.current = true;
           setReceiving(true);
           setThinking(false);
           setTurns((t) => {
@@ -1143,6 +1399,7 @@ export default function App() {
             // the app's own plumbing typed itself out in front of somebody
             // who had just asked to see their map.
             next[next.length - 1] = {
+              ...next[next.length - 1],
               role: "assistant",
               content: visibleReply(rawReply.current + chunk),
             };
@@ -1168,6 +1425,7 @@ export default function App() {
         (chunk) => {
           if (interruptedRef.current || exchangeRef.current !== mine) return;
           lastChunkRef.current = Date.now();
+          firstChunkRef.current = true;
           setReceiving(true);
           setThinking(true);
           setThoughtChars((n) => n + chunk.length);
@@ -1190,16 +1448,19 @@ export default function App() {
         const { open, text: clean } = parseReply(reply);
         setTurns((t) => {
           const next = [...t];
-          next[next.length - 1] = { role: "assistant", content: clean, timing };
+          next[next.length - 1] = { ...next[next.length - 1], role: "assistant", content: clean, timing };
           return next;
         });
-        if (open) {
+        remakeRef.current = null;
+        // A small model sometimes answers an ordinary message with a marker
+        // and "Opening ideas." — only a message that names the place counts.
+        const asked = open !== null && new RegExp(open === "ideas" ? "idea" : open === "map" ? "map|graph" : "conversation|chat", "i").test(text);
+        if (open && follow && asked) {
           // In simple mode there is nothing to expand — it is a different
           // page. In advanced, the map and the ideas are popups; a request
           // for the conversations opens the panel that now holds them.
           if (layout === "simple") setView(open === "conversations" ? "chat" : open);
-          else if (open === "conversations") setExpanded("conversations");
-          else setPopup(open);
+          else openPlace(open);
         }
         // Whatever did not end in a full stop — the last clause of the answer.
         if (voiceOn) {
@@ -1217,7 +1478,12 @@ export default function App() {
           failedRef.current = text;
           setError(String(e));
         }
-        setTurns((t) => t.slice(0, -1));
+        // Retried below with the answers it had, or put back as it was.
+        if (refusedWithoutReasoning === null && restoreRemade()) {
+          /* the old answer is back */
+        } else {
+          setTurns((t) => t.slice(0, -1));
+        }
       }
     } finally {
       // Given up on already, and everything below done then — doing it again
@@ -1246,16 +1512,148 @@ export default function App() {
     if (refusedWithoutReasoning !== null) {
       const on = await enableReasoningFor(refusedWithoutReasoning).catch(() => false);
       if (on) {
-        await sendText(text, false, base, true);
+        await sendText(text, false, base, true, follow);
       } else {
+        restoreRemade();
         failedRef.current = text;
         setError(String(refusedWithoutReasoning));
       }
     }
   }
 
-  function toggleExpand(which: "make" | "conversations") {
+  function toggleExpand(which: "left" | "right") {
     setExpanded((e) => (e === which ? null : which));
+  }
+
+  /** Advanced mode: a place in a side panel fills the pane, anything else pops up. */
+  function openPlace(kind: PanelKind) {
+    if (sides.left === kind) setExpanded("left");
+    else if (sides.right === kind) setExpanded("right");
+    else setPopup(kind);
+  }
+
+  function putOnSide(side: "left" | "right", kind: PanelKind) {
+    setSides((now) => {
+      const other = side === "left" ? "right" : "left";
+      const next = { ...now, [side]: kind };
+      // Already on the other side: the two trade places.
+      if (now[other] === kind) next[other] = now[side];
+      try {
+        localStorage.setItem(SIDES_KEY, JSON.stringify(next));
+      } catch {
+        // Not remembered.
+      }
+      return next;
+    });
+    setExpanded(null);
+    setPopup(null);
+  }
+
+  /**
+   * Pointer-driven rather than HTML5 drag-and-drop: the window takes native
+   * drops for importing files, which on some webviews swallows HTML5 drags.
+   */
+  function panelButtonDown(kind: PanelKind, e: React.PointerEvent) {
+    if (e.button !== 0) return;
+    dragStart.current = { kind, x: e.clientX, y: e.clientY, moved: false };
+    const move = (ev: PointerEvent) => {
+      const d = dragStart.current;
+      if (!d) return;
+      if (!d.moved && Math.hypot(ev.clientX - d.x, ev.clientY - d.y) < 6) return;
+      d.moved = true;
+      const under = document.elementFromPoint(ev.clientX, ev.clientY)?.closest("[data-side]");
+      const over = (under?.getAttribute("data-side") as "left" | "right" | null) ?? null;
+      setPanelDrag({ kind: d.kind, x: ev.clientX, y: ev.clientY, over });
+    };
+    const up = (ev: PointerEvent) => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      const d = dragStart.current;
+      setPanelDrag(null);
+      if (!d?.moved) {
+        dragStart.current = null;
+        return;
+      }
+      const under = document.elementFromPoint(ev.clientX, ev.clientY)?.closest("[data-side]");
+      const side = under?.getAttribute("data-side");
+      if (side === "left" || side === "right") putOnSide(side, d.kind);
+      // Left set until the click that follows the drag has been swallowed.
+      window.setTimeout(() => (dragStart.current = null), 0);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  }
+
+  function panelButtonClick(kind: PanelKind) {
+    if (dragStart.current?.moved) return;
+    openPlace(kind);
+  }
+
+  function renderPlace(kind: PanelKind, compact: boolean) {
+    switch (kind) {
+      case "make":
+        return <Make folder={folderId} compact={compact} />;
+      case "conversations":
+        return (
+          <ConversationsRail
+            folder={folderId}
+            action={readButton}
+            version={railVersion}
+            onContinue={(id) => void resume(id)}
+          />
+        );
+      case "map":
+        return <Graph folder={folderId} onOpenFile={(k, id) => setDeep({ kind: k, id })} />;
+      case "ideas":
+        return <Ideas folder={folderId} onContinue={(id) => void resume(id)} />;
+      case "ask":
+        return <Ask initialFolder={folderId} />;
+      case "definitions":
+        return (
+          <Definitions
+            folder={folderId}
+            onOpenConversation={(id, quote) => setDeep({ kind: "conversation", id, quote })}
+          />
+        );
+      case "archive":
+      case "trash": {
+        const Bin = kind === "archive" ? Archive : Trash;
+        return (
+          <Bin
+            inline={compact}
+            onClose={() => setPopup(null)}
+            onChanged={() => void extractionProgress().then(setDigesting)}
+          />
+        );
+      }
+    }
+  }
+
+  function sidePanel(side: "left" | "right") {
+    const kind = sides[side];
+    const Icon = PLACE_ICONS[kind];
+    const hover = panelDrag?.over === side;
+    return (
+      <>
+        <button className="ws-head" onClick={() => toggleExpand(side)}>
+          <Icon className="nav-icon" />
+          {PLACE_NAMES[kind]}
+          <span className="ws-grow" aria-hidden="true">
+            {expanded === side ? "Close" : "Open"}
+          </span>
+        </button>
+        <div className="ws-body">
+          <Boundary what={PLACE_NAMES[kind]}>{renderPlace(kind, true)}</Boundary>
+        </div>
+        {panelDrag && (
+          <div className={`ws-drop${hover ? " over" : ""}`} aria-hidden="true">
+            {hover ? `Put ${PLACE_NAMES[panelDrag.kind]} here` : "Drop to show here"}
+          </div>
+        )}
+      </>
+    );
   }
 
   /**
@@ -1342,6 +1740,7 @@ export default function App() {
       const archived = await endSession("done");
       // A null result means nothing was said — no empty sessions in the archive.
       if (archived) setTurns((t) => t.filter((x) => x.queued));
+      setRailVersion((v) => v + 1);
     } catch (e) {
       // The backend clears the stream only after a successful write, so on
       // failure the conversation is still here and still recoverable.
@@ -1371,6 +1770,7 @@ export default function App() {
       setTurns((t) => t.filter((x) => x.queued));
       setRecoveredId(null);
       setReadingTurn(null);
+      setRailVersion((v) => v + 1);
     } catch (e) {
       setError(`Could not file this conversation: ${e}`);
     } finally {
@@ -1432,7 +1832,7 @@ export default function App() {
    * stop — the same button, because "digesting" and "stop digesting" are the
    * same thing seen from either side of the decision.
    */
-  const readButton = (
+  const readButton = (folderUnread: number) => (
     <button
       className={digesting?.running ? "digest-btn running" : "digest-btn"}
       // A stop that was asked for only holds the button while a read is
@@ -1440,7 +1840,13 @@ export default function App() {
       // the run it belongs to, and a disabled button over "Read (5)" is the
       // button not working — which is exactly how a stopped digest used to end.
       disabled={digestBusy || (digesting?.stopping && !!digesting?.running)}
-      data-tip={digesting?.running ? "Stop reading" : "Read the conversations waiting here for ideas"}
+      data-tip={
+        digesting?.running
+          ? "Stop reading"
+          : folderUnread === 0 && pending > 0
+            ? `Nothing waiting here — ${pending} waiting in other folders`
+            : "Read the conversations waiting here for ideas"
+      }
       onClick={() => {
         if (digesting?.running) {
           void stopDigest();
@@ -1469,15 +1875,43 @@ export default function App() {
           )}
         </>
       ) : (
-        <span className="digest-label">{pending > 0 ? `Read (${pending})` : "Read"}</span>
+        // The count is this folder's. The queue reads every folder, but a
+        // number beside this folder's name reads as this folder's backlog.
+        <span className="digest-label">
+          {folderUnread > 0 ? `Read (${folderUnread})` : "Read"}
+        </span>
       )}
     </button>
+  );
+
+  const transferButtons = (
+    <>
+      <button
+        className="icon-btn topbar-quiet"
+        data-tip="Import — files, folders, export zips (ChatGPT, Claude, Takeout, Obsidian). Or just drop them on the window. Right-click for folders."
+        onClick={(e) => void pickAndImport(e.shiftKey)}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          void pickAndImport(true);
+        }}
+      >
+        <IconDownload />
+      </button>
+      <button
+        className="icon-btn topbar-quiet"
+        data-tip="Export everything as a zip"
+        onClick={() => void pickAndExport()}
+      >
+        <IconUpload />
+      </button>
+    </>
   );
 
   return (
     <main className="app">
       <nav className="topbar" data-tauri-drag-region>
         <div className="topbar-left" data-tauri-drag-region>
+          <Helper />
           {awayFromMain ? (
             <button className="brand back" onClick={backToMain} data-tip="Back to the conversation">
               AIgraph
@@ -1487,6 +1921,7 @@ export default function App() {
               AIgraph
             </div>
           )}
+          {layout === "advanced" && <span className="topbar-pair topbar-import">{transferButtons}</span>}
 
           {/* Tabs only in simple mode. In advanced there is nothing for them to
               switch between — it is all on screen at once. */}
@@ -1506,8 +1941,6 @@ export default function App() {
                     data-tip={label}
                   >
                     <Icon className="nav-icon" />
-                    <span className="nav-label">{label}</span>
-                    {t === "book" && <span className="nav-beta">beta</span>}
                   </button>
                 );
               })}
@@ -1529,6 +1962,15 @@ export default function App() {
             <IconModels className="nav-icon" />
             <span>{provider ? modelName(provider.model) : "No model — pick one"}</span>
           </button>
+          {reasoningOn && reasoningAuto && (
+            <span
+              className="reasoning-auto-warn"
+              data-tip="This model only answers with reasoning on, so the app turned reasoning on. It goes back off when you pick another model."
+              aria-label="Reasoning was turned on automatically"
+            >
+              <IconWarning />
+            </span>
+          )}
         </div>
 
         <div className="topbar-right" data-tauri-drag-region>
@@ -1536,35 +1978,23 @@ export default function App() {
               these are their doors. Simple mode reaches both from the tab
               bar, so the buttons only exist here. */}
           {layout === "advanced" && (
-            <>
-              <button
-                className="icon-btn"
-                data-tip="The map"
-                onClick={() => setPopup("map")}
-              >
-                <IconMap />
-              </button>
-              <button
-                className="icon-btn"
-                data-tip="Ideas"
-                onClick={() => setPopup("ideas")}
-              >
-                <IconIdeas />
-              </button>
-              <button
-                className="icon-btn"
-                data-tip="Definitions"
-                onClick={() => setPopup("definitions")}
-              >
-                <IconDefinitions />
-              </button>
-              <button className="icon-btn" data-tip="Ask a folder" onClick={() => setPopup("ask")}>
-                <IconAsk />
-              </button>
-              <button className="icon-btn" data-tip="Book (beta)" onClick={() => setPopup("book")}>
-                <IconBookTab />
-              </button>
-            </>
+            <span className="row place-group">
+              {PLACES.map((kind) => {
+                const Icon = PLACE_ICONS[kind];
+                const shown = sides.left === kind || sides.right === kind;
+                return (
+                  <button
+                    key={kind}
+                    className={`icon-btn place-btn${shown ? " on" : ""}`}
+                    data-tip={`${PLACE_NAMES[kind]} — drag onto a side panel to keep it there`}
+                    onPointerDown={(e) => panelButtonDown(kind, e)}
+                    onClick={() => panelButtonClick(kind)}
+                  >
+                    <Icon />
+                  </button>
+                );
+              })}
+            </span>
           )}
           {making && (
             <button
@@ -1584,7 +2014,7 @@ export default function App() {
               onClick={() => {
                 setDeep(null);
                 if (layout === "simple") setView("make");
-                else setExpanded("make");
+                else openPlace("make");
                 if (making.status === "done" && making.outputId !== null) {
                   requestOpenMakeOutput(making.outputId);
                 }
@@ -1606,27 +2036,42 @@ export default function App() {
               {/* What was set aside and what was thrown away. Quiet on
                   purpose: places to go looking, not things asking for
                   attention next to the one button that does. */}
+              {layout === "simple" && <span className="topbar-pair">{transferButtons}</span>}
+              {layout === "advanced" && <span className="topbar-divider" aria-hidden="true" />}
               <button
-                className="icon-btn topbar-quiet"
+                className="icon-btn topbar-quiet topbar-lonely"
                 data-tip="Debug log — what the model is sending back"
                 onClick={() => setShowWire(true)}
               >
                 <IconPulse />
               </button>
-              <button
-                className="icon-btn topbar-quiet"
-                data-tip="Archived"
-                onClick={() => setShowArchive(true)}
-              >
-                <IconArchive />
-              </button>
-              <button
-                className="icon-btn topbar-quiet"
-                data-tip="Trash bin"
-                onClick={() => setShowTrash(true)}
-              >
-                <IconTrash />
-              </button>
+              {layout === "advanced" && <span className="topbar-divider" aria-hidden="true" />}
+              <span className="topbar-pair">
+                {BINS.map((kind) => {
+                  const Icon = PLACE_ICONS[kind];
+                  const shown =
+                    layout === "advanced" && (sides.left === kind || sides.right === kind);
+                  return (
+                    <button
+                      key={kind}
+                      className={`icon-btn topbar-quiet place-btn${shown ? " on" : ""}`}
+                      data-tip={
+                        layout === "advanced"
+                          ? `${PLACE_NAMES[kind]} — drag onto a side panel to keep it there`
+                          : PLACE_NAMES[kind]
+                      }
+                      onPointerDown={(e) => layout === "advanced" && panelButtonDown(kind, e)}
+                      onClick={() => {
+                        if (layout === "advanced") panelButtonClick(kind);
+                        else if (kind === "archive") setShowArchive(true);
+                        else setShowTrash(true);
+                      }}
+                    >
+                      <Icon />
+                    </button>
+                  );
+                })}
+              </span>
             </span>
           )}
 
@@ -1663,7 +2108,7 @@ export default function App() {
           had no row of its own, so it was auto-placed into the last one and
           spent its life at the bottom of the window, under the status bar,
           saying "is what you are looking at" about something a screen away. */}
-      {(view === "map" || view === "ideas" || view === "definitions" || view === "make" || view === "book") &&
+      {(view === "map" || view === "ideas" || view === "definitions" || view === "make") &&
         layout === "simple" && (
         <div className="row scope-bar">
           <button
@@ -1693,11 +2138,6 @@ export default function App() {
         <Boundary what="Ask">
           <Ask initialFolder={folderId} />
         </Boundary>
-      ) : layout === "simple" && view === "book" ? (
-        // Beta: a folder's ideas written up as a book, a chapter at a time.
-        <Boundary what="The book writer">
-          <BookWriter folder={folderId} />
-        </Boundary>
       ) : layout === "simple" && view === "make" ? (
         // The other direction: not what was taken out of the folder, but what
         // the folder can be turned into. Simple mode gives it the whole page;
@@ -1723,17 +2163,8 @@ export default function App() {
             growing beside the thinking. Simple mode reaches Make as its own
             tab, so this panel does not exist there. */}
         {layout === "advanced" && (
-          <section className="ws-panel ws-left">
-            <button className="ws-head" onClick={() => toggleExpand("make")}>
-              <IconBook className="nav-icon" />
-              Make
-              <span className="ws-grow" aria-hidden="true">
-                {expanded === "make" ? "Close" : "Open"}
-              </span>
-            </button>
-            <div className="ws-body">
-              <Make folder={folderId} compact />
-            </div>
+          <section className="ws-panel ws-left" data-side="left">
+            {sidePanel("left")}
           </section>
         )}
 
@@ -1750,6 +2181,11 @@ export default function App() {
         <div className="ws-center">
       <div className={turns.length === 0 ? "think opening" : "think"}>
       <div className="think-main">
+      <ForkMap
+        turns={turns}
+        disabled={streaming || answering !== null}
+        onShow={(next) => void showBranch(next)}
+      />
       <div className="stream">
         {turns.length === 0 && (
           <div className="empty">
@@ -1849,6 +2285,11 @@ export default function App() {
                 index: i,
                 text: t.content,
                 copyOnly,
+                selected: (() => {
+                  const sel = window.getSelection();
+                  const node = sel?.anchorNode;
+                  return node && e.currentTarget.contains(node) ? sel!.toString().trim() : "";
+                })(),
               });
             }}
           >
@@ -1919,19 +2360,52 @@ export default function App() {
               <div className="reply-timing">{timingLine(t.timing)}</div>
             )}
             {t.role === "assistant" &&
-              t.content &&
-              !streaming &&
-              i === turns.length - 1 &&
-              turns[i - 1]?.role === "user" && (
-                <button
-                  type="button"
-                  className="remake"
-                  data-tip="Ask the same thing again and replace this answer"
-                  aria-label="Remake this answer"
-                  onClick={() => void remake()}
-                >
-                  <IconRemake />
-                </button>
+              !t.queued &&
+              (t.variants || (t.content && turns[i - 1]?.role === "user")) &&
+              !(streaming && i === turns.length - 1) && (
+                <div className="turn-variants">
+                  {t.variants && t.variants.length > 1 && (
+                    <>
+                      <button
+                        type="button"
+                        className="variant-step"
+                        aria-label="Previous answer"
+                        data-tip="Previous answer"
+                        disabled={streaming || answering !== null || (t.variant ?? 0) === 0}
+                        onClick={() => void pickVariant(i, (t.variant ?? 0) - 1)}
+                      >
+                        <IconChevron />
+                      </button>
+                      <span className="variant-count">
+                        {(t.variant ?? 0) + 1} / {t.variants.length}
+                      </span>
+                      <button
+                        type="button"
+                        className="variant-step next"
+                        aria-label="Next answer"
+                        data-tip="Next answer"
+                        disabled={
+                          streaming || answering !== null || (t.variant ?? 0) === t.variants.length - 1
+                        }
+                        onClick={() => void pickVariant(i, (t.variant ?? 0) + 1)}
+                      >
+                        <IconChevron />
+                      </button>
+                    </>
+                  )}
+                  {turns[i - 1]?.role === "user" && !streaming && (
+                    <button
+                      type="button"
+                      className="remake"
+                      data-tip="Ask again — this answer is kept as a fork"
+                      aria-label="Ask for another answer"
+                      disabled={answering !== null}
+                      onClick={() => void remake(i - 1)}
+                    >
+                      <IconRemake />
+                    </button>
+                  )}
+                </div>
               )}
             {t.role === "assistant" && !t.content && streaming && (
               <span className="thinking">
@@ -1964,6 +2438,27 @@ export default function App() {
               ...(turnMenu.copyOnly
                 ? []
                 : [
+                    ...(turns[turnMenu.index]?.role === "assistant" && turnMenu.text
+                      ? [
+                          {
+                            // Asked as a new message, so it reads in the
+                            // conversation like anything else that was said.
+                            label: turnMenu.selected ? "Expand on this part" : "Expand on that",
+                            onSelect: () =>
+                              void sendText(
+                                turnMenu.selected
+                                  ? `Expand on this part of your answer: "${turnMenu.selected}"`
+                                  : turnMenu.index === turns.length - 1
+                                    ? "Expand on that."
+                                    : `Expand on this answer you gave earlier: "${turnMenu.text}"`,
+                                false,
+                                undefined,
+                                false,
+                                false,
+                              ),
+                          },
+                        ]
+                      : []),
                     {
                       // Useful for a long answer half-heard in a call, and the
                       // only way to hear one again at all.
@@ -2085,6 +2580,7 @@ export default function App() {
               {folderName}
             </button>
           )}
+        
           <span className="spacer" />
 
           {streaming ? (
@@ -2154,6 +2650,7 @@ export default function App() {
         <ConversationsRail
                   folder={folderId}
                   action={readButton}
+                  version={railVersion}
                   onContinue={(id) => void resume(id)}
                 />
       )}
@@ -2161,24 +2658,9 @@ export default function App() {
 
         </div>
 
-        <aside className="ws-panel ws-right">
+        <aside className="ws-panel ws-right" {...(layout === "advanced" ? { "data-side": "right" } : {})}>
           {layout === "advanced" ? (
-            <>
-              <button className="ws-head" onClick={() => toggleExpand("conversations")}>
-                <IconChats className="nav-icon" />
-                Conversations
-                <span className="ws-grow" aria-hidden="true">
-                  {expanded === "conversations" ? "Close" : "Open"}
-                </span>
-              </button>
-              <div className="ws-body">
-                <ConversationsRail
-                  folder={folderId}
-                  action={readButton}
-                  onContinue={(id) => void resume(id)}
-                />
-              </div>
-            </>
+            sidePanel("right")
           ) : (
             <div className="ws-body">
               <Ideas folder={folderId} onContinue={(id) => void resume(id)} />
@@ -2203,6 +2685,10 @@ export default function App() {
       {showQueue && (
         <Queue
           onClose={() => setShowQueue(false)}
+          onPickModel={() => {
+            setShowQueue(false);
+            setShowModels(true);
+          }}
           onChanged={() => void extractionProgress().then(setDigesting)}
           onDigest={() => {
             setDigestBusy(true);
@@ -2210,6 +2696,8 @@ export default function App() {
           }}
         />
       )}
+
+      {(popup === "archive" || popup === "trash") && renderPlace(popup, false)}
 
       {showArchive && (
         <Archive
@@ -2262,41 +2750,18 @@ export default function App() {
           version of the two tabs, for looking something up without leaving
           the conversation. A file opened from inside stacks above at greater
           depth, so going back is closing, not navigating. */}
-      {popup && (
+      {popup && popup !== "archive" && popup !== "trash" && (
         <Sheet onClose={() => setPopup(null)}>
           <div className="sheet-head">
             <h2 className="sheet-title">
-              {popup === "map"
-                ? "The map"
-                : popup === "ideas"
-                  ? "Ideas"
-                  : popup === "ask"
-                    ? "Ask"
-                    : popup === "book"
-                      ? "Book (beta)"
-                      : "Definitions"}
+              {popup === "map" ? "The map" : PLACE_NAMES[popup]}
             </h2>
             <button className="icon-btn" data-tip="Close" onClick={() => setPopup(null)}>
               <IconClose />
             </button>
           </div>
           <div className="sheet-body">
-            {popup === "map" ? (
-              <Graph folder={folderId} onOpenFile={(kind, id) => setDeep({ kind, id })} />
-            ) : popup === "ask" ? (
-              <Ask initialFolder={folderId} />
-            ) : popup === "book" ? (
-              <Boundary what="The book writer">
-                <BookWriter folder={folderId} />
-              </Boundary>
-            ) : popup === "definitions" ? (
-              <Definitions
-                folder={folderId}
-                onOpenConversation={(id, quote) => setDeep({ kind: "conversation", id, quote })}
-              />
-            ) : (
-              <Ideas folder={folderId} onContinue={(id) => void resume(id)} />
-            )}
+            <Boundary what={PLACE_NAMES[popup]}>{renderPlace(popup, false)}</Boundary>
           </div>
         </Sheet>
       )}
@@ -2384,8 +2849,18 @@ export default function App() {
       <Tooltip />
       <Notice />
 
+      <DropImport />
+      {panelDrag && (
+        <div
+          className="panel-ghost"
+          style={{ left: panelDrag.x, top: panelDrag.y }}
+          aria-hidden="true"
+        >
+          {PLACE_NAMES[panelDrag.kind]}
+        </div>
+      )}
+
       <div className="statusbar">
-        {provider?.kind === "embedded" && <Vitals onChanged={() => void recheck()} />}
         <button
           className="status-toggle"
           onClick={() => void setLayoutMode(layout === "simple" ? "advanced" : "simple")}
@@ -2397,6 +2872,9 @@ export default function App() {
         >
           {layout === "simple" ? "Simplified" : "Advanced"}
         </button>
+        {provider && (
+          <Vitals embedded={provider.kind === "embedded"} onChanged={() => void recheck()} />
+        )}
         {provider?.kind === "openrouter" && <RoutePicker model={provider.model} />}
         {!digesting?.running && digesting?.last && readCost(digesting.last) && (
           <span className="read-cost" data-tip="What the last read cost, as the provider reported it">

@@ -55,12 +55,41 @@ export function bookOutline(
   folder: number | null,
   brief: string,
   chapters: number,
+  /** Only these ideas; null is the whole folder. */
+  ideas: number[] | null = null,
 ): Promise<BookProject> {
-  return invoke<BookProject>("book_outline", { folder, brief, chapters });
+  return invoke<BookProject>("book_outline", { folder, brief, chapters, ideas });
 }
 
-export function bookWriteChapter(folder: number | null, index: number): Promise<BookProject> {
-  return invoke<BookProject>("book_write_chapter", { folder, index });
+export function bookWriteChapter(
+  folder: number | null,
+  index: number,
+  ideas: number[] | null = null,
+): Promise<BookProject> {
+  return invoke<BookProject>("book_write_chapter", { folder, index, ideas });
+}
+
+/** An idea in a thread, and how many conversations brought it up. */
+export interface ThreadIdea {
+  id: number;
+  title: string;
+  mentions: number;
+}
+
+/**
+ * A line of thought that keeps coming back: ideas mentioned in several
+ * conversations, and mentioned together. Scored by how often the folder
+ * returns to them — see `Store::idea_threads`.
+ */
+export interface IdeaThread {
+  title: string;
+  score: number;
+  ideas: ThreadIdea[];
+  sessions: number[];
+}
+
+export function ideaThreads(folder: number | null): Promise<IdeaThread[]> {
+  return invoke<IdeaThread[]>("idea_threads", { folder });
 }
 
 export function bookCheck(folder: number | null): Promise<BookNote[]> {

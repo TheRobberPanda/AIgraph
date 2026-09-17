@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { onEscapeLayer } from "../lib/escape";
 
@@ -26,7 +26,12 @@ export default function Sheet({
   size?: "full" | "mid";
   children: React.ReactNode;
 }) {
-  useEffect(() => onEscapeLayer(onClose), [onClose]);
+  // Registered once, calling whatever onClose is now. Re-registering on every
+  // new closure moved this sheet to the top of the stack each time its parent
+  // re-rendered, so Escape could close the one underneath instead.
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  useEffect(() => onEscapeLayer(() => closeRef.current()), []);
 
   // Rendered at the top of the document rather than where it was written.
   //

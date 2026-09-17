@@ -3,6 +3,7 @@ import {
   embeddedStatus,
   installLlamaServer,
   onServerDownload,
+  setupCuda,
   type EmbeddedStatus,
 } from "../lib/settings";
 
@@ -43,6 +44,20 @@ export default function Engine({ onChanged }: { onChanged?: () => void }) {
       });
   }
 
+  function setup() {
+    setBusy("cuda");
+    setFetching(null);
+    setError(null);
+    setupCuda()
+      .then(() => embeddedStatus().then(setStatus))
+      .then(() => onChanged?.())
+      .catch((e) => setError(String(e)))
+      .finally(() => {
+        setBusy(null);
+        setFetching(null);
+      });
+  }
+
   const pct =
     fetching && fetching.total > 0
       ? Math.min(100, Math.round((fetching.received / fetching.total) * 100))
@@ -61,14 +76,18 @@ export default function Engine({ onChanged }: { onChanged?: () => void }) {
         <div className="row">
         <span className="spinner" aria-hidden="true" />
         <span>
-          {busy === "cuda" && fetching?.what === "compiling"
+          {busy === "cuda" && fetching?.what === "toolkit"
+            ? "Installing the CUDA toolkit — approve the password prompt"
+            : busy === "cuda" && fetching?.what === "compiling"
             ? "Compiling the CUDA build — this takes a few minutes"
             : `Fetching the ${
                 busy === "vulkan" ? "GPU" : busy === "cuda" ? "CUDA" : "CPU"
               } build${pct !== null ? ` — ${pct}%` : "…"}`}
         </span>
         <span className="row-meta">
-          {busy === "cuda" && fetching?.what === "compiling"
+          {busy === "cuda" && fetching?.what === "toolkit"
+            ? "installing"
+            : busy === "cuda" && fetching?.what === "compiling"
             ? "building"
             : fetching
               ? `${(fetching.received / 1e6).toFixed(0)} MB`
@@ -123,8 +142,19 @@ export default function Engine({ onChanged }: { onChanged?: () => void }) {
           {status?.server_ready ? "Reinstall · CUDA" : "Install · GPU (CUDA)"}
         </button>
       )}
+      {status?.cuda_setup_available && (
+        <button
+          className={busy === "cuda" ? "btn busy" : "btn"}
+          disabled={busy !== null}
+          data-tip="Installs the CUDA toolkit and cmake with your package manager (asks for your password), then compiles llama.cpp with CUDA for this card."
+          onClick={setup}
+        >
+          {busy === "cuda" && <span className="spinner" aria-hidden="true" />}
+          Set up CUDA
+        </button>
+      )}
     </div>
-    {!status?.cuda_available && status?.vulkan_available && (
+    {!status?.cuda_available && !status?.cuda_setup_available && status?.vulkan_available && (
       <p className="blurb">
         Vulkan works on AMD, Nvidia and Intel alike. CUDA is faster on Nvidia —
         install the CUDA toolkit and cmake and the button to build it here

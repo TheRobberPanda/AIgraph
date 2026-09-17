@@ -10,11 +10,26 @@ const NOTICE_EVENT = "aigraph:notice";
  * do not need to act on — an error bar would ask for attention nobody owes it.
  */
 export function notify(text: string): void {
-  window.dispatchEvent(new CustomEvent(NOTICE_EVENT, { detail: text }));
+  window.dispatchEvent(new CustomEvent(NOTICE_EVENT, { detail: { text, sticky: false } }));
 }
 
-export function onNotice(cb: (text: string) => void): () => void {
-  const handler = (e: Event) => cb((e as CustomEvent<string>).detail);
+/**
+ * A warning that stays until it is clicked away.
+ *
+ * For something that went wrong and will not fix itself by being retried —
+ * a fading one is easy to miss, and then the failure looks like nothing.
+ */
+export function warn(text: string): void {
+  window.dispatchEvent(new CustomEvent(NOTICE_EVENT, { detail: { text, sticky: true } }));
+}
+
+export interface NoticeDetail {
+  text: string;
+  sticky: boolean;
+}
+
+export function onNotice(cb: (notice: NoticeDetail) => void): () => void {
+  const handler = (e: Event) => cb((e as CustomEvent<NoticeDetail>).detail);
   window.addEventListener(NOTICE_EVENT, handler);
   return () => window.removeEventListener(NOTICE_EVENT, handler);
 }
@@ -31,10 +46,16 @@ export async function enableReasoningFor(error: unknown): Promise<boolean> {
   if (!wantsReasoning(String(error))) return false;
   const current = await getSettings();
   if (current.reasoning) return false;
-  await saveSettings({ ...current, reasoning: true });
+  await saveSettings({ ...current, reasoning: true, reasoning_auto: true });
   notify(REASONING_TURNED_ON);
   return true;
 }
 
 export const REASONING_TURNED_ON =
   "This model only answers with reasoning on, so reasoning was turned on.";
+
+/**
+ * The backend's wording when a provider refuses a transcript outright
+ * (`explain_opaque_refusal` in openai_compat.rs). Matched to raise `warn`.
+ */
+export const CONTENT_REFUSED = "refused this conversation's text";

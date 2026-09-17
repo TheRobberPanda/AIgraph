@@ -201,6 +201,9 @@ pub struct EmbeddedStatus {
     pub vulkan_available: bool,
     /// Whether a prebuilt CUDA `llama-server` exists for this platform.
     pub cuda_available: bool,
+    /// Linux with an Nvidia card but no toolkit: the app can install the
+    /// toolkit itself and then build, from one button.
+    pub cuda_setup_available: bool,
     /// It is running now and answering.
     pub running: bool,
     /// Every GGUF already on disk, so one of several can be chosen.
@@ -389,6 +392,7 @@ impl Embedded {
         {
             use std::process::Command;
 
+            let nvcc = find_nvcc().ok_or("the CUDA install needs the CUDA toolkit (nvcc)")?;
             if which_on_path("cmake").is_none() {
                 return Err(
                     "the CUDA install needs cmake and the CUDA toolkit (nvcc) on PATH".into()
@@ -435,7 +439,12 @@ impl Embedded {
                 .arg("-B")
                 .arg(&build)
                 .arg("-DCMAKE_BUILD_TYPE=Release")
+                .arg(format!("-DCMAKE_CUDA_COMPILER={}", nvcc.display()))
                 .arg("-DGGML_CUDA=ON")
+                // Only this machine's card. The default is every architecture
+                // CUDA supports, which multiplies the compile for kernels that
+                // will never run here.
+                .arg("-DCMAKE_CUDA_ARCHITECTURES=native")
                 .arg("-DLLAMA_CURL=OFF")
                 .arg("-DLLAMA_BUILD_TESTS=OFF")
                 .arg("-DLLAMA_BUILD_EXAMPLES=OFF")
@@ -514,6 +523,7 @@ impl Embedded {
             server_build: self.server_build(),
             vulkan_available: vulkan_available(),
             cuda_available: cuda_available(),
+            cuda_setup_available: cuda_setup_available(),
             running: self.is_running(),
             downloaded_bytes: self
                 .downloaded()
@@ -667,6 +677,36 @@ impl Embedded {
         // only passed when the setting says to keep the cache on the CPU.
         if !rt.kv_cache_on_gpu {
             cmd.arg("--no-kv-offload");
+        }
+        // A quantised cache needs flash attention; without it llama-server
+        // refuses to start, so the setting is dropped rather than obeyed.
+        let kv = if rt.flash_attention { rt.kv_cache_type.flag() } else { "f16" };
+        cmd.arg("--cache-type-k").arg(kv).arg("--cache-type-v").arg(kv);
+        if rt.cache_reuse > 0 {
+            cmd.arg("--cache-reuse").arg(rt.cache_reuse.to_string());
+        }
+        // Speculative decoding, when a draft model is chosen and on disk. Same
+        // GPU treatment as the main model: a draft left on the CPU guesses
+        // slower than the big model would have written.
+        if !rt.draft_model.is_empty() {
+            let draft = self.path_for(&rt.draft_model);
+            if !draft.is_file() {
+                return Err(format!("the draft model {} is not downloaded", rt.draft_model));
+            }
+            if draft == model {
+                return Err("the draft model is the model itself — choose a smaller one".into());
+            }
+            // Named explicitly: current builds default the type to none, and a
+            // draft model loaded without it takes the VRAM and does nothing.
+            cmd.arg("--spec-type")
+                .arg("draft-simple")
+                .arg("--model-draft")
+                .arg(&draft)
+                .arg("--gpu-layers-draft")
+                .arg(rt.gpu_layers.to_string())
+                // Renamed upstream; the old `--draft-max` is now refused outright.
+                .arg("--spec-draft-n-max")
+                .arg(rt.draft_max.max(1).to_string());
         }
 
         let mut child = cmd.spawn().map_err(|e| format!("could not start llama-server: {e}"))?;
@@ -848,7 +888,83 @@ pub fn cuda_available() -> bool {
     if server_asset("b0", "cuda").is_some() {
         return true;
     }
-    cfg!(target_os = "linux") && which_on_path("nvcc").is_some() && which_on_path("cmake").is_some()
+    cfg!(target_os = "linux") && find_nvcc().is_some() && which_on_path("cmake").is_some()
+}
+
+/// `nvcc`, on PATH or where the distributions put it without adding it there —
+/// Arch's `cuda` lands in `/opt/cuda`, NVIDIA's own packages in `/usr/local/cuda`.
+fn find_nvcc() -> Option<PathBuf> {
+    which_on_path("nvcc").or_else(|| {
+        ["/usr/local/cuda/bin/nvcc", "/opt/cuda/bin/nvcc"]
+            .iter()
+            .map(PathBuf::from)
+            .find(|p| p.is_file())
+    })
+}
+
+/// An Nvidia card with its driver loaded.
+fn nvidia_present() -> bool {
+    Path::new("/proc/driver/nvidia/version").is_file() || which_on_path("nvidia-smi").is_some()
+}
+
+/// Whether the one-button CUDA setup applies: Linux, an Nvidia card, a
+/// package manager we know, and no toolkit yet.
+pub fn cuda_setup_available() -> bool {
+    cfg!(target_os = "linux")
+        && !cuda_available()
+        && nvidia_present()
+        && which_on_path("pkexec").is_some()
+        && toolkit_install_script().is_some()
+}
+
+/// The install line for this distribution, run as root.
+///
+/// Debian and Ubuntu (and Mint, Pop) carry the toolkit in their own archive.
+/// Arch carries it too. Fedora and openSUSE only have it once NVIDIA's
+/// repository is added, which is a decision about someone's system this app
+/// should not make for them — so there the install fails and says so.
+fn toolkit_install_script() -> Option<&'static str> {
+    if which_on_path("apt-get").is_some() {
+        Some("apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y nvidia-cuda-toolkit cmake build-essential")
+    } else if which_on_path("pacman").is_some() {
+        Some("pacman -S --needed --noconfirm cuda cmake base-devel")
+    } else if which_on_path("dnf").is_some() {
+        Some("dnf install -y cuda-toolkit cmake gcc-c++")
+    } else if which_on_path("zypper").is_some() {
+        Some("zypper --non-interactive install cuda-toolkit cmake gcc-c++")
+    } else {
+        None
+    }
+}
+
+/// Install the CUDA toolkit and cmake through the system package manager.
+///
+/// `pkexec` asks for the password in the desktop's own dialog; the app never
+/// sees it.
+pub fn install_cuda_toolkit() -> Result<(), String> {
+    let script = toolkit_install_script()
+        .ok_or("no supported package manager found (apt, pacman, dnf or zypper)")?;
+    let out = std::process::Command::new("pkexec")
+        .arg("sh")
+        .arg("-c")
+        .arg(script)
+        .output()
+        .map_err(|e| format!("could not run pkexec: {e}"))?;
+    match out.status.code() {
+        Some(0) => {}
+        // pkexec's own codes for a dismissed or refused password dialog.
+        Some(126) | Some(127) => return Err("the password prompt was cancelled".into()),
+        _ => {
+            return Err(format!(
+                "installing the CUDA toolkit failed. On Fedora and openSUSE, add NVIDIA's CUDA repository first.\n{}",
+                tail_of(&out.stderr)
+            ))
+        }
+    }
+    if find_nvcc().is_none() || which_on_path("cmake").is_none() {
+        return Err("the packages installed, but nvcc or cmake still cannot be found".into());
+    }
+    Ok(())
 }
 
 fn server_asset(tag: &str, flavour: &str) -> Option<String> {

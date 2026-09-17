@@ -23,6 +23,24 @@ pub mod style;
 
 use crate::llm::types::{ChatRequest, Message, Role};
 
+/// The idea ids a reply's `[[recall:N]]` markers point at, each once.
+pub fn recall_ids(text: &str) -> Vec<i64> {
+    let lower = text.to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut rest = lower.as_str();
+    while let Some(start) = rest.find("[[recall:") {
+        rest = &rest[start + "[[recall:".len()..];
+        let Some(end) = rest.find("]]") else { break };
+        if let Ok(id) = rest[..end].trim().parse::<i64>() {
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        }
+        rest = &rest[end..];
+    }
+    out
+}
+
 /// Remove `[[recall:N]]` markers from a reply.
 ///
 /// The marker earns its keep for exactly as long as the reply is fresh on
@@ -257,6 +275,11 @@ impl Conversation {
     /// Chat is sequential — a later reply can only be understood in light of
     /// what came before it, so "go back" has to mean the conversation from
     /// that point on, not one arbitrary turn plucked out of the middle.
+    /// Put a different branch of the conversation in place of this one.
+    pub fn replace_messages(&mut self, messages: Vec<Message>) {
+        self.messages = messages;
+    }
+
     pub fn rewind(&mut self, index: usize) {
         if index < self.messages.len() {
             self.messages.truncate(index);
@@ -416,6 +439,11 @@ mod tests {
             strip_recall_markers("Debt cuts both ways.[[recall:12]] So does trust."),
             "Debt cuts both ways. So does trust."
         );
+    }
+
+    #[test]
+    fn reads_the_ideas_a_reply_recalled() {
+        assert_eq!(recall_ids("A.[[recall:12]] B.[[Recall: 3]] C.[[recall:12]]"), vec![12, 3]);
     }
 
     #[test]

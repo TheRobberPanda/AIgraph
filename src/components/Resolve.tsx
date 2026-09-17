@@ -1,3 +1,4 @@
+import { useRememberedText } from "../lib/remembered";
 import { useEffect, useRef, useState } from "react";
 import Sheet from "./Sheet";
 import { nearEnd } from "./RecallHighlight";
@@ -146,7 +147,7 @@ export default function Resolve({
 }) {
   /** Which claim is being added to, and what is in the box so far. */
   const [editing, setEditing] = useState<number | null>(null);
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useRememberedText(`draft.resolve.${relationId}`);
   const undoDraft = useUndoable(draft, setDraft);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

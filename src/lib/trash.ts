@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 /** A "message" was deleted from the live conversation. It can be read and
  *  deleted for good, but not restored: there is no conversation to put it in. */
-export type TrashedKind = "session" | "idea" | "make_output" | "message";
+export type TrashedKind = "session" | "idea" | "make_output" | "message" | "definition";
 
 export interface TrashedItem {
   id: number;

@@ -18,6 +18,7 @@ pub mod compose;
 pub mod embed;
 pub mod export;
 pub mod extract;
+pub mod intake;
 pub mod journal;
 pub mod llm;
 pub mod reconcile;
@@ -126,6 +127,7 @@ pub fn run() {
             commands::reextract_session,
             commands::continue_session,
             commands::install_llama_server,
+            commands::setup_cuda,
             commands::runtime_status,
             commands::reset_runtime,
             commands::voice_status,
@@ -154,6 +156,7 @@ pub fn run() {
             commands::book_export,
             commands::compose_load,
             commands::compose_selectable,
+            commands::idea_threads,
             commands::compose_select,
             commands::compose_clear,
             commands::compose_send,
@@ -182,9 +185,18 @@ pub fn run() {
             commands::set_current_folder,
             commands::move_session,
             commands::rename_session,
+            commands::helper_send,
+            commands::helper_warm,
+            commands::helper_suggest,
+            commands::trial_model,
+            commands::rename_idea,
+            commands::rename_category,
             commands::set_session_archived,
             commands::delete_turn,
             commands::rewind_conversation,
+            commands::set_forks,
+            commands::detect_local,
+            commands::live_forks,
             commands::answer_turn,
             commands::delete_idea,
             commands::resolve_relation,
@@ -219,6 +231,9 @@ pub fn run() {
             commands::learn_document,
             commands::list_obsidian_notes,
             commands::import_obsidian_note,
+            commands::scan_import,
+            commands::import_paths,
+            commands::export_everything,
             commands::unresolve_relation,
             commands::explain_contradiction,
             commands::amend_idea,
@@ -227,6 +242,8 @@ pub fn run() {
             commands::load_draft,
             commands::recovered_session,
             commands::remove_definition,
+            commands::set_definition_archived,
+            commands::archived_definitions,
             commands::edit_definition,
         ])
         .setup(|app| {

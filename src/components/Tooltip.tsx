@@ -13,9 +13,14 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
  * gets a hint just by carrying `data-tip`.
  */
 export default function Tooltip() {
-  const [tip, setTip] = useState<{ text: string; x: number; y: number; above: boolean } | null>(
-    null,
-  );
+  const [tip, setTip] = useState<{
+    text: string;
+    x: number;
+    y: number;
+    above: boolean;
+    /** Right edge of the target, when the hint should grow leftward from it. */
+    endAt?: number;
+  } | null>(null);
   const ref = useRef<HTMLDivElement>(null);
 
   // The anchor position only knows where the target is, not how wide the hint
@@ -24,6 +29,14 @@ export default function Tooltip() {
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el || !tip) return;
+    // A target on the right half is usually beside a scrollbar — a sheet's,
+    // a list's — and a hint growing rightward from it opened under that
+    // scrollbar. Grown leftward from the target's right edge it stays clear.
+    if (tip.endAt !== undefined) {
+      const x = Math.max(8, tip.endAt - el.offsetWidth);
+      setTip({ ...tip, x, endAt: undefined });
+      return;
+    }
     const max = window.innerWidth - 8;
     if (tip.x + el.offsetWidth > max) {
       setTip({ ...tip, x: Math.max(8, max - el.offsetWidth) });
@@ -45,6 +58,7 @@ export default function Tooltip() {
         x: Math.min(Math.max(r.left, 8), window.innerWidth - 8),
         y: above ? r.top - 8 : r.bottom + 8,
         above,
+        endAt: r.left > window.innerWidth / 2 ? Math.min(r.right, window.innerWidth - 8) : undefined,
       });
     }
 

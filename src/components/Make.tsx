@@ -1,3 +1,5 @@
+import BookWriter from "./BookWriter";
+import Boundary from "./Boundary";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
 import Sheet from "./Sheet";
@@ -34,9 +36,10 @@ import { onMaking, setMaking, takeMakeOpenRequest } from "../lib/making";
 import { useUndoable } from "../lib/undo";
 import Markdown from "./Markdown";
 import { DocThumb, ExportFiles, MakeOutputs, OutputFile } from "./Outputs";
-import { IconSend, IconPlus, IconChevron, IconStop } from "./Icons";
+import { IconSend, IconPlus, IconChevron, IconStop, IconBook } from "./Icons";
+import { ideaThreads, type IdeaThread } from "../lib/book";
 import Mic from "./Mic";
-import { useRememberedOpen } from "../lib/remembered";
+import { useRememberedText, useRememberedOpen } from "../lib/remembered";
 
 /**
  * What each format asks the model to actually write.
@@ -113,11 +116,15 @@ export default function Make({ folder, compact = false }: { folder: number | nul
   const [thread, setThread] = useState<Exchange[]>([]);
   /** Which page of the tab is on: asking, or what has been made. */
   const [page, setPage] = useState<"compose" | "outputs">("compose");
+  /** The chat column is the book writer instead. The picker stays beside it. */
+  const [bookMode, setBookMode] = useState(false);
+  /** Lines of thought the folder keeps coming back to, offered for a book. */
+  const [threads, setThreads] = useState<IdeaThread[]>([]);
   /** A document is open over the archive, so the page tabs step out of its way. */
   const [outputOpen, setOutputOpen] = useState(false);
   /** An output the nav bar asked this tab to open. */
   const [requestedOutput, setRequestedOutput] = useState<number | null>(null);
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useRememberedText(`draft.make.${folder ?? "all"}`);
   const undoDraft = useUndoable(draft, setDraft);
   /** The chat's dictation timeout — one setting, shared by every mic. */
   const [micTimeout, setMicTimeout] = useState(0);
@@ -177,7 +184,7 @@ export default function Make({ folder, compact = false }: { folder: number | nul
   /** The prompt helper is open: an instruction written from an example. */
   const [aiWriting, setAiWriting] = useState(false);
   const [newName, setNewName] = useState("");
-  const [newPrompt, setNewPrompt] = useState("");
+  const [newPrompt, setNewPrompt] = useRememberedText("draft.make.newPrompt");
   const [newFormat, setNewFormat] = useState<OutputFormat>("markdown");
   const endRef = useRef<HTMLDivElement>(null);
 
@@ -241,6 +248,13 @@ export default function Make({ folder, compact = false }: { folder: number | nul
         setPickedIdeas(new Set(t.flatMap((c) => c.ideas.map((i) => i.idea_id))));
       })
       .catch(() => setTree([]));
+  }, [folder]);
+
+  useEffect(() => {
+    setThreads([]);
+    ideaThreads(folder)
+      .then(setThreads)
+      .catch(() => setThreads([]));
   }, [folder]);
 
   useEffect(() => {
@@ -416,6 +430,16 @@ export default function Make({ folder, compact = false }: { folder: number | nul
     void apply(sessions, ideas);
   }
 
+  /** Tick exactly one thread's ideas. */
+  function pickThread(t: IdeaThread) {
+    const ideas = new Set(t.ideas.map((i) => i.id));
+    const sessions = new Set<number>();
+    setPickedSessions(sessions);
+    setPickedIdeas(ideas);
+    setExpanded(new Set(tree.filter((c) => c.ideas.some((i) => ideas.has(i.idea_id))).map((c) => c.session_id)));
+    void apply(sessions, ideas);
+  }
+
   async function addPreset() {
     const name = newName.trim();
     const prompt = newPrompt.trim();
@@ -464,6 +488,19 @@ export default function Make({ folder, compact = false }: { folder: number | nul
   // over an empty list, with no way back except the second button — which the
   // same condition had just removed from the row.
   const allOn = tree.length > 0 && pickedSessions.size === tree.length;
+  /** What the book is written from: every idea the ticks reach, or the whole
+   *  folder while nothing has been narrowed. */
+  const bookIdeas: number[] | null =
+    useAll || allOn
+      ? null
+      : [
+          ...new Set([
+            ...pickedIdeas,
+            ...tree
+              .filter((c) => pickedSessions.has(c.session_id))
+              .flatMap((c) => c.ideas.map((i) => i.idea_id)),
+          ]),
+        ];
 
   async function keep(x: Exchange) {
     const format = (x.output?.format as OutputFormat) ?? x.format ?? "markdown";
@@ -549,6 +586,7 @@ export default function Make({ folder, compact = false }: { folder: number | nul
         {/* The instructions, at the top left of the chat. Pressing one fills
             the box below with its wording and sends it — nothing happens that
             you cannot see. */}
+        {bookMode ? null : (
         <div className="make-presets">
           {presets.map((p) => (
             <button
@@ -592,7 +630,66 @@ export default function Make({ folder, compact = false }: { folder: number | nul
             AI
           </button>
         </div>
+        )}
+        {/* The book is one more thing a folder can be made into: the chat
+            turns into the writer, and back, with the material still chosen
+            on the right. */}
+        <button
+          className={bookMode ? "btn on make-book-toggle" : "btn make-book-toggle"}
+          aria-pressed={bookMode}
+          data-tip={
+            bookMode
+              ? "Back to asking for something"
+              : "Write this folder's ideas up as a book, a chapter at a time"
+          }
+          onClick={() => setBookMode((v) => !v)}
+        >
+          <IconBook />
+          <span className="btn-label">Book</span>
+        </button>
       </div>
+
+      {bookMode ? (
+        <div className="make-book">
+          {threads.length > 0 && (
+            <section className="make-threads">
+              <h3 className="section">Keeps coming back</h3>
+              <p className="muted make-threads-blurb">
+                Ideas brought up again and again, and together. Pick one to write the book from it.
+              </p>
+              <div className="make-threads-list">
+                {threads.map((t) => {
+                  const ids = t.ideas.map((i) => i.id);
+                  const on =
+                    !useAll &&
+                    pickedSessions.size === 0 &&
+                    pickedIdeas.size === ids.length &&
+                    ids.every((id) => pickedIdeas.has(id));
+                  return (
+                    <button
+                      key={ids.join("-")}
+                      className={on ? "make-thread-card on" : "make-thread-card"}
+                      data-tip={t.ideas.map((i) => `${i.title} (${i.mentions}×)`).join("\n")}
+                      onClick={() => pickThread(t)}
+                    >
+                      <span className="make-thread-name">{t.title}</span>
+                      <span className="make-thread-meta">
+                        {t.ideas.length} ideas · {t.sessions.length}{" "}
+                        {t.sessions.length === 1 ? "conversation" : "conversations"} · score{" "}
+                        {t.score.toFixed(1)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+          <Boundary what="The book writer">
+            <BookWriter folder={folder} ideas={bookIdeas} />
+          </Boundary>
+        </div>
+      ) : (
+      <>
 
       {aiWriting && (
         <div className="make-new">
@@ -646,7 +743,7 @@ export default function Make({ folder, compact = false }: { folder: number | nul
                 const again = failedAsk.current;
                 failedAsk.current = null;
                 try {
-                  await saveSettings({ ...(await getSettings()), reasoning: true });
+                  await saveSettings({ ...(await getSettings()), reasoning: true, reasoning_auto: false });
                 } catch (e) {
                   setError(String(e));
                   return;
@@ -794,6 +891,8 @@ export default function Make({ folder, compact = false }: { folder: number | nul
           )}
         </div>
       </div>
+      </>
+      )}
       </aside>
 
       <aside className="make-side">

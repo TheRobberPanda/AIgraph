@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.7.0
+
+- **Drop anything on the window to import it.** A note, a folder, an Obsidian
+  vault, a ChatGPT or Claude.ai export, a Google Takeout zip or Claude Code's
+  logs. Each import is kept as a batch that can be moved to a folder whole.
+- **Bubik, the in-app helper.** Ask the tree at the top left about the app.
+  It suggests actions as cards, does nothing until one is pressed, and can
+  undo what it did.
+- **See a conversation's branches.** A map at the top right of the chat lists
+  every fork and switches between them.
+- **Set up CUDA on Linux with one button.** With an Nvidia card and no
+  toolkit, the app installs the CUDA toolkit and cmake (asking for your
+  password) and builds llama.cpp for your card.
+- **The app's own model runs faster.** The KV cache is stored as q8_0 by
+  default, which halves its memory, and repeated instructions are read from
+  the cache instead of again. Speculative decoding with a small draft model
+  can be switched on.
+- **Ollama keeps the model loaded for 30 minutes** instead of five, and gets
+  the same context size on every request, so it no longer reloads mid-session.
+
 ## 0.6.7
 
 - **Settling a contradiction says what the conflict is.** The settling view

@@ -13,17 +13,17 @@
  * the colours of the ones already there, which an index-into-a-sorted-list
  * scheme did every time a subject was coined.
  */
+// None of these is one of the accents Settings offers (coral, gold, verdant,
+// haze, rose, iris, or a theme's own blue): those belong to conversations.
 const CATEGORY_COLORS = [
-  "#d9a34a", // gold
-  "#a8c08a", // sage
-  "#c98d6b", // clay
-  "#9fb8d4", // haze
-  "#c9899f", // rose
+  "#d49ad8", // orchid
   "#8fbfae", // verdigris
-  "#c4a86b", // straw
-  "#a396c4", // iris
-  "#d0866b", // ember
-  "#8fae8a", // moss
+  "#e0e090", // primrose
+  "#b8b86a", // olive
+  "#6fb3b8", // teal
+  "#d6c49a", // sand
+  "#a88a7a", // taupe
+  "#b5d06b", // lime
 ];
 
 /** The colour for an uncategorised idea — deliberately unremarkable. */
@@ -33,7 +33,7 @@ export const UNCATEGORISED = "#a8a094";
 export function categoryColor(category: string): string {
   if (!category) return UNCATEGORISED;
   // djb2. Any stable string hash would do; this one is short and spreads
-  // short lowercase words well enough across ten buckets.
+  // short lowercase words well enough across the buckets.
   let h = 5381;
   for (let i = 0; i < category.length; i++) {
     h = ((h << 5) + h + category.charCodeAt(i)) | 0;

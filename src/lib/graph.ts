@@ -30,6 +30,8 @@ export interface GraphNode {
   /** Carried on the node so hover can animate immediately, with no round trip. */
   strong: string[];
   weak: string[];
+  /** Conversations only: brought in from outside rather than lived here. */
+  imported?: boolean;
 }
 
 export interface GraphEdge {

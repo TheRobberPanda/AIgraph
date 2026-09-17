@@ -162,6 +162,30 @@ pub struct Recorded {
     pub turns: Vec<(String, String)>,
 }
 
+/// How strongly two recurring ideas must be tied to count as one thread.
+/// One conversation holding just the pair is 1; three holding them among
+/// ten ideas each is a third.
+pub const THREAD_TIE: f64 = 0.3;
+
+/// One idea in a thread, and how many conversations brought it up.
+#[derive(Debug, Clone, Serialize)]
+pub struct ThreadIdea {
+    pub id: i64,
+    pub title: String,
+    pub mentions: usize,
+}
+
+/// A line of thought that keeps coming back. See `Store::idea_threads`.
+#[derive(Debug, Clone, Serialize)]
+pub struct IdeaThread {
+    /// Named after its most mentioned idea.
+    pub title: String,
+    pub score: f64,
+    pub ideas: Vec<ThreadIdea>,
+    /// The conversations it runs through.
+    pub sessions: Vec<i64>,
+}
+
 /// One quote, with the idea it supports. See [`Store::book_rows`].
 #[derive(Debug, Clone)]
 pub struct BookRow {
@@ -481,6 +505,9 @@ pub struct GraphNode {
     /// make it stutter. At one person's scale this is a few KB of extra JSON.
     pub strong: Vec<String>,
     pub weak: Vec<String>,
+    /// Conversations only: brought in from outside — a pasted transcript, a
+    /// Claude log, a note, a document read back — rather than lived here.
+    pub imported: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -530,6 +557,20 @@ pub struct Diagnostics {
     /// `AttributedToAssistant` climbing means the prompt is losing track of who
     /// said what. Different problems, different fixes.
     pub by_reason: Vec<(String, i64)>,
+}
+
+/// Binned definitions are listed under ids at and below minus this, clear of
+/// the deleted messages' negative ids.
+const DEFINITION_BIN_OFFSET: i64 = 1_000_000_000_000;
+
+/// Deleted for good: the text goes, the row and term stay so a re-read does
+/// not find the same definition again.
+const PURGE_DEFINITION: &str =
+    "UPDATE definitions SET archived = 2, binned_at = NULL, definition = '' WHERE id = ?1";
+
+/// The definition a bin id stands for, if it stands for one.
+fn binned_definition(trash_id: i64) -> Option<i64> {
+    (trash_id <= -DEFINITION_BIN_OFFSET).then(|| -trash_id - DEFINITION_BIN_OFFSET)
 }
 
 /// Something the person said a word means, with the words they said it in.
@@ -751,7 +792,8 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT s.id, s.started_at, s.ended_at, s.md_path, s.model, s.extract_state,
                     (SELECT COUNT(*) FROM turns t WHERE t.session_id = s.id),
-                    (SELECT COUNT(DISTINCT e.idea_id) FROM evidence e WHERE e.session_id = s.id),
+                    (SELECT COUNT(DISTINCT e.idea_id) FROM evidence e JOIN ideas i ON i.id = e.idea_id
+                     WHERE e.session_id = s.id AND i.archived = 0),
                     COALESCE((SELECT t.text FROM turns t
                               WHERE t.session_id = s.id AND t.role = 'user'
                               ORDER BY t.ord LIMIT 1), ''),
@@ -798,6 +840,16 @@ impl Store {
         }
 
         Ok(summaries)
+    }
+
+    /// Whether this exact transcript is already stored, so a re-dropped export
+    /// does not file every conversation twice.
+    pub fn has_transcript(&self, text: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row("SELECT 1 FROM sessions WHERE transcript = ?1 LIMIT 1", [text], |_| Ok(()))
+            .optional()?
+            .is_some())
     }
 
     pub fn transcript(&self, session_id: i64) -> Result<Option<String>> {
@@ -1736,8 +1788,10 @@ impl Store {
                     COALESCE((SELECT t.text FROM turns t
                               WHERE t.session_id = s.id AND t.role = 'user'
                               ORDER BY t.ord LIMIT 1), ''),
-                    (SELECT COUNT(DISTINCT e.idea_id) FROM evidence e WHERE e.session_id = s.id),
-                    s.title
+                    (SELECT COUNT(DISTINCT e.idea_id) FROM evidence e JOIN ideas i ON i.id = e.idea_id
+                     WHERE e.session_id = s.id AND i.archived = 0),
+                    s.title,
+                    s.model
              FROM sessions s
              WHERE s.archived = 0
                AND (?1 IS NULL OR s.folder_id = ?1)",
@@ -1747,6 +1801,7 @@ impl Store {
             let started: String = r.get(1)?;
             let opening: String = r.get(2)?;
             let title: String = r.get(4)?;
+            let model: String = r.get(5)?;
             let (strong, weak) = session_nudges.get(&id).cloned().unwrap_or_default();
             Ok(GraphNode {
                 id: format!("s{id}"),
@@ -1763,6 +1818,7 @@ impl Store {
                 shared: false,
                 strong,
                 weak,
+                imported: model.starts_with("imported") || model.starts_with("learned"),
             })
         })? {
             g.nodes.push(row?);
@@ -1817,6 +1873,7 @@ impl Store {
                 shared: sessions > 1,
                 strong,
                 weak,
+                imported: false,
             })
         })? {
             g.nodes.push(row?);
@@ -1869,6 +1926,7 @@ impl Store {
                 shared: false,
                 strong: Vec::new(),
                 weak: Vec::new(),
+                imported: false,
             });
             g.edges.push(GraphEdge {
                 source: format!("i{idea_id}"),
@@ -1910,6 +1968,7 @@ impl Store {
                 shared: false,
                 strong: Vec::new(),
                 weak: Vec::new(),
+                imported: false,
             });
             for side in [a, b] {
                 g.edges.push(GraphEdge {
@@ -2853,6 +2912,204 @@ impl Store {
 
     /// Keep messages taken out of the live conversation, by deleting one or
     /// rewinding past it. They show in the bin under Messages.
+    /// The earlier ideas a reply tied the conversation to.
+    pub fn record_recall(
+        &mut self,
+        idea_ids: &[i64],
+        conversation_started_at: Option<&str>,
+        session_id: Option<i64>,
+    ) -> Result<()> {
+        if idea_ids.is_empty() {
+            return Ok(());
+        }
+        let now = Utc::now().to_rfc3339();
+        let tx = self.conn.transaction()?;
+        for id in idea_ids {
+            tx.execute(
+                "INSERT INTO recall_mentions (idea_id, conversation_started_at, session_id, created_at)
+                 SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM ideas WHERE id = ?1)",
+                params![id, conversation_started_at, session_id, now],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// A live conversation was filed: its recalls now belong to the session.
+    pub fn file_recall_mentions(&mut self, started_at: &str, session_id: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE recall_mentions SET session_id = ?2
+              WHERE session_id IS NULL AND conversation_started_at = ?1",
+            params![started_at, session_id],
+        )?;
+        Ok(())
+    }
+
+    /// Lines of thought: ideas that keep coming back, and come back together.
+    ///
+    /// Every conversation is a set of ideas — the ones read out of it, plus
+    /// the earlier ones its replies recalled. An idea's `mentions` is how many
+    /// conversations hold it. Two ideas are tied by
+    ///
+    ///   w(a, b) = Σ over conversations holding both of 1 / (|conversation| − 1)
+    ///           + the confidence of a duplicate, refines or related link,
+    ///
+    /// so a long conversation that holds everything ties nothing much, and a
+    /// pair brought up together over and over ties strongly. Ideas mentioned
+    /// in at least two conversations and tied by at least [`THREAD_TIE`] are
+    /// joined; each joined group is a thread, scored
+    ///
+    ///   score = Σ (mentions − 1) + Σ w over the ties inside it,
+    ///
+    /// which is how much of the folder's thinking keeps returning to it.
+    pub fn idea_threads(&self, folder: Option<i64>) -> Result<Vec<IdeaThread>> {
+        use std::collections::{BTreeSet, HashMap};
+
+        let mut titles: HashMap<i64, String> = HashMap::new();
+        // Conversation → ideas. Sessions by id; recalls not filed yet by start.
+        let mut units: HashMap<String, (Option<i64>, BTreeSet<i64>)> = HashMap::new();
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT DISTINCT i.id, CASE WHEN i.title = '' THEN i.claim ELSE i.title END, e.session_id
+                   FROM evidence e
+                   JOIN ideas i ON i.id = e.idea_id
+                   JOIN sessions s ON s.id = e.session_id
+                  WHERE i.archived = 0 AND s.archived = 0
+                    AND (?1 IS NULL OR s.folder_id = ?1)",
+            )?;
+            let rows = stmt.query_map([folder], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+            })?;
+            for row in rows {
+                let (idea, title, session) = row?;
+                titles.insert(idea, title);
+                units
+                    .entry(format!("s{session}"))
+                    .or_insert((Some(session), BTreeSet::new()))
+                    .1
+                    .insert(idea);
+            }
+        }
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT idea_id, session_id, COALESCE(conversation_started_at, '') FROM recall_mentions",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, String>(2)?))
+            })?;
+            for row in rows {
+                let (idea, session, started) = row?;
+                // Only ideas this folder holds; a recall reaching outside it
+                // is not part of any thread here.
+                if !titles.contains_key(&idea) {
+                    continue;
+                }
+                let key = match session {
+                    Some(id) => format!("s{id}"),
+                    None => format!("r{started}"),
+                };
+                units.entry(key).or_insert((session, BTreeSet::new())).1.insert(idea);
+            }
+        }
+
+        let mut mentions: HashMap<i64, usize> = HashMap::new();
+        let mut ties: HashMap<(i64, i64), f64> = HashMap::new();
+        for (_, ideas) in units.values() {
+            for id in ideas {
+                *mentions.entry(*id).or_default() += 1;
+            }
+            if ideas.len() < 2 {
+                continue;
+            }
+            let share = 1.0 / (ideas.len() - 1) as f64;
+            let list: Vec<i64> = ideas.iter().copied().collect();
+            for (n, a) in list.iter().enumerate() {
+                for b in &list[n + 1..] {
+                    *ties.entry((*a, *b)).or_default() += share;
+                }
+            }
+        }
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT idea_a, idea_b, confidence FROM relations
+                  WHERE kind IN ('duplicate','refines','related')",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, f64>(2)?))
+            })?;
+            for row in rows {
+                let (a, b, c) = row?;
+                if a == b || !titles.contains_key(&a) || !titles.contains_key(&b) {
+                    continue;
+                }
+                *ties.entry((a.min(b), a.max(b))).or_default() += c.clamp(0.0, 1.0);
+            }
+        }
+
+        let recurring = |id: &i64| mentions.get(id).copied().unwrap_or(0) >= 2;
+        let mut parent: HashMap<i64, i64> = HashMap::new();
+        fn root(parent: &mut HashMap<i64, i64>, id: i64) -> i64 {
+            let up = *parent.entry(id).or_insert(id);
+            if up == id {
+                return id;
+            }
+            let top = root(parent, up);
+            parent.insert(id, top);
+            top
+        }
+        for (&(a, b), &w) in &ties {
+            if w >= THREAD_TIE && recurring(&a) && recurring(&b) {
+                let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
+                if ra != rb {
+                    parent.insert(ra.max(rb), ra.min(rb));
+                }
+            }
+        }
+
+        let mut groups: HashMap<i64, Vec<i64>> = HashMap::new();
+        for id in parent.keys().copied().collect::<Vec<_>>() {
+            let r = root(&mut parent, id);
+            groups.entry(r).or_default().push(id);
+        }
+        let mut threads: Vec<IdeaThread> = groups
+            .into_values()
+            .filter(|g| g.len() >= 2)
+            .map(|mut ideas| {
+                let inside: BTreeSet<i64> = ideas.iter().copied().collect();
+                let tied: f64 = ties
+                    .iter()
+                    .filter(|((a, b), w)| {
+                        inside.contains(a) && inside.contains(b) && **w >= THREAD_TIE
+                    })
+                    .map(|(_, w)| *w)
+                    .sum();
+                let returns: usize = ideas.iter().map(|id| mentions[id] - 1).sum();
+                ideas.sort_by(|a, b| mentions[b].cmp(&mentions[a]).then(a.cmp(b)));
+                let sessions: BTreeSet<i64> = units
+                    .values()
+                    .filter(|(_, held)| held.iter().any(|id| inside.contains(id)))
+                    .filter_map(|(session, _)| *session)
+                    .collect();
+                IdeaThread {
+                    title: titles[&ideas[0]].clone(),
+                    score: returns as f64 + tied,
+                    ideas: ideas
+                        .iter()
+                        .map(|id| ThreadIdea {
+                            id: *id,
+                            title: titles[id].clone(),
+                            mentions: mentions[id],
+                        })
+                        .collect(),
+                    sessions: sessions.into_iter().collect(),
+                }
+            })
+            .collect();
+        threads.sort_by(|a, b| b.score.total_cmp(&a.score));
+        threads.truncate(12);
+        Ok(threads)
+    }
+
     pub fn keep_deleted_messages(
         &mut self,
         messages: &[crate::llm::types::Message],
@@ -2914,6 +3171,20 @@ impl Store {
         })? {
             items.push(row?);
         }
+        let mut defs = self.conn.prepare(
+            "SELECT id, term, definition, binned_at FROM definitions WHERE binned_at IS NOT NULL",
+        )?;
+        for row in defs.query_map([], |r| {
+            Ok(TrashItem {
+                id: -(DEFINITION_BIN_OFFSET + r.get::<_, i64>(0)?),
+                kind: "definition".into(),
+                label: r.get(1)?,
+                detail: r.get(2)?,
+                deleted_at: r.get(3)?,
+            })
+        })? {
+            items.push(row?);
+        }
         items.sort_by(|a, b| b.deleted_at.cmp(&a.deleted_at).then(b.id.cmp(&a.id)));
         Ok(items)
     }
@@ -2925,6 +3196,13 @@ impl Store {
     /// everything pointing at the old id is re-pointed, so restoring an old
     /// conversation beside new work cannot corrupt either.
     pub fn trash_restore(&mut self, trash_id: i64, md_dir: Option<&Path>) -> Result<()> {
+        if let Some(def) = binned_definition(trash_id) {
+            self.conn.execute(
+                "UPDATE definitions SET binned_at = NULL, archived = 0 WHERE id = ?1",
+                [def],
+            )?;
+            return Ok(());
+        }
         if trash_id < 0 {
             return Err(StoreError::Bin(
                 "a deleted message has no conversation to go back into".into(),
@@ -3157,6 +3435,10 @@ impl Store {
     /// Drop one bin entry and its snapshot. This is the delete that cannot be
     /// taken back.
     pub fn trash_purge(&mut self, trash_id: i64) -> Result<()> {
+        if let Some(def) = binned_definition(trash_id) {
+            self.conn.execute(PURGE_DEFINITION, [def])?;
+            return Ok(());
+        }
         if trash_id < 0 {
             self.conn.execute("DELETE FROM deleted_messages WHERE id = ?1", [-trash_id])?;
             return Ok(());
@@ -3169,6 +3451,11 @@ impl Store {
     pub fn trash_empty(&mut self) -> Result<()> {
         self.conn.execute("DELETE FROM trash", [])?;
         self.conn.execute("DELETE FROM deleted_messages", [])?;
+        self.conn.execute(
+            "UPDATE definitions SET archived = 2, binned_at = NULL, definition = ''
+              WHERE binned_at IS NOT NULL",
+            [],
+        )?;
         Ok(())
     }
 
@@ -3194,7 +3481,8 @@ impl Store {
     ) -> Result<()> {
         let tx = self.conn.transaction()?;
         tx.execute(
-            "DELETE FROM definitions WHERE session_id = ?1 AND archived = 0 AND edited = 0",
+            "DELETE FROM definitions
+              WHERE session_id = ?1 AND archived = 0 AND edited = 0 AND binned_at IS NULL",
             [session_id],
         )?;
         let now = Utc::now().to_rfc3339();
@@ -3203,7 +3491,7 @@ impl Store {
             // An edit can rename the term, so the quote it was said in counts too.
             let kept: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM definitions
-                  WHERE session_id = ?1 AND (archived = 1 OR edited = 1)
+                  WHERE session_id = ?1 AND (archived <> 0 OR edited = 1 OR binned_at IS NOT NULL)
                     AND (lower(term) = lower(?2) OR quote = ?3))",
                 params![session_id, term, d.located.matched_text],
                 |r| r.get(0),
@@ -3231,13 +3519,22 @@ impl Store {
     /// Definitions in one folder, or in all of them, newest conversation first.
     /// Only conversations that still exist: one in the bin hides its own.
     pub fn definitions(&self, folder: Option<i64>) -> Result<Vec<Definition>> {
+        self.definitions_where(folder, 0)
+    }
+
+    /// Definitions set aside, from every folder.
+    pub fn archived_definitions(&self) -> Result<Vec<Definition>> {
+        self.definitions_where(None, 1)
+    }
+
+    fn definitions_where(&self, folder: Option<i64>, archived: i64) -> Result<Vec<Definition>> {
         let mut stmt = self.conn.prepare(
             "SELECT d.id, d.term, d.definition, d.quote, d.session_id, s.started_at, s.title
                FROM definitions d JOIN sessions s ON s.id = d.session_id
-              WHERE d.archived = 0 AND (?1 IS NULL OR COALESCE(s.folder_id, 1) = ?1)
+              WHERE d.archived = ?2 AND d.binned_at IS NULL AND (?1 IS NULL OR COALESCE(s.folder_id, 1) = ?1)
               ORDER BY s.started_at DESC, d.id",
         )?;
-        let rows = stmt.query_map(params![folder], |r| {
+        let rows = stmt.query_map(params![folder, archived], |r| {
             Ok(Definition {
                 id: r.get(0)?,
                 term: r.get(1)?,
@@ -3251,10 +3548,23 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Take one off the list. Hidden rather than deleted, so a re-read knows
-    /// not to add it back.
-    pub fn remove_definition(&mut self, definition_id: i64) -> Result<()> {
-        self.conn.execute("UPDATE definitions SET archived = 1 WHERE id = ?1", [definition_id])?;
+    /// Set one aside, or put it back on the list. Either way a re-read
+    /// leaves it where it is.
+    pub fn set_definition_archived(&mut self, definition_id: i64, archived: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE definitions SET archived = ?2 WHERE id = ?1 AND binned_at IS NULL",
+            params![definition_id, archived as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Move one to the trash bin. The row stays, so a re-read knows not to
+    /// add it back, and a restore puts it on the list.
+    pub fn trash_definition(&mut self, definition_id: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE definitions SET binned_at = ?2 WHERE id = ?1 AND archived <> 2",
+            params![definition_id, Utc::now().to_rfc3339()],
+        )?;
         Ok(())
     }
 
@@ -3275,6 +3585,18 @@ impl Store {
 
     /// A person's own name for the conversation. Locked in, so it survives
     /// re-extraction.
+    pub fn rename_idea(&mut self, idea_id: i64, title: &str) -> Result<()> {
+        self.conn.execute("UPDATE ideas SET title = ?2 WHERE id = ?1", params![idea_id, title])?;
+        Ok(())
+    }
+
+    /// Every idea filed under `from` moves to `to`; "" leaves them uncategorised.
+    pub fn rename_category(&mut self, from: &str, to: &str) -> Result<usize> {
+        Ok(self
+            .conn
+            .execute("UPDATE ideas SET category = ?2 WHERE category = ?1", params![from, to])?)
+    }
+
     pub fn rename_session(&mut self, session_id: i64, title: &str) -> Result<()> {
         self.conn.execute(
             "UPDATE sessions SET title = ?2, title_locked = 1 WHERE id = ?1",
@@ -3393,6 +3715,27 @@ impl Store {
             params![session_id, folder_id],
         )?;
         Ok(())
+    }
+
+    /// Where a filed conversation's branches sit among its turns.
+    pub fn set_session_forks(
+        &mut self,
+        session_id: i64,
+        spans: &[crate::journal::ForkSpan],
+    ) -> Result<()> {
+        let json = (!spans.is_empty()).then(|| serde_json::to_string(spans).unwrap_or_default());
+        self.conn
+            .execute("UPDATE sessions SET forks = ?2 WHERE id = ?1", params![session_id, json])?;
+        Ok(())
+    }
+
+    pub fn session_forks(&self, session_id: i64) -> Result<Vec<crate::journal::ForkSpan>> {
+        let json: Option<String> = self
+            .conn
+            .query_row("SELECT forks FROM sessions WHERE id = ?1", [session_id], |r| r.get(0))
+            .optional()?
+            .flatten();
+        Ok(json.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default())
     }
 
     pub fn set_session_archived(&mut self, session_id: i64, archived: bool) -> Result<()> {

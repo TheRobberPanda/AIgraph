@@ -8,6 +8,10 @@ to the exact sentence you said it in.
 It is free, open source (AGPL-3.0), and runs on Linux and Windows. By default
 the model runs on your own machine, so nothing you say has to leave it.
 
+Most of what people measure small models and smaller providers on is coding
+and reasoning, where the biggest models win. AIgraph gives them a different job
+to shine at: listening to someone think and pulling out what they meant.
+
 **[Download the latest release][latest]** · [All releases][releases] ·
 [Changelog](CHANGELOG.md)
 

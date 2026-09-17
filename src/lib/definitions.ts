@@ -22,7 +22,17 @@ export function listDefinitions(folder?: number | null): Promise<Definition[]> {
   return invoke<Definition[]>("definitions", { folder: folder ?? null });
 }
 
-/** Take one off the list. Kept in the database, so a re-read does not bring it back. */
+/** Definitions set aside, from every folder. */
+export function archivedDefinitions(): Promise<Definition[]> {
+  return invoke<Definition[]>("archived_definitions");
+}
+
+/** Set one aside, or put it back on the list. */
+export function setDefinitionArchived(definitionId: number, archived: boolean): Promise<void> {
+  return invoke("set_definition_archived", { definitionId, archived });
+}
+
+/** Move one to the trash bin. Kept in the database, so a re-read does not bring it back. */
 export function removeDefinition(definitionId: number): Promise<void> {
   return invoke("remove_definition", { definitionId });
 }

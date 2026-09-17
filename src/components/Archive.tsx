@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import ArmedButton from "./ArmedButton";
 import { deleteSession, setSessionArchived, type SessionSummary } from "../lib/chat";
 import {
   archivedIdeas,
@@ -13,13 +14,14 @@ import {
   setMakeOutputArchived,
   type MakeOutput,
 } from "../lib/outputs";
+import { archivedDefinitions, removeDefinition, setDefinitionArchived, type Definition } from "../lib/definitions";
 import { longDate } from "../lib/format";
 import Confirm from "./Confirm";
 import Sheet from "./Sheet";
 import { BinSection } from "./BinSection";
 import { IconRewind, IconTrash } from "./Icons";
 
-type Kind = "session" | "idea" | "output";
+type Kind = "session" | "idea" | "output" | "definition";
 
 interface Row {
   key: string;
@@ -34,6 +36,7 @@ const KINDS: { kind: Kind; heading: string; restore: string | null }[] = [
   { kind: "session", heading: "Conversations", restore: "Put it back in the waiting list" },
   { kind: "idea", heading: "Ideas", restore: null },
   { kind: "output", heading: "Outputs", restore: "Put it back with the other outputs" },
+  { kind: "definition", heading: "Terms", restore: "Put it back in the definitions" },
 ];
 
 /** A conversation's name when it has no title yet: its first spoken line. */
@@ -53,18 +56,31 @@ function titleOf(s: SessionSummary): string {
  * conversation to stand on, and outputs archived from Make. From here any of
  * it goes back, or on to the trash bin; nothing here is destroyed.
  */
-export default function Archive({ onClose, onChanged }: { onClose: () => void; onChanged: () => void }) {
+export default function Archive({
+  onClose,
+  onChanged,
+  inline = false,
+}: {
+  onClose: () => void;
+  onChanged: () => void;
+  /** Shown in a side panel rather than over the app. */
+  inline?: boolean;
+}) {
+  const Wrap = inline ? InlineWrap : Sheet;
   const [sessions, setSessions] = useState<SessionSummary[] | null>(null);
   const [ideas, setIdeas] = useState<ArchivedIdea[] | null>(null);
   const [outputs, setOutputs] = useState<MakeOutput[] | null>(null);
+  const [definitions, setDefinitions] = useState<Definition[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [binning, setBinning] = useState<Row[] | null>(null);
   const [category, setCategory] = useState<Kind | "all">("all");
+  const [query, setQuery] = useState("");
 
   const refresh = useCallback(() => {
     archivedSessions().then(setSessions).catch((e) => setError(String(e)));
     archivedIdeas().then(setIdeas).catch((e) => setError(String(e)));
+    archivedDefinitions().then(setDefinitions).catch((e) => setError(String(e)));
     listMakeOutputs(null)
       .then((all) => setOutputs(all.filter((o) => o.archived)))
       .catch((e) => setError(String(e)));
@@ -104,11 +120,23 @@ export default function Archive({ onClose, onChanged }: { onClose: () => void; o
         sub: o.summary,
         meta: o.created_at ? longDate(o.created_at) : "",
       })),
+      ...(definitions ?? []).map((d) => ({
+        key: `definition-${d.id}`,
+        kind: "definition" as const,
+        id: d.id,
+        title: d.term,
+        sub: d.definition,
+        meta: d.session_title || `Conversation ${d.session_id}`,
+      })),
     ],
-    [sessions, ideas, outputs],
+    [sessions, ideas, outputs, definitions],
   );
-  const loading = sessions === null || ideas === null || outputs === null;
-  const sections = KINDS.map((k) => ({ ...k, rows: rows.filter((r) => r.kind === k.kind) })).filter(
+  const q = query.trim().toLowerCase();
+  const matched = q
+    ? rows.filter((r) => `${r.title}\n${r.sub}\n${r.meta}`.toLowerCase().includes(q))
+    : rows;
+  const loading = sessions === null || ideas === null || outputs === null || definitions === null;
+  const sections = KINDS.map((k) => ({ ...k, rows: matched.filter((r) => r.kind === k.kind) })).filter(
     (s) => s.rows.length > 0,
   );
   // A category that has just been emptied falls back to showing everything.
@@ -133,8 +161,10 @@ export default function Archive({ onClose, onChanged }: { onClose: () => void; o
         if (what === "restore") {
           if (r.kind === "session") await setSessionArchived(r.id, false);
           else if (r.kind === "output") await setMakeOutputArchived(r.id, false);
+          else if (r.kind === "definition") await setDefinitionArchived(r.id, false);
         } else if (r.kind === "session") await deleteSession(r.id);
         else if (r.kind === "idea") await deleteIdea(r.id);
+        else if (r.kind === "definition") await removeDefinition(r.id);
         else await deleteMakeOutput(r.id);
       }
     } catch (e) {
@@ -152,12 +182,14 @@ export default function Archive({ onClose, onChanged }: { onClose: () => void; o
   const restorable = selected.filter((r) => r.kind !== "idea");
 
   return (
-    <Sheet onClose={onClose}>
+    <Wrap onClose={onClose}>
       <div className="pane-inner">
         <header className="head">
-          <button className="btn" onClick={onClose}>
-            Back
-          </button>
+          {!inline && (
+            <button className="btn" onClick={onClose}>
+              Back
+            </button>
+          )}
           <h1>Archived</h1>
           <span className="muted">{loading ? "Loading…" : `${rows.length} set aside`}</span>
           {shownRows.length > 0 && (
@@ -172,6 +204,16 @@ export default function Archive({ onClose, onChanged }: { onClose: () => void; o
 
         {error && <p className="error">{error}</p>}
 
+        {rows.length > 0 && (
+          <input
+            className="field defs-search"
+            type="search"
+            placeholder="Filter"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        )}
+
         {sections.length > 1 && (
           <div className="row source-tabs bin-tabs" role="tablist">
             <button
@@ -180,7 +222,7 @@ export default function Archive({ onClose, onChanged }: { onClose: () => void; o
               aria-selected={current === "all"}
               onClick={() => setCategory("all")}
             >
-              All <span className="muted">{rows.length}</span>
+              All <span className="muted">{matched.length}</span>
             </button>
             {sections.map((s) => (
               <button
@@ -218,9 +260,11 @@ export default function Archive({ onClose, onChanged }: { onClose: () => void; o
         {!loading && rows.length === 0 ? (
           <p className="empty">
             Nothing set aside. Conversations you archive before they are read,
-            ideas a re-read leaves without a conversation, and outputs you
-            archive in Make wait here.
+            ideas a re-read leaves without a conversation, outputs you
+            archive in Make, and terms you archive wait here.
           </p>
+        ) : q && matched.length === 0 ? (
+          <p className="empty">Nothing set aside matches “{query}”.</p>
         ) : (
           shownSections.map((s) => (
             <BinSection
@@ -238,9 +282,9 @@ export default function Archive({ onClose, onChanged }: { onClose: () => void; o
                         <IconRewind />
                       </button>
                     )}
-                    <button className="icon-btn" data-tip="Move to the trash bin" onClick={() => void run([r], "bin")}>
+                    <ArmedButton tip="Move to the trash bin" danger onFire={() => void run([r], "bin")}>
                       <IconTrash />
-                    </button>
+                    </ArmedButton>
                   </>
                 );
               }}
@@ -260,6 +304,11 @@ export default function Archive({ onClose, onChanged }: { onClose: () => void; o
           />
         )}
       </div>
-    </Sheet>
+    </Wrap>
   );
+}
+
+/** The panel version: no overlay, nothing to close. */
+function InlineWrap({ children }: { onClose: () => void; children: React.ReactNode }) {
+  return <>{children}</>;
 }

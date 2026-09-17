@@ -80,6 +80,10 @@ pub struct Settings {
     /// between asking and hearing. Worth turning on for something genuinely
     /// hard, which is not most of what gets said to this app.
     pub reasoning: bool,
+    /// Reasoning is on because the app switched it on for a model that would
+    /// not answer without it, not because the person asked. Picking another
+    /// model switches it back off.
+    pub reasoning_auto: bool,
     /// Whether the chat pushes back on what's said, or just helps lay it out.
     pub chat_stance: ChatStance,
     /// Extra ways of answering, on top of the stance. Each adds one fixed line
@@ -156,6 +160,8 @@ pub struct Settings {
     /// behaves. On: it is how most people find those settings at all. Its
     /// own switch turns it off, and Settings is where it comes back.
     pub quick_tune: bool,
+    /// Bubik, the helper tree: his icon, his bubble, and his pop-ups. On.
+    pub helper: bool,
     /// The folder the app was in when it last closed.
     ///
     /// Everything on screen — the ideas, the map, the Make tab, the digest —
@@ -564,7 +570,7 @@ pub enum Voice {
 ///
 /// These are the ones that decide whether a 27B model is pleasant or painful
 /// on a given machine, so they are settings rather than constants.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Runtime {
     /// Layers handed to the GPU. 0 keeps everything on the CPU.
@@ -605,6 +611,45 @@ pub struct Runtime {
     pub top_k: u32,
     /// Pressure against repeating itself. 1.0 is off.
     pub repeat_penalty: f32,
+    /// How the key/value cache is stored. `q8_0` halves its memory for a
+    /// difference nobody can read, which is room for more context or more
+    /// layers on the card. Quantised caches need flash attention.
+    pub kv_cache_type: KvCacheType,
+    /// Smallest shared chunk, in tokens, llama-server will shift into place
+    /// from the cache rather than read again. 0 is off. Every read starts with
+    /// the same long instructions, and this is what stops paying for them twice.
+    pub cache_reuse: u32,
+    /// A small GGUF from the same family as the main model, for speculative
+    /// decoding. Empty is off. The small one guesses a run of tokens and the
+    /// big one checks them in one pass — structured JSON is predictable enough
+    /// that most guesses land.
+    pub draft_model: String,
+    /// Longest run the draft model may guess before the big one checks.
+    pub draft_max: u32,
+    /// Context Ollama is asked to allocate. Its own default is small enough to
+    /// cut a long transcript off without saying so, and a size that changes
+    /// between requests makes it reload the model.
+    pub ollama_context: u32,
+}
+
+/// Storage for the key/value cache. llama.cpp's names, as its flags take them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum KvCacheType {
+    F16,
+    #[default]
+    Q8_0,
+    Q4_0,
+}
+
+impl KvCacheType {
+    pub fn flag(self) -> &'static str {
+        match self {
+            KvCacheType::F16 => "f16",
+            KvCacheType::Q8_0 => "q8_0",
+            KvCacheType::Q4_0 => "q4_0",
+        }
+    }
 }
 
 impl Default for Runtime {
@@ -637,6 +682,11 @@ impl Default for Runtime {
             top_p: 0.95,
             top_k: 40,
             repeat_penalty: 1.1,
+            kv_cache_type: KvCacheType::Q8_0,
+            cache_reuse: 256,
+            draft_model: String::new(),
+            draft_max: 16,
+            ollama_context: 8192,
         }
     }
 }
@@ -655,6 +705,7 @@ impl Default for Settings {
             voice: Voice::Off,
             recall: true,
             reasoning: false,
+            reasoning_auto: false,
             language: Language::Auto,
             // The plain model, unprompted. A house voice is a preference,
             // not something anyone asked for on arrival — and "argues with
@@ -676,6 +727,7 @@ impl Default for Settings {
             advanced_swap: false,
             show_timing: false,
             quick_tune: true,
+            helper: true,
             current_folder: crate::store::ROOT_FOLDER,
             accent: String::new(),
             presets: default_presets(),
@@ -702,6 +754,7 @@ impl Settings {
         // Pin here rather than at the call site: every way into the app reads
         // settings, and only one of them would remember to do this.
         pin_language(loaded.language);
+        crate::llm::ollama::pin_runtime(&loaded.runtime);
         crate::llm::openai_compat::pin_router_routes(loaded.router_routes.clone());
         loaded
     }

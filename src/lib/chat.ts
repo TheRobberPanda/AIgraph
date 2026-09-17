@@ -18,6 +18,10 @@ export interface Turn {
   /** Written with no model to answer it, and waiting for one. Only on screen
    *  (and in local storage) — the backend has not seen it yet. */
   queued?: boolean;
+  /** Every answer this turn has had, and which is on screen — see `lib/forks`.
+   *  The slot at `variant` is stale: the turn itself holds that one. */
+  variants?: import("./forks").Variant[];
+  variant?: number;
 }
 
 /** Where the time went for one reply — see `ReplyTiming` in commands.rs. */
@@ -105,6 +109,11 @@ export interface Startup {
 }
 
 /** Probe for local model servers; auto-selects when there's no real choice. */
+/** Which local servers answer right now, without picking one. */
+export function detectLocal(): Promise<Detected[]> {
+  return invoke<Detected[]>("detect_local");
+}
+
 export function startup(): Promise<Startup> {
   return invoke<Startup>("startup");
 }

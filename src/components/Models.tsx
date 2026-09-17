@@ -1,8 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import RuntimePanel from "./Runtime";
 import { modelName } from "../lib/format";
-import { IconCheck, IconDownload, IconPlay, IconStop } from "./Icons";
-import { startup, type Detected, type ModelInfo } from "../lib/chat";
+import {
+  IconCheck,
+  IconCloud,
+  IconComputer,
+  IconDownload,
+  IconPlay,
+  IconRemake,
+  IconStop,
+} from "./Icons";
+import { detectLocal, startup, type Detected, type LocalKind, type ModelInfo } from "../lib/chat";
 import {
   activeModels,
   chooseModel,
@@ -39,7 +47,25 @@ import {
  * — Local, then "in the app" or "my own server" — which meant two clicks and a
  * taxonomy lesson to reach the four answers that actually exist.
  */
-type Source = "local" | "lmstudio" | "ollama" | "cloud";
+type Source = "local" | "cloud";
+const SOURCE_KEY = "models.source";
+/** The model last chosen on each side, so switching tabs switches back to it. */
+const lastKey = (side: Source) => `models.last.${side}`;
+type LastModel = { kind: LocalKind; host: string; model: string };
+function readLast(side: Source): LastModel | null {
+  try {
+    return JSON.parse(localStorage.getItem(lastKey(side)) ?? "null");
+  } catch {
+    return null;
+  }
+}
+function writeLast(m: LastModel) {
+  try {
+    localStorage.setItem(lastKey(isRemote(m.kind) ? "cloud" : "local"), JSON.stringify(m));
+  } catch {
+    // Not remembered.
+  }
+}
 
 /**
  * Whether using this sends transcripts off the machine.
@@ -52,6 +78,9 @@ type Source = "local" | "lmstudio" | "ollama" | "cloud";
  */
 const isRemote = (kind: string) =>
   kind === "anthropic" || kind === "claudecli" || kind === "openrouter";
+
+/** How long a test waits for an answer before giving up. */
+const TEST_TIMEOUT_MS = 5000;
 
 /** The hover on a model that cannot answer without reasoning first. */
 const REASONING_ONLY_TIP =
@@ -84,6 +113,10 @@ function StructuredMark({ on }: { on: boolean | undefined }) {
 const NO_JSON_TIP =
   "No structured output: this model cannot be held to the JSON shape a read needs. " +
   "It is asked for JSON and usually gives it, but more reads fail or come back thin.";
+
+const KEEPS_DATA_TIP =
+  "May keep your data: none of this model's providers promise zero data retention, " +
+  "so what you send may be logged or used for training.";
 
 /** Which cloud providers take a schema. OpenRouter says per model. */
 const PROVIDER_STRUCTURED: Record<string, boolean | undefined> = {
@@ -180,11 +213,9 @@ function FactsHead({ cols }: { cols: string[] }) {
   );
 }
 
-const SOURCES: { id: Source; label: string }[] = [
-  { id: "local", label: "Local" },
-  { id: "lmstudio", label: "LM Studio" },
-  { id: "ollama", label: "Ollama" },
-  { id: "cloud", label: "Cloud API" },
+const SOURCES: { id: Source; label: string; hint: string }[] = [
+  { id: "local", label: "Local", hint: "Runs on this computer — the bundled model, LM Studio, Ollama" },
+  { id: "cloud", label: "Cloud API", hint: "Runs on a provider's servers, with an API key" },
 ];
 
 /**
@@ -199,13 +230,36 @@ const SOURCES: { id: Source; label: string }[] = [
  */
 export default function Models({ initialSource }: { initialSource?: Source } = {}) {
   const [servers, setServers] = useState<Detected[]>([]);
+  /** False until the first look has come back, so an empty list is not
+   *  shown as "nothing found" while it is still being asked for. */
+  const [looked, setLooked] = useState(false);
   const [active, setActive] = useState<ActiveModels | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [keys, setKeys] = useState<KeyStatus | null>(null);
   const [keyInput, setKeyInput] = useState("");
   const [keyBusy, setKeyBusy] = useState(false);
-  const [source, setSource] = useState<Source>(initialSource ?? "local");
+  const [source, setSourceState] = useState<Source>(() => {
+    try {
+      if (initialSource) {
+        localStorage.setItem(SOURCE_KEY, initialSource);
+        return initialSource;
+      }
+      return localStorage.getItem(SOURCE_KEY) === "cloud" ? "cloud" : "local";
+    } catch {
+      return initialSource ?? "local";
+    }
+  });
+  /** The side last clicked is the side the page opens on next time. */
+  const setSource = (s: Source) => {
+    setSourceState(s);
+    try {
+      localStorage.setItem(SOURCE_KEY, s);
+    } catch {
+      // Not remembered.
+    }
+    void switchTo(s);
+  };
   /** Narrowing the cloud lists — OpenRouter alone exposes hundreds. */
   const [cloudQuery, setCloudQuery] = useState("");
   /** The connection test: which model is being asked, and what it said. */
@@ -269,17 +323,60 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
       // reports nothing chosen.
       const s = await startup();
       setServers(s.servers);
-      setActive(await activeModels());
+      const now = await activeModels();
+      setActive(now);
+      // A model chosen before sides were remembered still counts as that side's.
+      const c = now.chat;
+      const host = c && s.servers.find((x) => x.kind === c.kind && x.models?.some((m) => m.id === c.model))?.host;
+      if (c && host && !readLast(isRemote(c.kind) ? "cloud" : "local")) {
+        writeLast({ kind: c.kind, host, model: c.model });
+      }
       setKeys(await keyStatus());
       setEmbedded(await embeddedStatus());
     } catch (e) {
       setError(String(e));
+    } finally {
+      setLooked(true);
     }
   }, []);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  /**
+   * Autodetect: while the Local tab is open, LM Studio and Ollama are asked
+   * every few seconds whether they are there, so starting one — or loading a
+   * model in it — shows up without pressing anything. Only a change runs the
+   * full refresh, which is the part that may pick a model.
+   */
+  const [detecting, setDetecting] = useState(false);
+  const serversKey = (list: Detected[]) =>
+    JSON.stringify(
+      list
+        .filter((s) => s.kind === "lmstudio" || s.kind === "ollama")
+        .map((s) => [s.kind, s.models.map((m) => [m.id, m.loaded])]),
+    );
+  const knownRef = useRef("");
+  useEffect(() => {
+    knownRef.current = serversKey(servers);
+  }, [servers]);
+  const detectNow = useCallback(async () => {
+    setDetecting(true);
+    try {
+      const found = await detectLocal();
+      if (serversKey(found) !== knownRef.current) await refresh();
+    } catch {
+      /* the next look will say */
+    } finally {
+      setDetecting(false);
+    }
+  }, [refresh]);
+  useEffect(() => {
+    if (source !== "local") return;
+    const id = window.setInterval(() => void detectNow(), 4000);
+    return () => window.clearInterval(id);
+  }, [source, detectNow]);
 
   useEffect(() => {
     const p = onModelDownload((x) => setPulling({ received: x.received, total: x.total }));
@@ -391,6 +488,7 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
     try {
       await chooseModel("chat", s.kind, s.host, m.id);
       await chooseModel("extraction", s.kind, s.host, m.id);
+      writeLast({ kind: s.kind, host: s.host, model: m.id });
       await refresh();
     } catch (e) {
       setError(String(e));
@@ -399,31 +497,36 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
     }
   }
 
+  /**
+   * A tab click is also a choice of provider: the side clicked gets back the
+   * model last chosen there, if that side isn't already the one in use and
+   * the model is still offered.
+   */
+  async function switchTo(side: Source) {
+    const current = active?.chat;
+    if (current && (isRemote(current.kind) ? "cloud" : "local") === side) return;
+    const last = readLast(side);
+    const server = last && servers.find((x) => x.kind === last.kind && x.host === last.host);
+    const model = server && chatModels(server).find((x) => x.id === last.model);
+    if (server && model) return pick(server, model);
+    // Nothing remembered for that side, or it is gone: take what that side
+    // has ready — the bundled model first, then anything loaded, then
+    // anything at all — rather than leave the other side in use.
+    const side_ = servers.filter((x) => (isRemote(x.kind) ? "cloud" : "local") === side);
+    const ordered = [...side_].sort((a, b) => Number(b.kind === "embedded") - Number(a.kind === "embedded"));
+    for (const want of [(m: ModelInfo) => m.loaded === true, () => true]) {
+      for (const x of ordered) {
+        const m = chatModels(x).find(want);
+        if (m) return pick(x, m);
+      }
+    }
+  }
+
   // `?? []` because a provider that answered without a usable list should
   // show as empty, not throw on the way to being drawn.
   const chatModels = (s: Detected) => (s.models ?? []).filter((m) => m.kind === "chat");
   /** What a server actually has in memory right now. */
   const loadedModels = (s: Detected) => chatModels(s).filter((m) => m.loaded === true);
-  /**
-   * Only the servers the chosen tab is about.
-   *
-   * These were filtered by nothing at all, so the Ollama tab listed LM
-   * Studio's models — and both listed the cloud providers, which have chat
-   * models like anything else. A tab that shows another tab's contents is
-   * not a tab; picking a source has to actually mean something.
-   */
-  const here = servers.filter((s) =>
-    source === "lmstudio"
-      ? s.kind === "lmstudio"
-      : source === "ollama"
-        ? s.kind === "ollama"
-        : source === "local"
-          ? s.kind === "embedded"
-          : isRemote(s.kind),
-  );
-  const loadedCount = here.reduce((n, s) => n + loadedModels(s).length, 0);
-  const usable = here.filter((s) => chatModels(s).length > 0);
-
   const serverName = (kind: string) =>
     ({
       lmstudio: "LM Studio",
@@ -453,22 +556,41 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
     }
   }
 
-  /** Ask the chosen model, through its own provider, for one word. */
+  /** Which test is current: one given up on must not report in later. */
+  const testSeq = useRef(0);
+
+  /**
+   * Ask the chosen model, through its own provider, for one word.
+   *
+   * Given up on after five seconds, so a model that hangs does not hold the
+   * button hostage — it can be asked again straight away.
+   */
   async function runTest(s: Detected, model: string) {
     if (!model) return;
     const key = `${s.kind}/${model}`;
+    const seq = ++testSeq.current;
     setTesting(key);
     setError(null);
+    let timer = 0;
+    const timeout = new Promise<ModelTest>((resolve) => {
+      timer = window.setTimeout(
+        () => resolve({ ok: false, ms: 0, reply: "", error: "no answer within 5s — try again" }),
+        TEST_TIMEOUT_MS,
+      );
+    });
     try {
-      const t = await testModel(s.kind, s.host, model);
+      const t = await Promise.race([testModel(s.kind, s.host, model), timeout]);
+      if (seq !== testSeq.current) return;
       setTested((prev) => ({ ...prev, [key]: t }));
     } catch (e) {
+      if (seq !== testSeq.current) return;
       setTested((prev) => ({
         ...prev,
         [key]: { ok: false, ms: 0, reply: "", error: String(e) },
       }));
     } finally {
-      setTesting(null);
+      window.clearTimeout(timer);
+      if (seq === testSeq.current) setTesting(null);
     }
   }
 
@@ -587,6 +709,117 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
     );
   }, [catalog]);
 
+  /**
+   * LM Studio or Ollama, as one part of the Local tab. They run on this
+   * machine like the bundled model, so they sit beside it rather than behind
+   * tabs of their own.
+   */
+  const serverSection = (kind: "lmstudio" | "ollama") => {
+    const here = servers.filter((s) => s.kind === kind);
+    const loadedCount = here.reduce((n, s) => n + loadedModels(s).length, 0);
+    const usable = here.filter((s) => chatModels(s).length > 0);
+    return (
+      <div key={kind} className="local-server">
+        <h3 className="section">{serverName(kind)}</h3>
+        {loadedCount > 0 && (
+          <div className="row">
+            <button className={showAll ? "btn on" : "btn"} onClick={() => setShowAll((v) => !v)}>
+              {showAll ? "Showing every model" : "Show models that aren't loaded"}
+            </button>
+            <button className="btn" onClick={() => void refresh()}>
+              Look again
+            </button>
+          </div>
+        )}
+
+        {usable.length === 0 ? (
+          <div className="model-server">
+            <p className="blurb">
+              Not running.{" "}
+              {kind === "lmstudio" ? (
+                <>Start it and load a model.</>
+              ) : (
+                <>
+                  Run <code>ollama serve</code> after pulling one.
+                </>
+              )}{" "}
+              This page finds it automatically.
+            </p>
+          </div>
+        ) : (
+          (() => {
+            const chosen = active?.chat;
+            const picked = servers.find((x) => x.kind === chosen?.kind);
+            return (
+              <section className="model-role">
+                {chosen?.kind === kind && (
+                  <>
+                    <p className="current">
+                      Using <b>{chosen.model}</b> on {chosen.label}
+                      {loadedCount === 1 && " — the only one loaded, so it was picked for you"}
+                    </p>
+                    {/* The same check the cloud pickers get: a list is what the
+                        server *has*, and only an answer says the model works. */}
+                    {testRow(
+                      picked ?? ({ kind: chosen?.kind, host: "", models: [] } as Detected),
+                      chosen?.model,
+                    )}
+                  </>
+                )}
+
+                {usable.map((s) => (
+                  <div key={s.kind} className="model-server">
+                    <FactsHead cols={["params", "quant", "size", "window", "json"]} />
+                    <ul className="model-list compact">
+                      {/* What is loaded comes first, and when only one thing is
+                          loaded anywhere it has already been adopted — there is
+                          nothing to choose. The rest stay listed, marked, since
+                          LM Studio will load one on demand. */}
+                      {(showAll ? chatModels(s) : loadedModels(s).length ? loadedModels(s) : chatModels(s))
+                        .slice()
+                        .sort(
+                          (a, b) =>
+                            Number(b.loaded ?? true) - Number(a.loaded ?? true) ||
+                            a.id.localeCompare(b.id),
+                        )
+                        .map((m) => {
+                          const isChosen = chosen?.model === m.id;
+                          return (
+                            <li key={m.id}>
+                              <button
+                                className={isChosen ? "model chosen" : "model"}
+                                disabled={busy !== null}
+                                onClick={() => void pick(s, m)}
+                              >
+                                <span className="model-name">{modelName(m.id)}</span>
+                                {m.loaded === true && <span className="tag ready">loaded</span>}
+                                {m.loaded === false && (
+                                  <span className="tag">needs loading</span>
+                                )}
+                                {m.details?.vision && <span className="tag">sees images</span>}
+                                {isChosen && <span className="tag ready">in use</span>}
+                                <LocalFacts
+                                  params={m.details?.params ?? fileFacts(m.id).params}
+                                  quant={m.details?.quant ?? fileFacts(m.id).quant}
+                                  size={m.details?.size}
+                                  context={m.details?.context}
+                                  extra={m.details?.family ?? m.details?.format}
+                                />
+                              </button>
+                            </li>
+                          );
+                        })}
+                    </ul>
+                  </div>
+                ))}
+              </section>
+            );
+          })()
+        )}
+      </div>
+    );
+  };
+
   const priceLabel = (n: number): string =>
     n === 0 ? "free" : n < 1 ? `$${n.toFixed(2)}/M` : `$${n.toFixed(n < 10 ? 2 : 0)}/M`;
 
@@ -594,24 +827,35 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
     <div className="pane-inner">
       {error && <p className="error">{error}</p>}
 
-      <div className="row source-tabs">
+      {/* Two halves of one switch, each with its own colour, so which side
+          of the machine's edge you are on reads at a glance. */}
+      <div className="source-switch" role="tablist">
         {SOURCES.map((t) => (
           <button
             key={t.id}
-            // Set apart from the three that run here: it is the one whose
-            // transcripts leave the machine.
-            className={`${source === t.id ? "btn on" : "btn"}${t.id === "cloud" ? " source-cloud" : ""}`}
+            role="tab"
+            aria-selected={source === t.id}
+            className={`source-tab source-${t.id}${source === t.id ? " on" : ""}`}
             onClick={() => setSource(t.id)}
           >
-            {t.label}
+            {t.id === "local" ? <IconComputer /> : <IconCloud />}
+            <span className="source-tab-copy">
+              <span className="source-tab-label">{t.label}</span>
+              <span className="source-tab-hint">{t.hint}</span>
+            </span>
           </button>
         ))}
       </div>
 
-      {source === "cloud" && (
+      {!looked && (
+        <p className="muted models-looking">
+          <span className="spinner" aria-hidden="true" /> Looking for models…
+        </p>
+      )}
+
+      {looked && source === "cloud" && (
         <>
           <section className="model-role cloud-keys">
-            <p className="blurb">Transcripts leave this machine.</p>
             {/* Once a key is in, the paste box is only in the way; it comes
                 back on request, for a second provider. */}
             {(!(keys?.anthropic || keys?.openrouter) || addingKey) && (
@@ -805,6 +1049,11 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
                                       !
                                     </span>
                                   )}
+                                  {"keeps_data" in m && m.keeps_data && (
+                                    <span className="model-keeps" data-tip={KEEPS_DATA_TIP}>
+                                      !
+                                    </span>
+                                  )}
                                   {"created" in m && !m.structured && (
                                     <span className="model-nojson" data-tip={NO_JSON_TIP}>
                                       !
@@ -906,7 +1155,7 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
             </>
           )}
 
-          {remote.length === 0 && (
+          {looked && remote.length === 0 && (
             <p className="empty">
               <strong>No cloud model connected.</strong>
               <span className="empty-hint">
@@ -917,112 +1166,38 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
         </>
       )}
 
-      {(source === "lmstudio" || source === "ollama") && loadedCount > 0 && (
-        <div className="row">
-          <button className={showAll ? "btn on" : "btn"} onClick={() => setShowAll((v) => !v)}>
-            {showAll ? "Showing every model" : "Show models that aren't loaded"}
-          </button>
-          <button className="btn" onClick={() => void refresh()}>
-            Look again
-          </button>
-        </div>
-      )}
 
-      {(source === "lmstudio" || source === "ollama") && (usable.length === 0 ? (
-        <p className="empty">
-          <strong>
-            {source === "lmstudio" ? "LM Studio is not running." : "Ollama is not running."}
-          </strong>
-          {source === "lmstudio" ? (
-            <>Start it and load a model.</>
-          ) : (
-            <>
-              Run <code>ollama serve</code> after pulling one.
-            </>
-          )}
-          <span className="empty-hint">
-            Then come back — this page finds them automatically.
-          </span>
-        </p>
-      ) : (
-        (() => {
-          const chosen = active?.chat;
-          const picked = servers.find((x) => x.kind === chosen?.kind);
-          return (
-            <section className="model-role">
-              <p className="current">
-                {chosen ? (
-                  <>
-                    Using <b>{chosen.model}</b> on {chosen.label}
-                    {loadedCount === 1 && " — the only one loaded, so it was picked for you"}
-                  </>
-                ) : (
-                  "Nothing chosen yet"
-                )}
-              </p>
-              {/* The same check the cloud pickers get: a list is what the
-                  server *has*, and only an answer says the model works. */}
-              {testRow(
-                picked ?? ({ kind: chosen?.kind, host: "", models: [] } as Detected),
-                chosen?.model,
-              )}
-
-              {usable.map((s) => (
-                <div key={s.kind} className="model-server">
-                  <h3 className="section">
-                    {serverName(s.kind)}
-                    {isRemote(s.kind) && <span className="tag remote">leaves this machine</span>}
-                  </h3>
-                  <FactsHead cols={["params", "quant", "size", "window", "json"]} />
-                  <ul className="model-list compact">
-                    {/* What is loaded comes first, and when only one thing is
-                        loaded anywhere it has already been adopted — there is
-                        nothing to choose. The rest stay listed, marked, since
-                        LM Studio will load one on demand. */}
-                    {(showAll ? chatModels(s) : loadedModels(s).length ? loadedModels(s) : chatModels(s))
-                      .slice()
-                      .sort(
-                        (a, b) =>
-                          Number(b.loaded ?? true) - Number(a.loaded ?? true) ||
-                          a.id.localeCompare(b.id),
-                      )
-                      .map((m) => {
-                        const isChosen = chosen?.model === m.id;
-                        return (
-                          <li key={m.id}>
-                            <button
-                              className={isChosen ? "model chosen" : "model"}
-                              disabled={busy !== null}
-                              onClick={() => void pick(s, m)}
-                            >
-                              <span className="model-name">{modelName(m.id)}</span>
-                              {m.loaded === true && <span className="tag ready">loaded</span>}
-                              {m.loaded === false && (
-                                <span className="tag">needs loading</span>
-                              )}
-                              {m.details?.vision && <span className="tag">sees images</span>}
-                              {isChosen && <span className="tag ready">in use</span>}
-                              <LocalFacts
-                                params={m.details?.params ?? fileFacts(m.id).params}
-                                quant={m.details?.quant ?? fileFacts(m.id).quant}
-                                size={m.details?.size}
-                                context={m.details?.context}
-                                extra={m.details?.family ?? m.details?.format}
-                              />
-                            </button>
-                          </li>
-                        );
-                      })}
-                  </ul>
-                </div>
-              ))}
-            </section>
-          );
-        })()
-      ))}
-
-      {source === "local" && (
+      {looked && source === "local" && (
         <>
+          {/* LM Studio and Ollama together, under the switch: servers found
+              on this machine rather than models the app runs itself. */}
+          <section className="local-servers">
+            <div className="local-servers-head">
+              <h3 className="section">Local servers</h3>
+              <span className="local-servers-status">
+                {(["lmstudio", "ollama"] as const).map((kind) => {
+                  const up = servers.some((s) => s.kind === kind);
+                  return (
+                    <span key={kind} className={up ? "tag ready" : "tag"}>
+                      {serverName(kind)} {up ? "found" : "not found"}
+                    </span>
+                  );
+                })}
+              </span>
+              <button
+                type="button"
+                className={detecting ? "icon-btn spinning" : "icon-btn"}
+                data-tip="Look now"
+                aria-label="Look for local servers now"
+                onClick={() => void detectNow()}
+              >
+                <IconRemake />
+              </button>
+            </div>
+            {serverSection("lmstudio")}
+            {serverSection("ollama")}
+          </section>
+
           <section className="model-role">
             {/* No heading: the only thing under it now is a download button
                 that appears when there is nothing downloaded, and a heading
@@ -1098,7 +1273,6 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
                     <option value="14">≤ 14B</option>
                     <option value="32">≤ 32B</option>
                   </select>
-                  {searching && <span className="spinner" aria-hidden="true" />}
                 </div>
 
                 {found && hfRows.length === 0 && !searching && (
@@ -1251,7 +1425,16 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
             )}
           </section>
 
-          <RuntimePanel />
+
+          <RuntimePanel
+            running={!!embedded?.running}
+            onReload={async () => {
+              await stopEmbedded();
+              await startEmbedded(chosenFile);
+              setEmbedded(await embeddedStatus());
+              await refresh();
+            }}
+          />
         </>
       )}
     </div>

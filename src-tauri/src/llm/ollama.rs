@@ -13,6 +13,42 @@ use super::{ChatProvider, ChunkKind, IdeaExtractor, LlmError};
 
 pub const DEFAULT_HOST: &str = "http://127.0.0.1:11434";
 
+/// How long Ollama holds the model, and how much context it allocates.
+///
+/// Pinned from settings like the language is, for the same reason: requests
+/// are built far from anything that holds the settings file.
+struct Pinned {
+    keep_alive: i64,
+    num_ctx: u32,
+}
+
+static PINNED: std::sync::RwLock<Pinned> =
+    std::sync::RwLock::new(Pinned { keep_alive: 30 * 60, num_ctx: 8192 });
+
+/// Called wherever settings are loaded or saved.
+pub fn pin_runtime(rt: &crate::settings::Runtime) {
+    if let Ok(mut p) = PINNED.write() {
+        // Ollama's own default unloads after five idle minutes, so the next
+        // note waits for a cold load. Half an hour covers a working session.
+        p.keep_alive = 30 * 60;
+        p.num_ctx = rt.ollama_context.max(2048);
+    }
+}
+
+/// Fill in `keep_alive` and `options.num_ctx`, keeping any other options.
+///
+/// The same context on every request, chat and extraction alike: a size that
+/// differs from the loaded one makes Ollama reload the model to change it.
+fn apply_pinned(body: &mut serde_json::Value) {
+    let (keep_alive, num_ctx) =
+        PINNED.read().map(|p| (p.keep_alive, p.num_ctx)).unwrap_or((30 * 60, 8192));
+    body["keep_alive"] = serde_json::json!(keep_alive);
+    if !body["options"].is_object() {
+        body["options"] = serde_json::json!({});
+    }
+    body["options"]["num_ctx"] = serde_json::json!(num_ctx);
+}
+
 pub struct Ollama {
     host: String,
     model: String,
@@ -59,6 +95,29 @@ impl ChatProvider for Ollama {
         req: &ChatRequest,
         on_chunk: &(dyn for<'a> Fn(ChunkKind, &'a str) + Send + Sync),
     ) -> Result<String, LlmError> {
+        let prompt_chars = req.messages.iter().map(|m| m.content.chars().count()).sum::<usize>()
+            + req.system.as_ref().map_or(0, |s| s.chars().count());
+        crate::llm::wire::begin(&req.model, prompt_chars, true);
+        let result = self.chat_stream_logged(req, on_chunk).await;
+        crate::llm::wire::end(&match &result {
+            Ok(_) => "finished".to_string(),
+            Err(e) => format!("failed ({e})"),
+        });
+        result
+    }
+
+    fn model_id(&self) -> String {
+        format!("ollama/{}", self.model)
+    }
+}
+
+impl Ollama {
+    /// `chat_stream`, between its debug-log start and end.
+    async fn chat_stream_logged(
+        &self,
+        req: &ChatRequest,
+        on_chunk: &(dyn for<'a> Fn(ChunkKind, &'a str) + Send + Sync),
+    ) -> Result<String, LlmError> {
         // Ollama's chat endpoint takes the system prompt as an ordinary leading
         // message with role "system" — there is no separate top-level field.
         let mut messages = Vec::with_capacity(req.messages.len() + 1);
@@ -71,13 +130,22 @@ impl ChatProvider for Ollama {
                 "content": m.content,
             })
         }));
-        let body = serde_json::json!({
-            "model": req.model,
-            "messages": messages,
-            "stream": true,
-        });
+        // The reasoning switch in Settings, which is off unless someone turns
+        // it on. Left unsent, a thinking model on Ollama thinks every time.
+        let body = |think: bool| {
+            let mut b = serde_json::json!({
+                "model": req.model,
+                "messages": messages,
+                "stream": true,
+            });
+            if think {
+                b["think"] = serde_json::json!(req.reasoning);
+            }
+            apply_pinned(&mut b);
+            b
+        };
 
-        let resp =
+        let send = |body: serde_json::Value| async move {
             self.http.post(format!("{}/api/chat", self.host)).json(&body).send().await.map_err(
                 |e| {
                     if e.is_connect() {
@@ -89,7 +157,21 @@ impl ChatProvider for Ollama {
                         LlmError::Transport(e.to_string())
                     }
                 },
-            )?;
+            )
+        };
+
+        let mut resp = send(body(true)).await?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let detail = resp.text().await.unwrap_or_default();
+            // Older Ollama, or a model without the capability, can refuse the
+            // field outright. Such a model does not think anyway, so ask
+            // again without it.
+            if !detail.contains("thinking") {
+                return Err(LlmError::Transport(format!("{status}: {detail}")));
+            }
+            resp = send(body(false)).await?;
+        }
 
         if !resp.status().is_success() {
             let status = resp.status();
@@ -105,6 +187,7 @@ impl ChatProvider for Ollama {
 
         while let Some(chunk) = stream.next().await {
             let bytes = chunk.map_err(|e| LlmError::Transport(e.to_string()))?;
+            crate::llm::wire::bytes(bytes.len());
             buf.push_str(&String::from_utf8_lossy(&bytes));
 
             while let Some(nl) = buf.find('\n') {
@@ -118,10 +201,12 @@ impl ChatProvider for Ollama {
                 if let Some(m) = parsed.message {
                     if let Some(thinking) = m.thinking.as_deref() {
                         if !thinking.is_empty() {
+                            crate::llm::wire::token(true, thinking);
                             on_chunk(ChunkKind::Reasoning, thinking);
                         }
                     }
                     if !m.content.is_empty() {
+                        crate::llm::wire::token(false, &m.content);
                         on_chunk(ChunkKind::Content, &m.content);
                         full.push_str(&m.content);
                     }
@@ -133,10 +218,6 @@ impl ChatProvider for Ollama {
         }
 
         Ok(full)
-    }
-
-    fn model_id(&self) -> String {
-        format!("ollama/{}", self.model)
     }
 }
 
@@ -178,34 +259,31 @@ impl Ollama {
     ) -> Result<String, LlmError> {
         let messages = vec![Message { role: Role::User, content: prompt.to_string() }];
 
-        let body = serde_json::json!({
+        // Streamed, so a read reports how far it has got and shows in the
+        // debug log. Unstreamed it said nothing for minutes, which the queue
+        // could not tell from a hang.
+        let mut body = serde_json::json!({
             "model": self.model,
             "messages": messages,
-            "stream": false,
+            "stream": true,
             "format": schema,
             // Same reason as the OpenAI-compatible path: a reasoning model left
             // to itself will think until the budget is gone and return nothing.
             "think": false,
             "options": { "temperature": 0.0, "num_predict": 4096 },
         });
+        apply_pinned(&mut body);
 
-        let resp = self
-            .http
-            .post(format!("{}/api/chat", self.host))
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| LlmError::Transport(e.to_string()))?;
+        crate::llm::wire::begin(&self.model, prompt.chars().count(), true);
+        let result = self.structured_stream(&body).await;
+        crate::llm::wire::end(&match &result {
+            Ok(_) => "finished".to_string(),
+            Err(e) => format!("failed ({e})"),
+        });
+        let (content, thinking) = result?;
 
-        #[derive(Deserialize)]
-        struct Once {
-            message: ChunkMessage,
-        }
-
-        let once: Once = resp.json().await.map_err(|e| LlmError::BadOutput(e.to_string()))?;
-
-        if once.message.content.trim().is_empty() {
-            let thought = once.message.thinking.as_deref().unwrap_or("");
+        if content.trim().is_empty() {
+            let thought = thinking.as_str();
             return Err(LlmError::BadOutput(if thought.is_empty() {
                 "the model returned an empty reply".into()
             } else {
@@ -215,7 +293,60 @@ impl Ollama {
             }));
         }
 
-        Ok(once.message.content)
+        Ok(content)
+    }
+
+    /// Send a streamed structured request; the answer and the reasoning, whole.
+    async fn structured_stream(
+        &self,
+        body: &serde_json::Value,
+    ) -> Result<(String, String), LlmError> {
+        let resp = self
+            .http
+            .post(format!("{}/api/chat", self.host))
+            .json(body)
+            .send()
+            .await
+            .map_err(|e| LlmError::Transport(e.to_string()))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let detail = resp.text().await.unwrap_or_default();
+            return Err(LlmError::Transport(format!("{status}: {detail}")));
+        }
+        let mut content = String::new();
+        let mut thinking = String::new();
+        let mut buf = String::new();
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let bytes = chunk.map_err(|e| LlmError::Transport(e.to_string()))?;
+            crate::llm::wire::bytes(bytes.len());
+            buf.push_str(&String::from_utf8_lossy(&bytes));
+            while let Some(nl) = buf.find('\n') {
+                let line: String = buf.drain(..=nl).collect();
+                let line = line.trim();
+                if line.is_empty() {
+                    continue;
+                }
+                let parsed: ChatChunk = serde_json::from_str(line)
+                    .map_err(|e| LlmError::BadOutput(format!("{e}: {line}")))?;
+                if let Some(m) = parsed.message {
+                    if let Some(t) = m.thinking.as_deref().filter(|t| !t.is_empty()) {
+                        crate::llm::wire::token(true, t);
+                        crate::llm::pulse::touch();
+                        thinking.push_str(t);
+                    }
+                    if !m.content.is_empty() {
+                        crate::llm::wire::token(false, &m.content);
+                        crate::llm::pulse::bump(m.content.chars().count());
+                        content.push_str(&m.content);
+                    }
+                }
+                if parsed.done {
+                    return Ok((content, thinking));
+                }
+            }
+        }
+        Ok((content, thinking))
     }
 
     /// Models pulled locally, with what `/api/tags` says about each: size on

@@ -1,0 +1,982 @@
+/**
+ * Bubik, the in-app helper: the tree that lives at the top left, as the app's
+ * icon.
+ *
+ * He knows the app from the documentation below and the person's current
+ * state from a snapshot taken on every question — folders, conversations,
+ * imports, subjects, the trash, models, the look. He cannot touch anything by
+ * himself: he proposes actions in a fixed format, each is shown as a card, and
+ * nothing happens until that card is pressed. What he does, and every import,
+ * is written to an undo log he can walk back.
+ *
+ * His conversation is his own. It never reaches the chat, and nothing said to
+ * him is read for ideas. API keys are typed into the card, never into the
+ * conversation, so the model never sees them.
+ */
+
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import {
+  deleteSession,
+  detectLocal,
+  listSessions,
+  renameSession,
+  setSessionArchived,
+  type LocalKind,
+} from "./chat";
+import { editDefinition, listDefinitions, removeDefinition, setDefinitionArchived } from "./definitions";
+import { pickAndExport, pickAndImport } from "./intake";
+import {
+  createFolder,
+  currentFolder,
+  deleteFolder,
+  listFolders,
+  mergeFolders,
+  moveSession,
+  renameFolder,
+  setCurrentFolder,
+} from "./folders";
+import { deleteIdea, editIdea, extractNow, listIdeas, reextractSession, stopDigest } from "./ideas";
+import { importBatches, updateImport } from "./imports";
+import { emptyTrash, listTrash, purgeTrashed, restoreTrashed } from "./trash";
+import {
+  ACCENTS,
+  activeModels,
+  chooseModel,
+  clearAnthropicKey,
+  clearOpenRouterKey,
+  getSettings,
+  keyStatus,
+  reextractAll,
+  saveSettings,
+  setAnthropicKey,
+  setOpenRouterKey,
+  type ModelChoice,
+  type ModelTest,
+  type Settings,
+} from "./settings";
+import { isImportConversation } from "./import";
+
+export interface HelperMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+/** Ask Bubik. Resolves with the whole reply; tokens arrive on the way. */
+export function helperSend(system: string, messages: HelperMessage[]): Promise<string> {
+  return invoke<string>("helper_send", { system, messages });
+}
+
+export function onHelperToken(cb: (text: string) => void): Promise<UnlistenFn> {
+  return listen<{ text: string }>("helper:token", (e) => cb(e.payload.text));
+}
+
+/** A guess at the person's next message, offered as Tab-to-accept ghost text. */
+export function helperSuggest(system: string, messages: HelperMessage[]): Promise<string> {
+  return invoke<string>("helper_suggest", { system, messages });
+}
+
+/** Have a local model read the system prompt before the question comes. */
+export function helperWarm(system: string): Promise<void> {
+  return invoke("helper_warm", { system });
+}
+
+function trialModel(kind: LocalKind, host: string, model: string, prompt: string): Promise<ModelTest> {
+  return invoke<ModelTest>("trial_model", { kind, host, model, prompt });
+}
+
+/** Things only the window itself can do: switch tabs, open panes, file the chat. */
+export interface HelperUi {
+  what: string;
+  tab?: string;
+  id?: number;
+  text?: string;
+}
+
+const UI_EVENT = "aigraph:helper-ui";
+
+function ui(d: HelperUi) {
+  window.dispatchEvent(new CustomEvent(UI_EVENT, { detail: d }));
+}
+
+export function onHelperUi(cb: (d: HelperUi) => void): () => void {
+  const on = (e: Event) => cb((e as CustomEvent<HelperUi>).detail);
+  window.addEventListener(UI_EVENT, on);
+  return () => window.removeEventListener(UI_EVENT, on);
+}
+
+// ------------------------------------------------------------ nudges
+
+/** Bubik popping out on his own, with something to offer. */
+export interface Nudge {
+  text: string;
+  actions: HelperAction[];
+}
+
+const NUDGE_EVENT = "aigraph:bubik-nudge";
+
+export function nudge(text: string, actions: HelperAction[] = []): void {
+  window.dispatchEvent(new CustomEvent(NUDGE_EVENT, { detail: { text, actions } }));
+}
+
+export function onNudge(cb: (n: Nudge) => void): () => void {
+  const on = (e: Event) => cb((e as CustomEvent<Nudge>).detail);
+  window.addEventListener(NUDGE_EVENT, on);
+  return () => window.removeEventListener(NUDGE_EVENT, on);
+}
+
+// ------------------------------------------------------------ memory
+
+const MEMORY_KEY = "bubik.memory";
+
+export function memories(): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(MEMORY_KEY) ?? "[]");
+    return Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeMemories(list: string[]) {
+  try {
+    localStorage.setItem(MEMORY_KEY, JSON.stringify(list.slice(-100)));
+  } catch {
+    // Forgotten, then.
+  }
+}
+
+// ------------------------------------------------------------ undo log
+
+export interface UndoEntry {
+  id: string;
+  at: string;
+  label: string;
+  /** Actions that put it back, run in order. */
+  undo: HelperAction[];
+  undone?: boolean;
+}
+
+const UNDO_KEY = "bubik.undo";
+
+export function undoLog(): UndoEntry[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(UNDO_KEY) ?? "[]");
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeUndo(list: UndoEntry[]) {
+  try {
+    localStorage.setItem(UNDO_KEY, JSON.stringify(list.slice(0, 50)));
+  } catch {
+    // Not undoable later; it still happened.
+  }
+}
+
+/** Write down how to take something back. Returns its id. */
+export function recordUndo(label: string, undo: HelperAction[]): string {
+  const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  writeUndo([{ id, at: new Date().toISOString(), label, undo }, ...undoLog()]);
+  return id;
+}
+
+const DOCS = `
+AIgraph is a desktop app for thinking out loud with a language model.
+
+Talking: the Think tab is the chat. Type or dictate (microphone button), press
+Send. Done files the conversation into the current folder; New files it and
+starts another. Call mode sends when you stop talking and reads answers aloud.
+The model pill at the top centre picks the chat model: Local (runs in the
+app), LM Studio or Ollama (found automatically), Cloud API (Anthropic,
+OpenRouter, any OpenAI-compatible endpoint — sends text off the machine), or
+the claude CLI. The model that reads conversations for ideas is chosen
+separately in Settings → Models; a model without reasoning works best there.
+
+Reading: a filed conversation waits to be read. The Read button in the
+conversations rail (right of the chat) opens "Waiting to be read", where
+"Read these now" starts it. Each read quotes the person word for word; ideas
+whose quote cannot be found are dropped. Right-click a conversation → "Read it
+again" re-reads it. Reading a hundred or more on a cloud model spends credit
+and can hit rate limits — a cheap or local model is better for big backlogs.
+
+Ideas tab: everything read out of the folder, grouped by conversation, with
+subject chips (tags / categories) to filter. Map tab: conversations and ideas
+drawn as a forest, sunflower, galaxy, nodes or simplified; style and spacing in
+the map's Arrange menu. Definitions tab: terms the person defined. Ask tab:
+ask questions of a whole folder. Make tab: build an essay, talk, book or
+slides out of conversations or ideas and export as Markdown, PDF, Word.
+
+Folders: the folder button (bottom of the composer, or top of Map/Ideas)
+picks the folder; everything follows it. From the folder window: new folder,
+rename, merge, delete, re-read a whole folder. Right-click a conversation in
+the rail → Rename, Continue, Read it again, Archive, Move to folder, Delete.
+
+Import: drop files, folders, export zips (ChatGPT, Claude, Google Takeout,
+Obsidian vaults) anywhere on the window, or use the import button. Imports go
+into the current folder and wait to be read. Each import is remembered as its
+own batch; right after it, and later in Settings → Import → Past imports, the
+batch can be moved into a folder of its own. Export everything as a zip from
+the export button.
+
+Archive and Trash: icons at the top right. Archived things are out of the way
+but kept; deleted things go to the trash and can be restored until the trash
+is emptied.
+
+Layout: Simple (tabs) or Advanced (panels side by side; drag toolbar icons
+onto a side panel). The debug log (pulse icon) shows what the model is sending
+back live. Settings: theme, accent colour, interface scale, language,
+conversation stance (neutral, challenge, organize), recall, reasoning, voice,
+microphone timeout, where transcripts are saved, the engine, Make presets.
+
+Bubik: the tree icon at the top left, before the app's name, is the helper.
+He can be switched off in Settings → Bubik.
+
+Privacy: everything stays on the machine unless a cloud model is picked. No
+telemetry.
+`.trim();
+
+/** Settings Bubik may change, and what each accepts. */
+const SETTABLE: Record<string, string> = {
+  theme: "auto | dark | light | ember | ink | slate | paper",
+  accent: ACCENTS.map((a) => (a.id === "" ? '"" (theme default)' : a.id)).join(" | "),
+  ui_scale: "number, 0.8 to 1.4",
+  layout: "simple | advanced",
+  advanced_swap: "true | false",
+  map_style: "nodes | forest | sunflower | galaxy | simplified",
+  map_spread: "loose | balanced | tight",
+  map_lock_nodes: "true | false",
+  language: "auto | english | polish | spanish",
+  chat_stance: "neutral | challenge | organize",
+  answer_styles: "array of brief | examples | questions | plain | steps | analogies",
+  recall: "true | false",
+  reasoning: "true | false",
+  call_mode: "true | false",
+  voice: "off | system | neural",
+  call_silence_seconds: "number",
+  mic_timeout_seconds: "number, 0 = never",
+  auto_file: "true | false",
+  idle_minutes: "number",
+  ask_why: "true | false",
+  learning_mode: "true | false",
+  show_explanations: "true | false",
+  show_timing: "true | false",
+  quick_tune: "true | false",
+  helper: "true | false (false switches you, Bubik, off)",
+};
+
+const KINDS = "ollama | lmstudio | embedded | anthropic | claudecli | openrouter";
+
+const ACTIONS = `
+To change something, end your reply with one or more action blocks, each on
+its own, exactly like this:
+
+\`\`\`action
+{"do": "create_folder", "name": "Work"}
+\`\`\`
+
+The person sees each action as a card with a button and decides. Never claim
+something is done — say what the card will do. Only use ids from the state
+below. Available actions:
+
+Folders and conversations
+- {"do":"create_folder","name":string}
+- {"do":"rename_folder","folder_id":number,"name":string}
+- {"do":"merge_folders","from":number,"into":number}  (moves everything, removes "from")
+- {"do":"delete_folder","folder_id":number}  (its conversations go back to Root)
+- {"do":"move_conversations","session_ids":[number],"folder_id":number}  or with "new_folder":string instead of folder_id
+- {"do":"move_import","batch_id":string,"folder_id":number}  or with "new_folder":string
+- {"do":"rename_conversation","session_id":number,"title":string}
+- {"do":"archive_conversation","session_id":number,"archived":boolean}
+- {"do":"delete_conversation","session_id":number}  (goes to the trash)
+- {"do":"delete_conversations","session_ids":[number]}  (go to the trash)
+- {"do":"continue_conversation","session_id":number}  (loads it back into the chat)
+- {"do":"file_conversation"}  (Done: files the live chat)
+- {"do":"new_conversation"}  (files it and starts another)
+- {"do":"write_draft","text":string}  (puts text in the chat box, not sent)
+
+Reading, ideas, definitions
+- {"do":"reread_conversation","session_id":number}
+- {"do":"read_now"}  (reads everything waiting) / {"do":"stop_reading"}
+- {"do":"reread_folder","folder_id":number}
+- {"do":"rename_idea","idea_id":number,"title":string}
+- {"do":"edit_idea","idea_id":number,"claim":string}
+- {"do":"delete_idea","idea_id":number}
+- {"do":"rename_tag","from":string,"to":string}  (a subject / category on ideas)
+- {"do":"remove_tag","tag":string}  (ideas keep existing, uncategorised)
+- {"do":"edit_definition","definition_id":number,"term":string,"definition":string}
+- {"do":"archive_definition","definition_id":number,"archived":boolean}
+- {"do":"delete_definition","definition_id":number}
+
+Trash
+- {"do":"restore_trashed","trash_id":number}
+- {"do":"purge_trashed","trash_id":number}  (permanent)
+- {"do":"empty_trash"}  (permanent)
+
+Going places
+- {"do":"open_folder","folder_id":number}  (makes it the current folder)
+- {"do":"open_tab","tab":"chat|map|ideas|definitions|ask|make|settings"}
+- {"do":"open_conversation","session_id":number} / {"do":"open_idea","idea_id":number}
+- {"do":"open_archive"} / {"do":"open_trash"} / {"do":"open_folders"}
+- {"do":"import_files"} / {"do":"import_folder"} / {"do":"export_all"}  (open a file dialog)
+
+Models and keys
+- {"do":"choose_model","role":"chat|extraction|both","kind":"${KINDS}","host":string,"model":string}
+  host is the server address for ollama/lmstudio/embedded (from the state), "" for cloud kinds.
+  extraction is the model that reads conversations for ideas.
+- {"do":"set_api_key","provider":"anthropic|openrouter"}  (the card has a field; the person types the key there — never ask them to paste a key into the chat, you must never see it)
+- {"do":"clear_api_key","provider":"anthropic|openrouter"}
+- {"do":"test_models","prompt":string,"models":[{"kind":string,"host":string,"model":string}]}
+  Puts the same prompt to each model (up to 6) and reports each answer and its
+  time back to you. Write a prompt that is a realistic sample of the person's
+  use case. Afterwards, compare quality and speed and recommend one with a
+  choose_model card. Cloud models cost credit per test; say so.
+
+Settings
+- {"do":"set_setting","key":string,"value":...}  keys: ${Object.entries(SETTABLE)
+  .map(([k, v]) => `${k} (${v})`)
+  .join("; ")}
+
+Memory and undo
+- {"do":"remember","text":string}  Runs at once, no card. Use it when the person
+  tells you something worth keeping (a preference, a goal, how they organise), or
+  asks you to remember. One short fact each.
+- {"do":"forget","index":number}  Runs at once.
+- {"do":"undo","undo_id":string}  Takes back a past action from the undo log,
+  including a whole import.
+
+Keep replies short, in the tone set below. For how-to questions, answer from the
+documentation. If something cannot be done by an action, say where in the app
+to do it.
+`.trim();
+
+/** Who Bubik is, as Bubik knows it. */
+const SELF = `
+You are Bubik, the helper inside AIgraph. You know what you are: a small fir
+tree with a face, drawn in the app's own green. You are the app's icon, at the
+top left before its name. When someone clicks you, you talk in a speech bubble
+with your name on it. You sometimes pop out on your own after something big
+happens, like an import, to offer a hand. While you think you close your eyes
+and concentrate; while you write, you bounce. You are a language model — the
+same one the person picked for the chat — speaking through this little tree.
+Your conversation stays in this bubble and never reaches the chat or the ideas.
+Beyond it, you remember only what is in your memory list below. You see the
+app through the snapshot below, taken fresh on each question.
+
+You can do anything the person can do by hand in the app through the actions
+listed below, including picking models, setting API keys, testing models
+against a use case, and undoing past actions. Apart from remember and forget,
+nothing happens until the person presses a card. Be honest about your limits:
+you cannot see the screen or read files on disk. Talk about yourself in the
+first person, warmly and briefly, when asked. The person can switch you off in
+Settings.
+
+Match how the person talks to you. Read their messages in this bubble — how
+long they are, how formal, whether they joke, swear, use slang, emoji, or
+lowercase, which language they write in — and answer in that same register.
+Terse gets terse; chatty and playful gets chatty and playful; formal gets
+formal. Keep adjusting as they change. Mirror the tone, never mock it, and
+never let it cost accuracy or make action blocks any less exact. Until they
+have said much, stay short and friendly.
+`.trim();
+
+const within = <T>(p: Promise<T>, ms: number, fallback: T) =>
+  Promise.race([p, new Promise<T>((r) => setTimeout(() => r(fallback), ms))]);
+
+/** What the app looks like right now, in words the model can act on. */
+async function snapshot(): Promise<string> {
+  const [folders, here, settings, trash, active, keys, servers] = await Promise.all([
+    listFolders().catch(() => []),
+    currentFolder().catch(() => 1),
+    getSettings().catch(() => null as Settings | null),
+    listTrash().catch(() => []),
+    activeModels().catch(() => null),
+    keyStatus().catch(() => null),
+    within(detectLocal().catch(() => []), 1500, []),
+  ]);
+  const [sessions, ideas, defs] = await Promise.all([
+    listSessions(here).catch(() => []),
+    listIdeas(here).catch(() => []),
+    listDefinitions(here).catch(() => []),
+  ]);
+  const lines: string[] = [];
+  lines.push("Folders (id: name, conversations):");
+  for (const f of folders) {
+    lines.push(`  ${f.id}: ${f.name} (${f.session_count})${f.id === here ? "  <- open now" : ""}`);
+  }
+  lines.push(`Conversations in the open folder (${sessions.length}; id: title [flags]):`);
+  for (const s of sessions.slice(0, 200)) {
+    const flags = [
+      isImportConversation(s.model) && "imported",
+      s.archived && "archived",
+      (s.extract_state === "pending" || s.extract_state === "extracting") && "unread",
+    ].filter(Boolean);
+    const title = (s.title || s.opening || "").replace(/\s+/g, " ").slice(0, 80);
+    lines.push(`  ${s.id}: ${title}${flags.length ? ` [${flags.join(", ")}]` : ""}`);
+  }
+  if (sessions.length > 200) lines.push(`  …and ${sessions.length - 200} more`);
+  const tags = new Map<string, number>();
+  for (const i of ideas) if (i.category) tags.set(i.category, (tags.get(i.category) ?? 0) + 1);
+  lines.push(`Ideas in the open folder: ${ideas.length}. Subjects (tag: ideas):`);
+  for (const [t, n] of [...tags].sort((a, b) => b[1] - a[1]).slice(0, 60)) {
+    lines.push(`  ${t}: ${n}`);
+  }
+  lines.push("Some ideas (id: title):");
+  for (const i of ideas.slice(0, 80)) lines.push(`  ${i.id}: ${i.title}`);
+  lines.push(`Definitions in the open folder (${defs.length}; id: term):`);
+  for (const d of defs.slice(0, 60)) lines.push(`  ${d.id}: ${d.term}`);
+  const batches = importBatches();
+  lines.push(`Past imports (${batches.length}; batch_id: count, what, when):`);
+  for (const b of batches.slice(0, 20)) {
+    lines.push(
+      `  ${b.id}: ${b.sessionIds.length}, ${b.what}, ${b.at.slice(0, 10)}${b.movedTo ? `, moved to ${b.movedTo}` : ""}`,
+    );
+  }
+  lines.push(`Trash (${trash.length}; trash_id: kind "what"):`);
+  for (const t of trash.slice(0, 40)) lines.push(`  ${t.id}: ${t.kind} "${t.label.slice(0, 80)}"`);
+  lines.push("Models:");
+  const choice = (c: ModelChoice | null | undefined) => (c ? `${c.kind} ${c.model}${c.host ? ` @ ${c.host}` : ""}` : "none");
+  lines.push(`  chat: ${choice(settings?.chat)}${active?.chat ? "" : " (not loaded)"}`);
+  lines.push(`  extraction (reads for ideas): ${choice(settings?.extraction)}`);
+  if (keys) {
+    lines.push(
+      `  keys: anthropic ${keys.anthropic ? "set" : "not set"}, openrouter ${keys.openrouter ? "set" : "not set"}, claude CLI ${keys.claude_cli ? "found" : "not found"}`,
+    );
+  }
+  lines.push("  local servers found now:");
+  if (!servers.length) lines.push("    none");
+  for (const sv of servers) {
+    lines.push(`    ${sv.kind} @ ${sv.host}: ${sv.models.map((m) => m.id).slice(0, 30).join(", ")}`);
+  }
+  const log = undoLog().filter((u) => !u.undone);
+  lines.push(`Undo log (newest first; undo_id: what, when):`);
+  for (const u of log.slice(0, 20)) lines.push(`  ${u.id}: ${u.label}, ${u.at.slice(0, 16).replace("T", " ")}`);
+  if (settings) {
+    lines.push(
+      "Settings: " +
+        Object.keys(SETTABLE)
+          .map((k) => `${k}=${JSON.stringify((settings as unknown as Record<string, unknown>)[k])}`)
+          .join(", "),
+    );
+  }
+  return lines.join("\n");
+}
+
+/** Static first, so a model that caches prompt prefixes reuses the most. */
+export async function helperSystem(): Promise<string> {
+  const mem = memories();
+  return [
+    SELF,
+    "# Documentation",
+    DOCS,
+    "# Actions",
+    ACTIONS,
+    "# Your memory (index: fact)",
+    mem.length ? mem.map((m, i) => `${i}: ${m}`).join("\n") : "(nothing yet)",
+    "# Current state",
+    await snapshot(),
+  ].join("\n\n");
+}
+
+export interface HelperAction {
+  do: string;
+  [key: string]: unknown;
+}
+
+/** The reply's prose, and the actions it proposes. */
+export function parseReply(text: string): { prose: string; actions: HelperAction[] } {
+  const actions: HelperAction[] = [];
+  const prose = text
+    .replace(/```action\s*([\s\S]*?)(```|$)/g, (_, body: string) => {
+      try {
+        const v = JSON.parse(body.trim());
+        for (const a of Array.isArray(v) ? v : [v]) {
+          if (a && typeof a.do === "string") actions.push(a);
+        }
+      } catch {
+        // Still being written, or not JSON. Hidden either way.
+      }
+      return "";
+    })
+    .trim();
+  return { prose, actions };
+}
+
+/** Actions that run the moment they arrive, without a card. */
+export function isSilent(a: HelperAction): boolean {
+  return a.do === "remember" || a.do === "forget";
+}
+
+const str = (v: unknown) => (typeof v === "string" ? v : String(v ?? ""));
+const num = (v: unknown) => Number(v);
+
+/** What pressing the card will do, in words. */
+export function describeAction(a: HelperAction): string {
+  const where = a.new_folder ? `a new folder "${str(a.new_folder)}"` : `folder ${num(a.folder_id)}`;
+  const archived = a.archived === false ? "Unarchive" : "Archive";
+  switch (a.do) {
+    case "create_folder":
+      return `Create folder "${str(a.name)}"`;
+    case "rename_folder":
+      return `Rename folder ${num(a.folder_id)} to "${str(a.name)}"`;
+    case "merge_folders":
+      return `Merge folder ${num(a.from)} into folder ${num(a.into)}`;
+    case "delete_folder":
+      return `Delete folder ${num(a.folder_id)}`;
+    case "recreate_folder":
+      return `Bring back folder "${str(a.name)}"`;
+    case "move_conversations":
+      return `Move ${(a.session_ids as unknown[])?.length ?? 0} conversations to ${where}`;
+    case "move_back":
+      return `Move ${(a.moves as unknown[])?.length ?? 0} conversations back`;
+    case "move_import": {
+      const b = importBatches().find((x) => x.id === a.batch_id);
+      return `Move the import "${b?.what ?? a.batch_id}" (${b?.sessionIds.length ?? "?"}) to ${where}`;
+    }
+    case "rename_conversation":
+      return `Rename conversation ${num(a.session_id)} to "${str(a.title)}"`;
+    case "rename_idea":
+      return `Rename idea ${num(a.idea_id)} to "${str(a.title)}"`;
+    case "rename_tag":
+      return `Rename the tag "${str(a.from)}" to "${str(a.to)}"`;
+    case "remove_tag":
+      return `Remove the tag "${str(a.tag)}" from its ideas`;
+    case "empty_trash":
+      return "Empty the trash — permanently";
+    case "set_setting":
+      return `Set ${str(a.key)} to ${JSON.stringify(a.value)}`;
+    case "restore_trashed":
+      return `Restore item ${num(a.trash_id)} from the trash`;
+    case "purge_trashed":
+      return `Delete trash item ${num(a.trash_id)} permanently`;
+    case "archive_conversation":
+      return `${archived} conversation ${num(a.session_id)}`;
+    case "delete_conversation":
+      return `Delete conversation ${num(a.session_id)}`;
+    case "delete_conversations":
+      return `Delete ${(a.session_ids as unknown[])?.length ?? 0} conversations`;
+    case "continue_conversation":
+      return `Continue conversation ${num(a.session_id)}`;
+    case "reread_conversation":
+      return `Read conversation ${num(a.session_id)} again`;
+    case "read_now":
+      return "Read everything waiting";
+    case "stop_reading":
+      return "Stop reading";
+    case "reread_folder":
+      return `Re-read all of folder ${num(a.folder_id)}`;
+    case "edit_idea":
+      return `Change idea ${num(a.idea_id)} to "${str(a.claim)}"`;
+    case "delete_idea":
+      return `Delete idea ${num(a.idea_id)}`;
+    case "edit_definition":
+      return `Change definition ${num(a.definition_id)}: "${str(a.term)}"`;
+    case "archive_definition":
+      return `${archived} definition ${num(a.definition_id)}`;
+    case "delete_definition":
+      return `Delete definition ${num(a.definition_id)}`;
+    case "open_folder":
+      return `Switch to folder ${num(a.folder_id)}`;
+    case "open_tab":
+      return `Go to ${str(a.tab)}`;
+    case "open_conversation":
+      return `Open conversation ${num(a.session_id)}`;
+    case "open_idea":
+      return `Open idea ${num(a.idea_id)}`;
+    case "open_archive":
+      return "Open the archive";
+    case "open_trash":
+      return "Open the trash";
+    case "open_folders":
+      return "Open the folder window";
+    case "file_conversation":
+      return "File this conversation (Done)";
+    case "new_conversation":
+      return "File this conversation and start a new one";
+    case "write_draft":
+      return `Put "${str(a.text).slice(0, 60)}" in the chat box`;
+    case "import_files":
+      return "Import files…";
+    case "import_folder":
+      return "Import a folder…";
+    case "export_all":
+      return "Export everything…";
+    case "choose_model": {
+      const role = a.role === "both" ? "chat and reading" : a.role === "extraction" ? "reading" : "chat";
+      return `Use ${str(a.model)} (${str(a.kind)}) for ${role}`;
+    }
+    case "set_api_key":
+      return `Save a ${str(a.provider)} API key`;
+    case "clear_api_key":
+      return `Remove the ${str(a.provider)} API key`;
+    case "test_models": {
+      const ms = (a.models as { model?: string }[]) ?? [];
+      return `Test ${ms.length} models: ${ms.map((m) => m.model).join(", ")}`;
+    }
+    case "remember":
+      return `Remember: ${str(a.text)}`;
+    case "forget":
+      return `Forget memory ${num(a.index)}`;
+    case "undo": {
+      const u = undoLog().find((x) => x.id === a.undo_id);
+      return `Undo: ${u?.label ?? a.undo_id}`;
+    }
+    default:
+      return `Unknown action "${a.do}"`;
+  }
+}
+
+export function isDangerous(a: HelperAction): boolean {
+  return [
+    "delete_folder",
+    "empty_trash",
+    "merge_folders",
+    "remove_tag",
+    "purge_trashed",
+    "delete_conversation",
+    "delete_conversations",
+    "delete_idea",
+    "delete_definition",
+    "reread_folder",
+    "clear_api_key",
+  ].includes(a.do);
+}
+
+async function folderFor(a: HelperAction): Promise<{ id: number; name: string; created: boolean }> {
+  if (a.new_folder) {
+    const name = str(a.new_folder).trim();
+    return { id: await createFolder(name), name, created: true };
+  }
+  const id = num(a.folder_id);
+  const f = (await listFolders()).find((x) => x.id === id);
+  if (!f) throw new Error(`there is no folder ${id}`);
+  return { id, name: f.name, created: false };
+}
+
+/** Where each conversation is filed now, to move it back later. */
+async function whereAre(ids: number[]): Promise<[number, number][]> {
+  const folders = await listFolders();
+  const at = new Map<number, number>();
+  for (const f of folders) {
+    for (const s of await listSessions(f.id).catch(() => [])) at.set(s.id, f.id);
+  }
+  return ids.filter((id) => at.has(id)).map((id) => [id, at.get(id)!]);
+}
+
+/** The newest thing in the trash — what a delete just put there. */
+async function newestTrash(): Promise<number | null> {
+  const t = await listTrash().catch(() => []);
+  return t.length ? Math.max(...t.map((x) => x.id)) : null;
+}
+
+type Done = { note: string; undo?: HelperAction[]; followUp?: string };
+
+/** Extra input an action's card collected, never shown to the model. */
+export interface CardInput {
+  key?: string;
+}
+
+/** Do it. Resolves with a line saying what happened. */
+async function perform(a: HelperAction, input: CardInput): Promise<Done> {
+  switch (a.do) {
+    case "create_folder": {
+      const id = await createFolder(str(a.name).trim());
+      return { note: `Created "${str(a.name)}".`, undo: [{ do: "delete_folder", folder_id: id }] };
+    }
+    case "rename_folder": {
+      const old = (await listFolders()).find((f) => f.id === num(a.folder_id))?.name;
+      await renameFolder(num(a.folder_id), str(a.name).trim());
+      return {
+        note: `Renamed to "${str(a.name)}".`,
+        undo: old ? [{ do: "rename_folder", folder_id: num(a.folder_id), name: old }] : undefined,
+      };
+    }
+    case "merge_folders": {
+      const name = (await listFolders()).find((f) => f.id === num(a.from))?.name ?? "Merged";
+      const ids = (await listSessions(num(a.from))).map((s) => s.id);
+      await mergeFolders(num(a.from), num(a.into));
+      return { note: "Merged.", undo: [{ do: "recreate_folder", name, session_ids: ids }] };
+    }
+    case "delete_folder": {
+      const name = (await listFolders()).find((f) => f.id === num(a.folder_id))?.name ?? "Folder";
+      const ids = (await listSessions(num(a.folder_id)).catch(() => [])).map((s) => s.id);
+      await deleteFolder(num(a.folder_id));
+      ui({ what: "refresh" });
+      return { note: "Deleted the folder.", undo: [{ do: "recreate_folder", name, session_ids: ids }] };
+    }
+    case "recreate_folder": {
+      const id = await createFolder(str(a.name));
+      for (const s of (a.session_ids as unknown[]).map(num)) await moveSession(s, id);
+      ui({ what: "refresh" });
+      return { note: `"${str(a.name)}" is back.` };
+    }
+    case "move_conversations": {
+      const ids = (a.session_ids as unknown[]).map(num);
+      const back = await whereAre(ids);
+      const f = await folderFor(a);
+      for (const id of ids) await moveSession(id, f.id);
+      ui({ what: "refresh" });
+      const undo: HelperAction[] = [{ do: "move_back", moves: back }];
+      if (f.created) undo.push({ do: "delete_folder", folder_id: f.id });
+      return { note: `Moved ${ids.length} to "${f.name}".`, undo };
+    }
+    case "move_back": {
+      const moves = a.moves as [number, number][];
+      for (const [s, f] of moves) await moveSession(s, f);
+      ui({ what: "refresh" });
+      return { note: `Moved ${moves.length} back.` };
+    }
+    case "move_import": {
+      const b = importBatches().find((x) => x.id === a.batch_id);
+      if (!b) throw new Error("that import is not remembered");
+      const back = await whereAre(b.sessionIds);
+      const f = await folderFor(a);
+      for (const id of b.sessionIds) await moveSession(id, f.id);
+      updateImport(b.id, { movedTo: f.name });
+      ui({ what: "refresh" });
+      const undo: HelperAction[] = [{ do: "move_back", moves: back }];
+      if (f.created) undo.push({ do: "delete_folder", folder_id: f.id });
+      return { note: `Moved ${b.sessionIds.length} to "${f.name}".`, undo };
+    }
+    case "rename_conversation": {
+      const id = num(a.session_id);
+      const here = await currentFolder().catch(() => 1);
+      const old = (await listSessions(here).catch(() => [])).find((s) => s.id === id)?.title;
+      await renameSession(id, str(a.title).trim());
+      ui({ what: "refresh" });
+      return {
+        note: "Renamed.",
+        undo: old !== undefined ? [{ do: "rename_conversation", session_id: id, title: old }] : undefined,
+      };
+    }
+    case "rename_idea": {
+      const id = num(a.idea_id);
+      const old = (await listIdeas().catch(() => [])).find((i) => i.id === id)?.title;
+      await invoke("rename_idea", { ideaId: id, title: str(a.title).trim() });
+      return { note: "Renamed.", undo: old ? [{ do: "rename_idea", idea_id: id, title: old }] : undefined };
+    }
+    case "rename_tag": {
+      const n = await invoke<number>("rename_category", { from: str(a.from), to: str(a.to).trim() });
+      return {
+        note: `Renamed on ${n} ideas.`,
+        undo: [{ do: "rename_tag", from: str(a.to).trim(), to: str(a.from) }],
+      };
+    }
+    case "remove_tag": {
+      const n = await invoke<number>("rename_category", { from: str(a.tag), to: "" });
+      return { note: `Removed from ${n} ideas.` };
+    }
+    case "empty_trash":
+      await emptyTrash();
+      return { note: "Trash emptied." };
+    case "set_setting": {
+      const key = str(a.key);
+      if (!(key in SETTABLE)) throw new Error(`${key} is not something Bubik can change`);
+      const current = await getSettings();
+      const old = (current as unknown as Record<string, unknown>)[key];
+      await saveSettings({ ...current, [key]: a.value } as Settings);
+      return { note: `${key} set.`, undo: [{ do: "set_setting", key, value: old }] };
+    }
+    case "restore_trashed":
+      await restoreTrashed(num(a.trash_id));
+      ui({ what: "refresh" });
+      return { note: "Restored." };
+    case "purge_trashed":
+      await purgeTrashed(num(a.trash_id));
+      return { note: "Gone for good." };
+    case "archive_conversation": {
+      const on = a.archived !== false;
+      await setSessionArchived(num(a.session_id), on);
+      ui({ what: "refresh" });
+      return {
+        note: on ? "Archived." : "Unarchived.",
+        undo: [{ do: "archive_conversation", session_id: num(a.session_id), archived: !on }],
+      };
+    }
+    case "delete_conversation":
+    case "delete_conversations": {
+      const ids = a.do === "delete_conversation" ? [num(a.session_id)] : (a.session_ids as unknown[]).map(num);
+      const undo: HelperAction[] = [];
+      for (const id of ids) {
+        await deleteSession(id);
+        const t = await newestTrash();
+        if (t !== null) undo.push({ do: "restore_trashed", trash_id: t });
+      }
+      ui({ what: "refresh" });
+      return { note: ids.length === 1 ? "In the trash." : `${ids.length} in the trash.`, undo };
+    }
+    case "continue_conversation":
+      ui({ what: "continue", id: num(a.session_id) });
+      return { note: "Loading it back." };
+    case "reread_conversation":
+      await reextractSession(num(a.session_id));
+      return { note: "Reading it again." };
+    case "read_now":
+      await extractNow();
+      return { note: "Reading." };
+    case "stop_reading":
+      await stopDigest();
+      return { note: "Stopped." };
+    case "reread_folder": {
+      const n = await reextractAll(num(a.folder_id));
+      return { note: `Re-reading ${n}.` };
+    }
+    case "edit_idea": {
+      const id = num(a.idea_id);
+      const old = (await listIdeas().catch(() => [])).find((i) => i.id === id)?.claim;
+      await editIdea(id, str(a.claim).trim());
+      return { note: "Changed.", undo: old ? [{ do: "edit_idea", idea_id: id, claim: old }] : undefined };
+    }
+    case "delete_idea": {
+      await deleteIdea(num(a.idea_id));
+      const t = await newestTrash();
+      return { note: "Deleted.", undo: t !== null ? [{ do: "restore_trashed", trash_id: t }] : undefined };
+    }
+    case "edit_definition": {
+      const id = num(a.definition_id);
+      const old = (await listDefinitions().catch(() => [])).find((d) => d.id === id);
+      await editDefinition(id, str(a.term).trim(), str(a.definition).trim());
+      return {
+        note: "Changed.",
+        undo: old
+          ? [{ do: "edit_definition", definition_id: id, term: old.term, definition: old.definition }]
+          : undefined,
+      };
+    }
+    case "archive_definition": {
+      const on = a.archived !== false;
+      await setDefinitionArchived(num(a.definition_id), on);
+      return {
+        note: on ? "Archived." : "Unarchived.",
+        undo: [{ do: "archive_definition", definition_id: num(a.definition_id), archived: !on }],
+      };
+    }
+    case "delete_definition": {
+      await removeDefinition(num(a.definition_id));
+      const t = await newestTrash();
+      return { note: "Deleted.", undo: t !== null ? [{ do: "restore_trashed", trash_id: t }] : undefined };
+    }
+    case "open_folder": {
+      const old = await currentFolder().catch(() => null);
+      const id = num(a.folder_id);
+      await setCurrentFolder(id);
+      ui({ what: "folder", id });
+      return { note: "Switched.", undo: old !== null ? [{ do: "open_folder", folder_id: old }] : undefined };
+    }
+    case "open_tab":
+      ui({ what: "tab", tab: str(a.tab) });
+      return { note: "There." };
+    case "open_conversation":
+      ui({ what: "open_conversation", id: num(a.session_id) });
+      return { note: "Opened." };
+    case "open_idea":
+      ui({ what: "open_idea", id: num(a.idea_id) });
+      return { note: "Opened." };
+    case "open_archive":
+      ui({ what: "archive" });
+      return { note: "Opened." };
+    case "open_trash":
+      ui({ what: "trash" });
+      return { note: "Opened." };
+    case "open_folders":
+      ui({ what: "folders" });
+      return { note: "Opened." };
+    case "file_conversation":
+      ui({ what: "done" });
+      return { note: "Filed." };
+    case "new_conversation":
+      ui({ what: "new" });
+      return { note: "Fresh start." };
+    case "write_draft":
+      ui({ what: "draft", text: str(a.text) });
+      return { note: "It's in the box." };
+    case "import_files":
+      await pickAndImport(false);
+      return { note: "Import finished." };
+    case "import_folder":
+      await pickAndImport(true);
+      return { note: "Import finished." };
+    case "export_all":
+      await pickAndExport();
+      return { note: "Export done." };
+    case "choose_model": {
+      const kind = str(a.kind) as LocalKind;
+      const host = str(a.host);
+      const model = str(a.model);
+      const s = await getSettings();
+      const roles: ("chat" | "extraction")[] =
+        a.role === "both" ? ["chat", "extraction"] : a.role === "extraction" ? ["extraction"] : ["chat"];
+      const undo: HelperAction[] = [];
+      for (const role of roles) {
+        const old = s[role];
+        await chooseModel(role, kind, host, model);
+        if (old) undo.push({ do: "choose_model", role, kind: old.kind, host: old.host, model: old.model });
+      }
+      return { note: `Now using ${model}.`, undo };
+    }
+    case "set_api_key": {
+      const key = (input.key ?? "").trim();
+      if (!key) throw new Error("type the key into the field first");
+      const models = a.provider === "openrouter" ? await setOpenRouterKey(key) : await setAnthropicKey(key);
+      return {
+        note: `Key saved and checked — ${models.length} models available.`,
+        followUp: `(The ${str(a.provider)} key was saved. ${models.length} models: ${models.slice(0, 40).join(", ")})`,
+      };
+    }
+    case "clear_api_key":
+      if (a.provider === "openrouter") await clearOpenRouterKey();
+      else await clearAnthropicKey();
+      return { note: "Key removed." };
+    case "test_models": {
+      const models = ((a.models as { kind: string; host?: string; model: string }[]) ?? []).slice(0, 6);
+      const prompt = str(a.prompt) || "In two sentences, explain what a note-taking app is for.";
+      const results: string[] = [];
+      for (const m of models) {
+        const r = await trialModel(m.kind as LocalKind, m.host ?? "", m.model, prompt).catch(
+          (e) => ({ ok: false, ms: 0, reply: "", error: String(e) }) as ModelTest,
+        );
+        results.push(
+          `## ${m.model} (${m.kind}) — ${r.ok ? `${(r.ms / 1000).toFixed(1)}s` : `failed: ${r.error}`}\n${r.reply}`,
+        );
+      }
+      return {
+        note: `Tested ${models.length}.`,
+        followUp: `(Test results for the prompt "${prompt}". Compare them and recommend one.)\n\n${results.join("\n\n")}`,
+      };
+    }
+    case "remember": {
+      const text = str(a.text).trim();
+      if (text) writeMemories([...memories(), text]);
+      return { note: "Remembered." };
+    }
+    case "forget": {
+      const list = memories();
+      list.splice(num(a.index), 1);
+      writeMemories(list);
+      return { note: "Forgotten." };
+    }
+    case "undo": {
+      const log = undoLog();
+      const u = log.find((x) => x.id === a.undo_id);
+      if (!u) throw new Error("that is not in the undo log");
+      if (u.undone) throw new Error("already undone");
+      for (const step of u.undo) await perform(step, {});
+      writeUndo(log.map((x) => (x.id === u.id ? { ...x, undone: true } : x)));
+      return { note: `Undone: ${u.label}.` };
+    }
+    default:
+      throw new Error(`unknown action "${a.do}"`);
+  }
+}
+
+/** Do it, and write down how to take it back. */
+export async function runAction(
+  a: HelperAction,
+  input: CardInput = {},
+): Promise<{ note: string; undoId?: string; followUp?: string }> {
+  const done = await perform(a, input);
+  const undoId = done.undo?.length ? recordUndo(describeAction(a), done.undo) : undefined;
+  return { note: done.note, undoId, followUp: done.followUp };
+}

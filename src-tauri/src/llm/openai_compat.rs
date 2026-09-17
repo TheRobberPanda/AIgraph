@@ -595,6 +595,12 @@ impl ChatProvider for OpenAiCompat {
         req: &ChatRequest,
         on_chunk: &(dyn for<'a> Fn(ChunkKind, &'a str) + Send + Sync),
     ) -> Result<String, LlmError> {
+        // Written to the debug log like a read is, so a chat with a local
+        // model shows its wait and its words there too.
+        let prompt_chars = req.messages.iter().map(|m| m.content.chars().count()).sum::<usize>()
+            + req.system.as_ref().map_or(0, |s| s.chars().count());
+        crate::llm::wire::begin(&req.model, prompt_chars, true);
+        let result: Result<String, LlmError> = async {
         // OpenAI-compatible servers take the system prompt as a leading message.
         let mut messages = Vec::with_capacity(req.messages.len() + 1);
         if let Some(system) = &req.system {
@@ -761,6 +767,13 @@ impl ChatProvider for OpenAiCompat {
             }
             Err(e) => Err(e),
         }
+        }
+        .await;
+        crate::llm::wire::end(&match &result {
+            Ok(_) => "finished".to_string(),
+            Err(e) => format!("failed ({e})"),
+        });
+        result
     }
 
     fn model_id(&self) -> String {
@@ -833,6 +846,32 @@ fn looks_transient(msg: &str) -> bool {
 /// `Unavailable` so the digest stops at the first one instead of spending every
 /// remaining conversation to arrive at the same refusal. Anything else is a
 /// transport failure tied to this request.
+/// A provider's bare "bad request" to a read that every simpler rung also got.
+///
+/// AtlasCloud, behind the free dots-3 preview, refuses some transcripts outright
+/// for what they say — ordinary text; a probe found the same request passing
+/// with the first 4000 characters and failing with the first 6000, while 30000
+/// characters of filler went through. No field is named and no request shape
+/// helps, so the raw 400 is replaced with what can actually be done about it.
+fn explain_opaque_refusal(e: LlmError) -> LlmError {
+    match e {
+        LlmError::Transport(m) if m.contains(r#"\"msg\":\"bad request\""#) => {
+            let provider = serde_json::from_str::<serde_json::Value>(
+                m.split_once(": ").map_or("", |(_, body)| body),
+            )
+            .ok()
+            .and_then(|v| v["error"]["metadata"]["provider_name"].as_str().map(str::to_string))
+            .unwrap_or_else(|| "the provider".into());
+            LlmError::Transport(format!(
+                "{provider} refused this conversation's text without saying why — it \
+                 filters some content, and asking differently does not help. Read this \
+                 one with a different model."
+            ))
+        }
+        e => e,
+    }
+}
+
 fn http_error(status: reqwest::StatusCode, detail: String) -> LlmError {
     let text = format!("{status}: {detail}");
     // A 404, but about the request's parameters rather than the model: asked
@@ -1095,10 +1134,9 @@ impl OpenAiCompat {
 
     /// The ladder itself: asking more simply each time a server objects.
     async fn ladder(&self, prompt: &str, schema: serde_json::Value) -> Result<String, LlmError> {
-        // Streamed only where the wait is long enough to be worth reporting on
-        // and the server is known to stream structured output. A local model
-        // answers from the same machine and already reports its own timings,
-        // so it stays on the path that has been working.
+        // Streamed, so the read reports progress and fills the debug log; a
+        // server that refuses to stream structured output drops to the
+        // unstreamed rung below.
         let stream = self.streams_extraction();
 
         // A model that will not answer with reasoning off is not asked to, and
@@ -1200,9 +1238,13 @@ impl OpenAiCompat {
         }
     }
 
-    /// Whether extraction is worth streaming on this provider.
+    /// Whether extraction is streamed on this provider.
+    ///
+    /// Every one now. Local servers were left unstreamed, and a read on them
+    /// showed no progress and nothing in the debug log until it ended — which
+    /// looked exactly like a hang.
     fn streams_extraction(&self) -> bool {
-        self.label == "openrouter"
+        true
     }
 }
 
@@ -1295,7 +1337,8 @@ impl OpenAiCompat {
                 &crate::extract::prompt::build_with_categories(transcript, known_categories),
                 crate::extract::prompt::json_schema(),
             )
-            .await?;
+            .await
+            .map_err(explain_opaque_refusal)?;
         crate::extract::prompt::parse(&raw)
     }
 
@@ -1329,6 +1372,12 @@ impl OpenAiCompat {
                 "json_schema": self.schema_for(schema)
             },
         });
+        // Only llama.cpp reads it, and it is on there by default in current
+        // builds; said anyway so an older one keeps the instructions' prefix
+        // cached between reads instead of reading them again every time.
+        if self.label == "embedded" {
+            body["cache_prompt"] = serde_json::json!(true);
+        }
         self.quieten_reasoning(&mut body, reasoning);
 
         // OpenRouter is a router, not a model. Behind one id sit many
@@ -1385,7 +1434,10 @@ impl OpenAiCompat {
                         crate::llm::pulse::touch();
                     }
                 },
-                Some(EXTRACT_QUIET_LIMIT),
+                // Only the router gets a limit. A local model can read a long
+                // transcript for minutes before its first word, and that is
+                // work, not silence.
+                self.routes_to_many_providers().then_some(EXTRACT_QUIET_LIMIT),
             )
             .await?;
             crate::llm::meter::record_usage(streamed.usage.as_ref());
@@ -1736,18 +1788,16 @@ mod tests {
         }
     }
 
-    /// Streaming exists to make a long cloud read reportable. A local server
-    /// answers from the same machine and already reports its own timings, so
-    /// it stays on the path that has been working — the point of the split is
-    /// that adding progress to one provider cannot regress the others.
+    /// A read shows progress on every provider: unstreamed, a local read
+    /// reported nothing until it ended and looked like a hang.
     #[test]
-    fn only_the_cloud_read_is_streamed() {
+    fn every_read_is_streamed() {
         assert!(OpenAiCompat::new("https://openrouter.ai/api/v1", "m", None, "openrouter")
             .streams_extraction());
         for local in ["embedded", "lmstudio"] {
             assert!(
-                !OpenAiCompat::new("http://127.0.0.1:8127", "m", None, local).streams_extraction(),
-                "{local} should be asked exactly as it is today"
+                OpenAiCompat::new("http://127.0.0.1:8127", "m", None, local).streams_extraction(),
+                "{local} should stream its reads"
             );
         }
     }

@@ -1,3 +1,4 @@
+import { useRememberedText } from "../lib/remembered";
 import { useEffect, useRef, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
 import {
@@ -36,9 +37,16 @@ const joinPhrase = (have: string, heard: string) =>
  * Everything is kept per folder and saved as it changes, so a book can be
  * written over days, a chapter at a sitting.
  */
-export default function BookWriter({ folder }: { folder: number | null }) {
+export default function BookWriter({
+  folder,
+  ideas = null,
+}: {
+  folder: number | null;
+  /** The ideas ticked in the Make tab's picker; null is the whole folder. */
+  ideas?: number[] | null;
+}) {
   const [project, setProject] = useState<BookProject | null>(null);
-  const [brief, setBrief] = useState("");
+  const [brief, setBrief] = useRememberedText(`draft.book.${folder ?? "all"}`);
   const [count, setCount] = useState(8);
   /** What the model is doing: planning, checking, or writing chapter n. */
   const [busy, setBusy] = useState<null | "outline" | "check" | number>(null);
@@ -147,7 +155,7 @@ export default function BookWriter({ folder }: { folder: number | null }) {
     setError(null);
     setNotes(null);
     try {
-      setProject(await bookOutline(folder, brief, count));
+      setProject(await bookOutline(folder, brief, count, ideas));
     } catch (e) {
       setError(String(e));
     } finally {
@@ -163,7 +171,7 @@ export default function BookWriter({ folder }: { folder: number | null }) {
     setError(null);
     setDone(null);
     try {
-      const p = await bookWriteChapter(folder, i);
+      const p = await bookWriteChapter(folder, i, ideas);
       setProject(p);
       setOpen((o) => new Set(o).add(i));
       return true;

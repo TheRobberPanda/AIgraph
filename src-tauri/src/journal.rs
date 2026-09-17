@@ -42,6 +42,67 @@ pub struct Live {
     /// the model, or refused by it. Kept so it cannot fall between the two.
     #[serde(default)]
     pub pending: Option<String>,
+    /// The branches of it that are not on screen. See [`Fork`].
+    #[serde(default)]
+    pub forks: Vec<Fork>,
+}
+
+/// A branch of the live conversation that is not the one being shown: an
+/// answer asked for again kept its old answer, and what was said after it.
+///
+/// `from` is where it leaves its parent — the main conversation when `parent`
+/// is `None`, otherwise the fork at that position in the list — and
+/// `messages` is everything from there on. Parents always come first.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Fork {
+    #[serde(default)]
+    pub parent: Option<usize>,
+    pub from: usize,
+    pub messages: Vec<Message>,
+}
+
+/// Where a filed fork's turns sit: after the main conversation's, in order,
+/// `len` of them each. Kept on the session so continuing it can take them
+/// back apart.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct ForkSpan {
+    #[serde(default)]
+    pub parent: Option<usize>,
+    pub from: usize,
+    pub len: usize,
+}
+
+/// The main conversation followed by every fork, as one list of turns to
+/// file, and where each fork went in it.
+///
+/// Forks are filed as turns so a digest reads them like anything else said.
+pub fn with_forks(messages: &[Message], forks: &[Fork]) -> (Vec<Message>, Vec<ForkSpan>) {
+    let mut all = messages.to_vec();
+    let mut spans = Vec::with_capacity(forks.len());
+    for f in forks.iter().filter(|f| !f.messages.is_empty()) {
+        all.extend(f.messages.iter().cloned());
+        spans.push(ForkSpan { parent: f.parent, from: f.from, len: f.messages.len() });
+    }
+    (all, spans)
+}
+
+/// Undo [`with_forks`]: the main conversation's length, and the forks.
+pub fn split_forks<T: Clone>(turns: &[T], spans: &[ForkSpan]) -> (usize, Vec<(ForkSpan, Vec<T>)>) {
+    let forked: usize = spans.iter().map(|s| s.len).sum();
+    if forked > turns.len() {
+        return (turns.len(), Vec::new());
+    }
+    let main = turns.len() - forked;
+    let mut at = main;
+    let forks = spans
+        .iter()
+        .map(|s| {
+            let part = turns[at..at + s.len].to_vec();
+            at += s.len;
+            (*s, part)
+        })
+        .collect();
+    (main, forks)
 }
 
 pub fn dir(data_dir: &Path) -> PathBuf {
@@ -270,5 +331,34 @@ mod tests {
             .any(|e| e.file_name().to_string_lossy().starts_with("unreadable-"));
         assert!(kept, "the bytes are still on disk under another name");
         let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+#[cfg(test)]
+mod fork_tests {
+    use super::*;
+    use crate::llm::types::Role;
+
+    fn m(role: Role, s: &str) -> Message {
+        Message { role, content: s.into() }
+    }
+
+    #[test]
+    fn forks_file_after_the_conversation_and_come_back_apart() {
+        let main = vec![m(Role::User, "q"), m(Role::Assistant, "a2"), m(Role::User, "more")];
+        let forks = vec![
+            Fork { parent: None, from: 1, messages: vec![m(Role::Assistant, "a1")] },
+            Fork {
+                parent: Some(0),
+                from: 1,
+                messages: vec![m(Role::Assistant, "a0"), m(Role::User, "then")],
+            },
+        ];
+        let (all, spans) = with_forks(&main, &forks);
+        assert_eq!(all.len(), 6);
+        let (n, back) = split_forks(&all, &spans);
+        assert_eq!(n, 3);
+        assert_eq!(back[1].1[1].content, "then");
+        assert_eq!(back[1].0.parent, Some(0));
     }
 }

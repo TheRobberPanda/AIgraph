@@ -64,6 +64,23 @@ setting should be removed from the store in the same pass.
 Not "build this" — "find out what this looks like". Worth a throwaway branch and
 a real folder of thinking before any of it becomes a feature.
 
+## 4. Research and web search for the model
+
+Asked for on 2026-09-17. Let the chat (and Ask, and the in-app helper) look
+things up: a web search tool the model can call, and a slower research mode
+that searches, reads a handful of pages and answers with links.
+
+Depends on tool calling per provider — OpenRouter and Anthropic have it,
+local servers vary by model — and on a search backend (a key-based API, or
+OpenRouter's `:online` suffix, which does it server-side for any model). The
+real decision is privacy: this is the first feature that sends the person's
+words to a search engine, so it needs to be off by default, said plainly
+where it is switched on, and visible on every answer that used it. Results
+must stay out of extraction — a fact found on the web is not something the
+person said.
+
+---
+
 ## T1. Deductive mode: one node everything hangs from
 
 Right now the map is flat: every idea is a peer, and structure comes from

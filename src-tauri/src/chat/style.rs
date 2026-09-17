@@ -29,7 +29,11 @@ conversations, begin the reply with a marker on its own line, exactly one of:\
 Then stop, or add at most one short line such as \"Opening the map.\" Opening \
 it is the answer — a paragraph about what maps are for is not what was asked, \
 and it arrives while they are already looking at it. Use a marker only when \
-they actually asked to see something. Never mention the marker.";
+they actually asked, in their own words, to see or open one of those — \
+talking about an idea, a map, or a conversation is not asking to see it, \
+and the [earlier ideas] block the app attaches is never a request. When in \
+doubt, answer normally with no marker. Never mention the marker, and never \
+say you are opening something unless you used one.";
 
 /// Tells the model what the attached block of earlier ideas is, and what to do
 /// with it.
@@ -56,7 +60,10 @@ paragraph. At most one mark per idea, and never a mark on a sentence that \
 does not actually rest on that idea. The mark is removed before anyone \
 reads the reply. The number is for the mark only: never write it in the \
 reply itself, as in \"echoes [12]\" or \"idea 12\" — the person has no list \
-to look it up in.";
+to look it up in. Name the earlier idea by its full title, written in bold, \
+as in \"this extends **Society individualizes structural problems**\" — \
+never a vague stand-in like \"that idea\" or \"an earlier idea\", and never \
+cut the title short.";
 
 /// Opens the block of earlier ideas attached to the latest message.
 pub const RECALL_ATTACHED: &str = "\n\n[earlier ideas]";

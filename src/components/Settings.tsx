@@ -1,4 +1,7 @@
 import { useEffect, useState } from "react";
+import ImportBatches from "./ImportBatches";
+import { rememberImport } from "../lib/imports";
+import ArmedButton from "./ArmedButton";
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import { useNoWheel } from "../lib/noWheel";
 import Engine from "./Engine";
@@ -107,7 +110,6 @@ export default function Settings() {
   const [downloading, setDownloading] = useState<DownloadProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** Which instruction is one more click from being deleted. */
-  const [removing, setRemoving] = useState<string | null>(null);
   /** What is being fetched right now, so a button that has been pressed says
    *  so. A download with no sign of life reads as a dead button, and the
    *  second press is someone giving up on the first. */
@@ -164,7 +166,8 @@ export default function Settings() {
     if (typeof picked !== "string") return;
     setImporting(true);
     try {
-      await learnDocument(picked);
+      const id = await learnDocument(picked);
+      rememberImport(picked.split(/[\\/]/).pop() ?? "a document", [id]);
       setImportNote("Imported. It is with the conversations in this folder, waiting to be read.");
     } catch (e) {
       setImportNote(String(e));
@@ -516,27 +519,6 @@ export default function Settings() {
             <Section
               hint={
                 <>
-                  Reasoning models can deliberate at length first. None of it is
-                  shown or recorded here — on a local model it is most of the
-                  wait. On, it is kept short. Some models reason whatever this
-                  says — they carry a yellow ! in the model list and are slow
-                  every time.
-                </>
-              }
-            >
-              Thinking before answering
-            </Section>
-            <div className="row">
-              <button
-                className={s.reasoning ? "btn on" : "btn"}
-                onClick={() => void update({ reasoning: !s.reasoning })}
-              >
-                {s.reasoning ? "On" : "Off"}
-              </button>
-            </div>
-            <Section
-              hint={
-                <>
                   With each message, hands the conversation the titles of the
                   ideas in this folder closest to what you just said, so a reply
                   can say how the two connect. Titles only — never claims,
@@ -590,6 +572,25 @@ export default function Settings() {
                 onClick={() => void update({ quick_tune: !s.quick_tune })}
               >
                 {s.quick_tune ? "Offered on new chats" : "Off"}
+              </button>
+            </div>
+            <Section
+              hint={
+                <>
+                  The little tree at the top left. He answers questions, does
+                  things in the app when you press his cards, and pops out after
+                  big moments like an import.
+                </>
+              }
+            >
+              Bubik
+            </Section>
+            <div className="row">
+              <button
+                className={s.helper !== false ? "btn on" : "btn"}
+                onClick={() => void update({ helper: s.helper === false })}
+              >
+                {s.helper !== false ? "On" : "Off"}
               </button>
             </div>
             <Section
@@ -776,33 +777,17 @@ export default function Settings() {
                   }}
                   onBlur={() => void update({ presets: s.presets })}
                 />
-                {/* Still two presses, like everything else here that destroys
-                    something: an instruction somebody wrote out is not worth
-                    losing to a stray click. The first press names what is
-                    about to go, which an icon on its own cannot. */}
-                {removing === preset.id ? (
-                  <button
-                    className="btn armed"
-                    onMouseLeave={() => setRemoving(null)}
-                    onClick={() => {
-                      setRemoving(null);
-                      const presets = s.presets.filter((x) => x.id !== preset.id);
-                      setS({ ...s, presets });
-                      void update({ presets });
-                    }}
-                  >
-                    Delete “{preset.name}”
-                  </button>
-                ) : (
-                  <button
-                    className="icon-btn preset-remove"
-                    data-tip={`Remove “${preset.name}”`}
-                    aria-label={`Remove ${preset.name}`}
-                    onClick={() => setRemoving(preset.id)}
-                  >
-                    <IconTrash />
-                  </button>
-                )}
+                <ArmedButton
+                  tip={`Remove “${preset.name}”`}
+                  danger
+                  onFire={() => {
+                    const presets = s.presets.filter((x) => x.id !== preset.id);
+                    setS({ ...s, presets });
+                    void update({ presets });
+                  }}
+                >
+                  <IconTrash />
+                </ArmedButton>
                 </div>
                 <textarea
                   className="field preset-prompt"
@@ -898,6 +883,17 @@ export default function Settings() {
               </button>
             </div>
             {importNote && <p className="blurb">{importNote}</p>}
+            <Section
+              hint={
+                <>
+                  Each import is remembered on its own, so one export can be moved into a folder
+                  of its own long after it came in.
+                </>
+              }
+            >
+              Past imports
+            </Section>
+            <ImportBatches />
           </>
         )}
 

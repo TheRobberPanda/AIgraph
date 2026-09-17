@@ -119,3 +119,92 @@ export function recallSentences(text: string): { ideaId: number; sentence: strin
 export function stripRecall(text: string): string {
   return normalise(dropPartial(text)).replace(MARKER, "");
 }
+
+/**
+ * Replies are stored with their markers taken out (see `strip_markers` in
+ * chat/mod.rs), so a conversation opened again came back with no highlights.
+ * The marked text is kept here, keyed by what the stored text will look like,
+ * and put back when that text is shown again.
+ */
+const KEPT_KEY = "aigraph:recall-marked";
+const KEPT_MAX = 400;
+
+function keyOf(text: string): string {
+  return stripRecall(text)
+    .replace(/\[\[\s*open\s*:[^\]]*\]\]/gi, "")
+    .replace(/\s+/g, "");
+}
+
+let kept: Map<string, string> | null = null;
+
+function keptReplies(): Map<string, string> {
+  if (kept) return kept;
+  kept = new Map();
+  try {
+    const raw = localStorage.getItem(KEPT_KEY);
+    if (raw) kept = new Map(JSON.parse(raw) as [string, string][]);
+  } catch {
+    // Nothing kept, or storage unavailable: highlights just won't come back.
+  }
+  return kept;
+}
+
+/** The reply with its markers, if it had any — remembering or restoring them. */
+export function withKeptMarkers(text: string): string {
+  const map = keptReplies();
+  const marked = MARKER.test(text) || BARE.test(text);
+  MARKER.lastIndex = 0;
+  BARE.lastIndex = 0;
+  if (!marked) return map.get(keyOf(text)) ?? text;
+  const key = keyOf(text);
+  if (map.get(key) !== text) {
+    // Mid-stream the reply grows a token at a time: the version before this
+    // one is a prefix of it, and goes.
+    const last = [...map.keys()].pop();
+    if (last && key.startsWith(last)) map.delete(last);
+    map.delete(key);
+    map.set(key, text);
+    while (map.size > KEPT_MAX) map.delete(map.keys().next().value as string);
+    try {
+      localStorage.setItem(KEPT_KEY, JSON.stringify([...map]));
+    } catch {
+      // Full or unavailable.
+    }
+  }
+  return text;
+}
+
+/**
+ * Put back marks the model left out.
+ *
+ * It is told to name the idea in bold and mark the sentence, and sometimes
+ * does only the first: the titles showed with nothing highlighted. A sentence
+ * that names a known idea's full title in bold, when that idea is not marked
+ * anywhere in the reply, gets the mark it should have had.
+ */
+export function markNamedIdeas(text: string, titles: Map<string, number>): string {
+  if (titles.size === 0 || !text.includes("**")) return text;
+  const marked = new Set<number>();
+  for (const m of normalise(text).matchAll(MARKER)) marked.add(Number(m[1]));
+  return text.replace(/(?:[^.!?…\n*]|\*(?!\*))*\*\*([^*\n]+)\*\*[^\n]*?(?:[.!?…](?=\s|$)|$)/gm, (sentence, _b, at: number) => {
+    const next = text.slice(at + sentence.length);
+    if (/\[\[\s*recall/i.test(sentence) || /^\s*(?:\[\[|\[\d)/.test(next)) return sentence;
+    for (const b of sentence.matchAll(/\*\*([^*\n]+)\*\*/g)) {
+      const id = titles.get(titleKey(b[1]));
+      if (id !== undefined && !marked.has(id)) {
+        marked.add(id);
+        return `${sentence}[[recall:${id}]]`;
+      }
+    }
+    return sentence;
+  });
+}
+
+/** A title as matched against bold text: case, quotes and end punctuation aside. */
+export function titleKey(title: string): string {
+  return title
+    .toLowerCase()
+    .replace(/[“”"‘’'.!?…:;,]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}

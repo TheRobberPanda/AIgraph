@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   deleteSession,
   listSessions,
+  onArchived,
   renameSession,
   setSessionArchived,
   type SessionSummary,
@@ -14,10 +15,11 @@ import { repeatedAmong } from "../lib/similarity";
 import { ConversationFile } from "./Deep";
 import Sheet from "./Sheet";
 import MoveTo from "./MoveTo";
-import { IconArrowRight, IconBook, IconChevron } from "./Icons";
+import { IconArrowRight, IconChevron } from "./Icons";
 import ContextMenu from "./ContextMenu";
 import Confirm from "./Confirm";
 import { isImportConversation } from "../lib/import";
+import ImportNote from "./ImportNote";
 
 /** Not read for ideas yet: waiting, or being read now. */
 function isUnread(s: SessionSummary): boolean {
@@ -36,11 +38,15 @@ function isUnread(s: SessionSummary): boolean {
 export default function ConversationsRail({
   folder,
   action,
+  version = 0,
   onContinue,
 }: {
   folder: number | null;
-  /** Sits in the head beside the folder's name — the Read button. */
-  action?: React.ReactNode;
+  /** Sits in the head beside the folder's name — the Read button, told how
+   *  many here are waiting. */
+  action?: (unread: number) => React.ReactNode;
+  /** Changes when a conversation has been filed, so the list is read again. */
+  version?: number;
   /** Pick an archived conversation back up as the live one. */
   onContinue: (sessionId: number) => void;
 }) {
@@ -54,7 +60,6 @@ export default function ConversationsRail({
   /** Right-clicked, and where. */
   const [menu, setMenu] = useState<{ x: number; y: number; session: SessionSummary } | null>(null);
   const [renaming, setRenaming] = useState<{ id: number; value: string } | null>(null);
-  const [deleting, setDeleting] = useState<number | null>(null);
   /** A bulk delete of everything with no ideas, waiting on confirmation. */
   const [confirmEmpty, setConfirmEmpty] = useState(false);
   /** The conversation being filed somewhere else, or somewhere new. */
@@ -65,16 +70,42 @@ export default function ConversationsRail({
   const [unreadOpen, toggleUnread] = useRememberedOpen("rail.unreadOpen");
   const [restOpen, toggleRest] = useRememberedOpen("rail.restOpen");
 
+  /** Ids already shown, so one that arrives later can be animated in. */
+  const seen = useRef<Set<number> | null>(null);
+  const [arrived, setArrived] = useState<Set<number>>(new Set());
+
   const refresh = useCallback(() => {
     listSessions(folder)
-      .then(setSessions)
+      .then((list) => {
+        const before = seen.current;
+        if (before) {
+          const fresh = list.filter((s) => !before.has(s.id)).map((s) => s.id);
+          if (fresh.length > 0) setArrived(new Set(fresh));
+        }
+        seen.current = new Set(list.map((s) => s.id));
+        setSessions(list);
+      })
       .catch((e) => setError(String(e)));
     void listFolders().then(setFolders);
   }, [folder]);
 
   useEffect(() => {
+    // A different folder is a different list, not a list with new arrivals.
+    seen.current = null;
+    setArrived(new Set());
     setSessions(null);
     refresh();
+  }, [refresh]);
+
+  // Filed from the composer (Done, New) or by the idle timeout.
+  useEffect(() => {
+    if (version > 0) refresh();
+  }, [version, refresh]);
+  useEffect(() => {
+    const p = onArchived(() => refresh());
+    return () => {
+      void p.then((un) => un());
+    };
   }, [refresh]);
 
   // A conversation that has just been read gains its ideas, and the count on
@@ -94,7 +125,9 @@ export default function ConversationsRail({
   const repeats = useMemo(
     () =>
       repeatedAmong(
-        sessions ?? [],
+        // Imports are not thinking said twice: an export shares its framing
+        // across every conversation in it, which flagged all of them.
+        (sessions ?? []).filter((s) => !isImportConversation(s.model)),
         (s) => s.id,
         (s) => `${s.title} ${s.opening}`,
         0.6,
@@ -150,7 +183,7 @@ export default function ConversationsRail({
     <aside className="rail">
       <div className="rail-head">
         <span className="rail-title">{here}</span>
-        {action}
+        {action?.((sessions ?? []).filter(isUnread).length)}
         {emptyOnes.length > 0 && (
           <button
             className="rail-toggle rail-clear"
@@ -180,7 +213,8 @@ export default function ConversationsRail({
       ) : shown.length === 0 ? (
         <p className="muted rail-empty">Nothing here yet.</p>
       ) : (
-        sections.map((sec) => (
+        <div className="rail-scroll">
+        {sections.map((sec) => (
           <div key={sec.key} className="rail-section">
             {sec.head}
             {sec.open && (
@@ -188,7 +222,15 @@ export default function ConversationsRail({
           {sec.list.map((s) => (
             <li
               key={s.id}
-              className="rail-item"
+              className={arrived.has(s.id) ? "rail-item arrived" : "rail-item"}
+              onAnimationEnd={() =>
+                setArrived((a) => {
+                  if (!a.has(s.id)) return a;
+                  const next = new Set(a);
+                  next.delete(s.id);
+                  return next;
+                })
+              }
               onContextMenu={(e) => {
                 e.preventDefault();
                 setMenu({ x: e.clientX, y: e.clientY, session: s });
@@ -218,11 +260,7 @@ export default function ConversationsRail({
                   }}
                 >
                   <span className="rail-name">
-                    {isImportConversation(s.model) && (
-                      <span className="rail-import-mark" data-tip="Imported — a document or transcript brought in, not a conversation that was lived">
-                        <IconBook />
-                      </span>
-                    )}
+                    {isImportConversation(s.model) && <ImportNote />}
                     {s.title || s.opening || `Conversation ${s.id}`}
                   </span>
                   <span className="rail-meta">
@@ -265,7 +303,8 @@ export default function ConversationsRail({
         </ul>
             )}
           </div>
-        ))
+        ))}
+        </div>
       )}
 
       {menu && (
@@ -299,6 +338,7 @@ export default function ConversationsRail({
             },
             {
               label: menu.session.archived ? "Unarchive" : "Archive",
+              confirm: menu.session.archived ? undefined : "Yes, archive it",
               onSelect: () =>
                 setSessionArchived(menu.session.id, !menu.session.archived)
                   .then(refresh)
@@ -312,22 +352,11 @@ export default function ConversationsRail({
             {
               label: "Delete",
               danger: true,
-              onSelect: () => setDeleting(menu.session.id),
+              confirm: "Yes, delete it",
+              onSelect: () =>
+                void deleteSession(menu.session.id).then(refresh).catch((e) => setError(String(e))),
             },
           ]}
-        />
-      )}
-
-      {deleting !== null && (
-        <Confirm
-          title="Move this conversation to the trash?"
-          danger
-          onConfirm={() => {
-            const id = deleting;
-            setDeleting(null);
-            deleteSession(id).then(refresh).catch((e) => setError(String(e)));
-          }}
-          onCancel={() => setDeleting(null)}
         />
       )}
 

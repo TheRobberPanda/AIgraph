@@ -1,3 +1,4 @@
+import { useRememberedText } from "../lib/remembered";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { askClear, askLoad, askSend, onAskReasoning, onAskToken } from "../lib/ask";
 import { STALL_MS } from "../lib/waiting";
@@ -9,11 +10,46 @@ import { listFolders, type Folder } from "../lib/folders";
 import { useUndoable } from "../lib/undo";
 import Markdown from "./Markdown";
 import Select from "./Select";
+import { longDate } from "../lib/format";
 import { IconClose, IconPlus, IconSend, IconStop } from "./Icons";
 
 interface Turn {
   asked: string;
   answer: string;
+}
+
+/** A question that was answered, kept for the rail. */
+interface Asked {
+  id: string;
+  asked: string;
+  answer: string;
+  /** Which folder it was asked of; null is every folder. */
+  folder: number | null;
+  at: string;
+}
+
+/**
+ * Where past questions are kept. The backend's ask conversation is cleared
+ * whenever the folder changes, so this is the only record of what was asked.
+ */
+const ASKED_KEY = "aigraph-asked";
+const ASKED_MAX = 200;
+
+function loadAsked(): Asked[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(ASKED_KEY) ?? "[]");
+    return Array.isArray(raw) ? raw : [];
+  } catch {
+    return [];
+  }
+}
+
+function storeAsked(list: Asked[]) {
+  try {
+    localStorage.setItem(ASKED_KEY, JSON.stringify(list.slice(0, ASKED_MAX)));
+  } catch {
+    // Full or blocked: the rail just forgets on restart.
+  }
 }
 
 /** The folder picker's value for "every folder at once". */
@@ -34,7 +70,7 @@ export default function Ask({ initialFolder }: { initialFolder: number }) {
   const [packed, setPacked] = useState<Packed | null>(null);
   const [presets, setPresets] = useState<Preset[]>([]);
   const [thread, setThread] = useState<Turn[]>([]);
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useRememberedText("draft.ask");
   const undoDraft = useUndoable(draft, setDraft);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -43,8 +79,16 @@ export default function Ask({ initialFolder }: { initialFolder: number }) {
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState(false);
   const [newName, setNewName] = useState("");
-  const [newPrompt, setNewPrompt] = useState("");
+  const [newPrompt, setNewPrompt] = useRememberedText("draft.ask.newPrompt");
   const endRef = useRef<HTMLDivElement>(null);
+  /** Every question answered here, newest first. */
+  const [asked, setAsked] = useState<Asked[]>(loadAsked);
+  /** A past question clicked in the rail of another folder, put back into
+   *  the chat once that folder has loaded. */
+  const restoring = useRef<Asked | null>(null);
+  /** The folder, as the ask callback sees it when the answer lands. */
+  const folderRef = useRef(folder);
+  folderRef.current = folder;
   /** When anything last came back, for noticing a model that has gone quiet. */
   const lastChunk = useRef(0);
   /** Bumped per question, and on giving up — a request let go of can still
@@ -64,7 +108,9 @@ export default function Ask({ initialFolder }: { initialFolder: number }) {
   // one go with it.
   useEffect(() => {
     setPacked(null);
-    setThread([]);
+    const back = restoring.current;
+    restoring.current = null;
+    setThread(back ? [{ asked: back.asked, answer: back.answer }] : []);
     setError(null);
     askLoad(folder)
       .then(setPacked)
@@ -129,6 +175,20 @@ export default function Ask({ initialFolder }: { initialFolder: number }) {
         next[next.length - 1] = { ...next[next.length - 1], answer: reply };
         return next;
       });
+      if (reply.trim()) {
+        const entry: Asked = {
+          id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+          asked: text,
+          answer: reply,
+          folder: folderRef.current,
+          at: new Date().toISOString(),
+        };
+        setAsked((list) => {
+          const next = [entry, ...list];
+          storeAsked(next);
+          return next;
+        });
+      }
     } catch (e) {
       if (exchange.current !== mine) return;
       retry = await enableReasoningFor(e).catch(() => false);
@@ -178,7 +238,11 @@ export default function Ask({ initialFolder }: { initialFolder: number }) {
     folder === null ? "every folder" : (folders.find((f) => f.id === folder)?.name ?? "this folder");
   const empty = packed !== null && packed.conversations === 0;
 
+  const folderLabel = (id: number | null) =>
+    id === null ? "Every folder" : (folders.find((f) => f.id === id)?.name ?? "A folder");
+
   return (
+    <div className="ask-layout">
     <div className="pane-inner ask">
       <div className="ask-head">
         <Select
@@ -366,6 +430,43 @@ export default function Ask({ initialFolder }: { initialFolder: number }) {
           )}
         </div>
       </div>
+    </div>
+
+      {/* What has been asked, so an answer is not lost with the thread. */}
+      <aside className="rail ask-rail">
+        <div className="rail-head">
+          <span className="rail-title">Asked</span>
+        </div>
+        {asked.length === 0 ? (
+          <p className="muted rail-empty">Questions you ask appear here.</p>
+        ) : (
+          <ul className="rail-list">
+            {asked.map((a) => (
+              <li key={a.id} className="rail-item">
+                <button
+                  className="rail-row"
+                  disabled={busy}
+                  data-tip="Bring this question back into the chat"
+                  onClick={() => {
+                    if (a.folder !== folder) {
+                      restoring.current = a;
+                      setFolder(a.folder);
+                    } else {
+                      setThread((t) => [...t, { asked: a.asked, answer: a.answer }]);
+                    }
+                  }}
+                >
+                  <span className="rail-name">{a.asked}</span>
+                  <span className="rail-meta">
+                    {folderLabel(a.folder)} · {longDate(a.at)}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </aside>
+
     </div>
   );
 }

@@ -1,3 +1,4 @@
+import { useRememberedText } from "../lib/remembered";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import Markdown from "./Markdown";
 import RecallHighlight from "./RecallHighlight";
@@ -10,6 +11,7 @@ import Addenda from "./Addenda";
 import { IconChevron, IconSend } from "./Icons";
 import { dateTime, plainDate } from "../lib/format";
 import { categoryColor } from "../lib/categories";
+import { listSessions } from "../lib/chat";
 import { getSettings, onSettingsChanged, type ChatStance } from "../lib/settings";
 import {
   answerDispute,
@@ -26,7 +28,12 @@ import {
   type IdeaView,
 } from "../lib/views";
 import { isImportConversation } from "../lib/import";
-import { extractionProgress, extractSession, onExtractionProgress } from "../lib/ideas";
+import {
+  extractionProgress,
+  extractSession,
+  onExtractionProgress,
+  reextractSession,
+} from "../lib/ideas";
 
 /**
  * Group a turn's runs into paragraphs.
@@ -53,7 +60,7 @@ function paragraphs(segments: Segment[]): Segment[][] {
  * small differences in punctuation and spacing, so an exact search would miss
  * words it has already vouched for.
  */
-function locate(text: string, quote: string): [number, number] | null {
+export function locate(text: string, quote: string): [number, number] | null {
   const keep = /[\p{L}\p{N}]/u;
   const at: number[] = [];
   let flat = "";
@@ -124,7 +131,7 @@ function Dispute({
   asked?: boolean;
   onAnswered: () => void;
 }) {
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useRememberedText(`draft.dispute.${ideaId ?? "s" + sessionId}.${challenge.length}.${challenge.slice(0, 40)}`);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const undo = useUndoable(draft, setDraft);
@@ -415,6 +422,18 @@ export function ConversationFile({
     };
   }, [covered]);
 
+  /** A re-read asked for from here, so the suggestion can say it started. */
+  const [rereadAsked, setRereadAsked] = useState(false);
+  function rereadNow() {
+    setRereadAsked(true);
+    reextractSession(sessionId)
+      .then(() => onRead?.())
+      .catch((e) => {
+        setRereadAsked(false);
+        setError(String(e));
+      });
+  }
+
   function readNow() {
     setRunningId(sessionId);
     extractSession(sessionId)
@@ -535,6 +554,21 @@ export function ConversationFile({
     void load();
   }, [load]);
 
+  // Read somewhere else while open — the queue, or a read started on an
+  // earlier visit that was still going when this one began. The transcript
+  // was loaded before any ideas existed, so it had no highlights to show and
+  // never got them.
+  const wasUnread = useRef(unread);
+  useEffect(() => {
+    if (wasUnread.current && !unread) void load();
+    wasUnread.current = unread;
+  }, [unread, load]);
+  const lastRunning = useRef<number | null>(null);
+  useEffect(() => {
+    if (lastRunning.current === sessionId && runningId !== sessionId) void load();
+    lastRunning.current = runningId;
+  }, [runningId, sessionId, load]);
+
   // Closing the file must not leave a node lit on the map behind it. Held in a
   // ref because the caller passes an inline function: depending on it directly
   // would re-run this cleanup on every render and clear the highlight the
@@ -605,6 +639,29 @@ export function ConversationFile({
             </li>
           ))}
         </ul>
+      )}
+
+      {/* A read is one model's one pass. When what came out looks thin or
+          wrong, reading again is the fix, and it belongs next to the result. */}
+      {!covered && (
+        <div className="reread-suggest">
+          <span className="muted">
+            {rereadAsked
+              ? "Queued to read again — the old ideas are archived, the ones it still finds come back."
+              : taken.length === 0
+                ? "Nothing came out of this read."
+                : "Missing something, or got it wrong?"}
+          </span>
+          {!rereadAsked && (
+            <button
+              className="btn subtle"
+              disabled={runningId === sessionId}
+              onClick={rereadNow}
+            >
+              Read it again
+            </button>
+          )}
+        </div>
       )}
 
       <Nudges
@@ -929,11 +986,37 @@ export function IdeaFile({
     setView(null);
     void load();
   }, [ideaId]);
+  /** The tags of the conversations this idea came from. */
+  const [tags, setTags] = useState<string[]>([]);
+  useEffect(() => {
+    if (!view) return;
+    const from = new Set(view.evidence.map((e) => e.session_id));
+    listSessions(null)
+      .then((all) => {
+        const seen = new Set<string>();
+        for (const s of all) if (from.has(s.id)) for (const t of s.tags) seen.add(t);
+        setTags([...seen].sort());
+      })
+      .catch(() => setTags([]));
+  }, [view]);
 
   return (
     <div className="pane-inner">
       <header className="head">
         <button className="btn" onClick={onClose}>← Back</button>
+        {tags.length > 0 && (
+          <span className="chat-tags idea-tags">
+            {tags.map((t) => (
+              <span
+                key={t}
+                className="tag"
+                style={{ color: categoryColor(t), borderColor: "currentColor" }}
+              >
+                {t}
+              </span>
+            ))}
+          </span>
+        )}
         {view && view.evidence.length > 1 && (
           <span className="muted">
             across {new Set(view.evidence.map((e) => e.session_id)).size} conversations
