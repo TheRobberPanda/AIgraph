@@ -224,6 +224,9 @@ pub struct ConversationView {
     pub turns: Vec<ViewTurn>,
     pub strong: Vec<String>,
     pub weak: Vec<String>,
+    /// The words each doubt presses on, by the doubt's text. Missing for
+    /// notes made before quotes were asked for.
+    pub weak_quotes: NoteQuotes,
     /// Replies to the AI's notes on this whole conversation.
     pub answers: Vec<SessionDisputeAnswer>,
     /// The AI settings this conversation ran under, where they were recorded.
@@ -292,6 +295,9 @@ pub struct IdeaView {
     pub revision: i64,
     pub strong: Vec<String>,
     pub weak: Vec<String>,
+    /// The words each doubt presses on, by the doubt's text. Missing for
+    /// notes made before quotes were asked for.
+    pub weak_quotes: NoteQuotes,
     pub evidence: Vec<IdeaEvidence>,
     pub revisions: Vec<IdeaRevision>,
     /// Replies to the AI's notes on this idea — the moons it has grown.
@@ -505,6 +511,9 @@ pub struct GraphNode {
     /// make it stutter. At one person's scale this is a few KB of extra JSON.
     pub strong: Vec<String>,
     pub weak: Vec<String>,
+    /// The words each doubt presses on, by the doubt's text. Missing for
+    /// notes made before quotes were asked for.
+    pub weak_quotes: NoteQuotes,
     /// Conversations only: brought in from outside — a pasted transcript, a
     /// Claude log, a note, a document read back — rather than lived here.
     pub imported: bool,
@@ -540,6 +549,9 @@ pub type IdeaForDeepDive = (String, Vec<String>, Vec<String>, Vec<String>);
 
 /// Notes against each id: what holds up, and what is thin.
 pub type NudgesById = std::collections::HashMap<i64, (Vec<String>, Vec<String>)>;
+
+/// A note's text to the quote it presses on.
+pub type NoteQuotes = std::collections::HashMap<String, String>;
 
 /// The honesty metric, as shown in Diagnostics.
 #[derive(Debug, Clone, Serialize, Default)]
@@ -957,8 +969,8 @@ impl Store {
 
             for note in &v.raw.notes {
                 tx.execute(
-                    "INSERT INTO nudges (idea_id, kind, text) VALUES (?1, ?2, ?3)",
-                    params![idea_id, note.kind.column(), note.text],
+                    "INSERT INTO nudges (idea_id, kind, text, quote) VALUES (?1, ?2, ?3, ?4)",
+                    params![idea_id, note.kind.column(), note.text, note.quote],
                 )?;
             }
         }
@@ -1335,6 +1347,7 @@ impl Store {
             turns,
             strong,
             weak,
+            weak_quotes: self.note_quotes_for("session_nudges", "session_id", session_id)?,
             answers: self.session_dispute_answers(session_id)?,
             ai_profile,
         })
@@ -1439,6 +1452,7 @@ impl Store {
             revision,
             strong,
             weak,
+            weak_quotes: self.note_quotes_for("nudges", "idea_id", idea_id)?,
             evidence,
             revisions,
             answers: self.dispute_answers(idea_id)?,
@@ -1756,6 +1770,35 @@ impl Store {
         Ok(out)
     }
 
+    /// Quotes for every note in one table, grouped by owner.
+    fn grouped_note_quotes(
+        &self,
+        table: &str,
+        column: &str,
+    ) -> Result<std::collections::HashMap<i64, NoteQuotes>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {column}, text, quote FROM {table} WHERE quote IS NOT NULL AND quote != ''"
+        ))?;
+        let rows: Vec<(i64, String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut out: std::collections::HashMap<i64, NoteQuotes> = Default::default();
+        for (id, text, quote) in rows {
+            out.entry(id).or_default().insert(text, quote);
+        }
+        Ok(out)
+    }
+
+    fn note_quotes_for(&self, table: &str, column: &str, id: i64) -> Result<NoteQuotes> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT text, quote FROM {table} WHERE {column} = ?1 AND quote IS NOT NULL AND quote != ''"
+        ))?;
+        let rows = stmt
+            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
     fn nudges_for(&self, table: &str, column: &str, id: i64) -> Result<(Vec<String>, Vec<String>)> {
         // `table` and `column` are compile-time constants at every call site,
         // never user input.
@@ -1782,6 +1825,8 @@ impl Store {
         // nodes is still two round trips to SQLite instead of hundreds.
         let session_nudges = self.grouped_nudges("session_nudges", "session_id")?;
         let idea_nudges = self.grouped_nudges("nudges", "idea_id")?;
+        let session_quotes = self.grouped_note_quotes("session_nudges", "session_id")?;
+        let idea_quotes = self.grouped_note_quotes("nudges", "idea_id")?;
 
         let mut sessions = self.conn.prepare(
             "SELECT s.id, s.started_at,
@@ -1818,6 +1863,7 @@ impl Store {
                 shared: false,
                 strong,
                 weak,
+                weak_quotes: session_quotes.get(&id).cloned().unwrap_or_default(),
                 imported: model.starts_with("imported") || model.starts_with("learned"),
             })
         })? {
@@ -1873,6 +1919,7 @@ impl Store {
                 shared: sessions > 1,
                 strong,
                 weak,
+                weak_quotes: idea_quotes.get(&id).cloned().unwrap_or_default(),
                 imported: false,
             })
         })? {
@@ -1926,6 +1973,7 @@ impl Store {
                 shared: false,
                 strong: Vec::new(),
                 weak: Vec::new(),
+                weak_quotes: NoteQuotes::new(),
                 imported: false,
             });
             g.edges.push(GraphEdge {
@@ -1968,6 +2016,7 @@ impl Store {
                 shared: false,
                 strong: Vec::new(),
                 weak: Vec::new(),
+                weak_quotes: NoteQuotes::new(),
                 imported: false,
             });
             for side in [a, b] {
@@ -2097,8 +2146,8 @@ impl Store {
         tx.execute("DELETE FROM session_nudges WHERE session_id = ?1", [session_id])?;
         for note in &extraction.conversation.notes {
             tx.execute(
-                "INSERT INTO session_nudges (session_id, kind, text) VALUES (?1, ?2, ?3)",
-                params![session_id, note.kind.column(), note.text],
+                "INSERT INTO session_nudges (session_id, kind, text, quote) VALUES (?1, ?2, ?3, ?4)",
+                params![session_id, note.kind.column(), note.text, note.quote],
             )?;
         }
 
@@ -2383,8 +2432,8 @@ impl Store {
         if matches!(decision, Decision::New { .. } | Decision::Conflict { .. }) {
             for note in &idea.raw.notes {
                 tx.execute(
-                    "INSERT INTO nudges (idea_id, kind, text) VALUES (?1, ?2, ?3)",
-                    params![idea_id, note.kind.column(), note.text],
+                    "INSERT INTO nudges (idea_id, kind, text, quote) VALUES (?1, ?2, ?3, ?4)",
+                    params![idea_id, note.kind.column(), note.text, note.quote],
                 )?;
             }
         }
@@ -4108,7 +4157,9 @@ fn collapse_repeated_ideas(g: &mut Graph) {
     }
 
     // What the folded-away nodes carried, handed to the one that stays.
-    let mut carried: HashMap<i64, (bool, i64, Vec<String>, Vec<String>)> = HashMap::new();
+    /// Revised, weight, strong, weak, quotes.
+    type Carried = (bool, i64, Vec<String>, Vec<String>, NoteQuotes);
+    let mut carried: HashMap<i64, Carried> = HashMap::new();
     for n in g.nodes.iter().filter(|n| n.kind == "idea") {
         if let Some(&canon) = n.idea_id.and_then(|i| merged.get(&i)) {
             let c = carried.entry(canon).or_default();
@@ -4116,6 +4167,7 @@ fn collapse_repeated_ideas(g: &mut Graph) {
             c.1 = c.1.max(n.weight);
             c.2.extend(n.strong.iter().cloned());
             c.3.extend(n.weak.iter().cloned());
+            c.4.extend(n.weak_quotes.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
     }
     g.nodes.retain(|n| !(n.kind == "idea" && n.idea_id.is_some_and(|i| merged.contains_key(&i))));
@@ -4153,7 +4205,8 @@ fn collapse_repeated_ideas(g: &mut Graph) {
     let reach: HashMap<String, i64> =
         conversations.into_iter().map(|(k, v)| (k.to_string(), v.len() as i64)).collect();
     for n in g.nodes.iter_mut().filter(|n| n.kind == "idea") {
-        let Some((revised, weight, strong, weak)) = n.idea_id.and_then(|i| carried.remove(&i))
+        let Some((revised, weight, strong, weak, quotes)) =
+            n.idea_id.and_then(|i| carried.remove(&i))
         else {
             continue;
         };
@@ -4169,6 +4222,9 @@ fn collapse_repeated_ideas(g: &mut Graph) {
             if !n.weak.contains(&w) {
                 n.weak.push(w);
             }
+        }
+        for (text, quote) in quotes {
+            n.weak_quotes.entry(text).or_insert(quote);
         }
     }
 }
@@ -4693,6 +4749,7 @@ mod tests {
             notes: vec![crate::llm::types::Note {
                 text: "s".into(),
                 kind: crate::llm::types::NoteKind::Supports,
+                quote: None,
             }],
         };
         let located = crate::extract::verify::verify(&raw, turns).expect("verify");

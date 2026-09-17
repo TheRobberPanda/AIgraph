@@ -5038,7 +5038,7 @@ function chordClearance(
           that used to pin itself to a corner of the screen said the same
           thing twice, and stayed long after the pointer had moved on. */}
 
-      <div className="graph-key">
+      <div className={legendAll ? "graph-key all" : "graph-key"}>
         <span className="conv-key">
           <i style={{ background: "var(--accent)" }} /> conversation
         </span>
@@ -5253,6 +5253,9 @@ function Nudges({
           >
             <span className="ai-note-mark">{p.kind === "strong" ? "AI · holds" : "AI · doubts"}</span>
             {p.text}
+            {p.kind === "weak" && node.weak_quotes?.[p.text] && (
+              <span className="note-context">“{node.weak_quotes[p.text]}”</span>
+            )}
           </div>
         ))}
       </div>

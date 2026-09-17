@@ -413,10 +413,13 @@ pub enum MapStyle {
 #[serde(rename_all = "lowercase")]
 pub enum Layout {
     /// One place at a time, reached from tabs. Less on screen, less to read.
-    #[default]
     Simple,
     /// The map, the conversations and the ideas all around the talking.
     Advanced,
+    /// Advanced's panels, dressed like Obsidian: an icon ribbon down the
+    /// left edge, flat greys, tab-like panel heads. What a new install gets.
+    #[default]
+    Classic,
 }
 
 /// Whether the chat is asked to argue, or asked to stay out of the way.

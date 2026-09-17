@@ -1572,6 +1572,7 @@ pub async fn extract_session(
 pub async fn extract_now(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
+    folder: Option<i64>,
 ) -> Result<bool, String> {
     if state.progress.lock().await.running.is_some() {
         return Ok(false);
@@ -1585,7 +1586,7 @@ pub async fn extract_now(
     tauri::async_runtime::spawn(async move {
         use tauri::Manager;
         let state = handle.state::<AppState>();
-        drain_pending(&handle, &state).await;
+        drain_pending_in(&handle, &state, folder).await;
     });
     Ok(true)
 }
@@ -1665,10 +1666,26 @@ pub async fn extraction_progress(state: State<'_, AppState>) -> Result<Extractio
 
 /// Work through every session awaiting extraction, oldest first.
 pub async fn drain_pending(app: &tauri::AppHandle, state: &AppState) {
+    drain_pending_in(app, state, None).await
+}
+
+/// `drain_pending`, limited to one folder's conversations when one is given —
+/// the Read button reads the folder it sits in, not every folder.
+pub async fn drain_pending_in(app: &tauri::AppHandle, state: &AppState, folder: Option<i64>) {
     // Serialized: one extraction at a time, whoever asked for it.
     let _guard = state.drain_lock.lock().await;
 
-    let pending = match state.store.lock().await.pending_extraction() {
+    let pending = {
+        let store = state.store.lock().await;
+        store.pending_extraction().and_then(|ids| match folder {
+            None => Ok(ids),
+            Some(f) => {
+                let here = store.list_sessions(i64::MAX, Some(f))?;
+                Ok(ids.into_iter().filter(|id| here.iter().any(|s| s.id == *id)).collect())
+            }
+        })
+    };
+    let pending = match pending {
         Ok(p) => p,
         Err(e) => {
             tracing::error!(error = %e, "could not read extraction queue");

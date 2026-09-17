@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   deleteSession,
   listSessions,
@@ -69,6 +69,11 @@ export default function ConversationsRail({
   /** Which sections are unfolded, remembered between visits and restarts. */
   const [unreadOpen, toggleUnread] = useRememberedOpen("rail.unreadOpen");
   const [restOpen, toggleRest] = useRememberedOpen("rail.restOpen");
+
+  /** The one row being pointed at, so only it draws its icons. */
+  const [hover, setHover] = useState<number | null>(null);
+  /** The single scroller every section's window is measured against. */
+  const scroller = useRef<HTMLDivElement | null>(null);
 
   /** Ids already shown, so one that arrives later can be animated in. */
   const seen = useRef<Set<number> | null>(null);
@@ -213,16 +218,22 @@ export default function ConversationsRail({
       ) : shown.length === 0 ? (
         <p className="muted rail-empty">Nothing here yet.</p>
       ) : (
-        <div className="rail-scroll">
+        <div className="rail-scroll" ref={scroller}>
         {sections.map((sec) => (
           <div key={sec.key} className="rail-section">
             {sec.head}
             {sec.open && (
-        <ul className="rail-list">
-          {sec.list.map((s) => (
+        <RailList scroller={scroller} list={sec.list}>
+          {(s, last) => (
             <li
               key={s.id}
-              className={arrived.has(s.id) ? "rail-item arrived" : "rail-item"}
+              className={[arrived.has(s.id) ? "rail-item arrived" : "rail-item", last ? "last" : ""]
+                .filter(Boolean)
+                .join(" ")}
+              onMouseEnter={() => setHover(s.id)}
+              onMouseLeave={() => setHover((h) => (h === s.id ? null : h))}
+              onFocus={() => setHover(s.id)}
+              onBlur={() => setHover((h) => (h === s.id ? null : h))}
               onAnimationEnd={() =>
                 setArrived((a) => {
                   if (!a.has(s.id)) return a;
@@ -294,13 +305,18 @@ export default function ConversationsRail({
               <button
                 className="icon-btn rail-continue"
                 data-tip="Continue this conversation"
+                aria-label="Continue this conversation"
                 onClick={() => onContinue(s.id)}
               >
-                <IconArrowRight />
+                {/* Drawn only for the row being pointed at. The arrow is two
+                    paths, and a rail of thousands paid for every one of them
+                    on every restyle. The button keeps its size either way, so
+                    nothing moves when it appears. */}
+                {hover === s.id && <IconArrowRight />}
               </button>
             </li>
-          ))}
-        </ul>
+          )}
+        </RailList>
             )}
           </div>
         ))}
@@ -421,5 +437,92 @@ export default function ConversationsRail({
         </Sheet>
       )}
     </aside>
+  );
+}
+
+/** Below this, the whole list is cheaper than the arithmetic of windowing. */
+const WINDOW_FROM = 60;
+/** Rows kept above and below the opening, so a flick scrolls onto drawn rows. */
+const OVERSCAN = 8;
+/** Only until the first row has been measured. */
+const GUESS_ROW = 34;
+
+/**
+ * The rail's rows, drawn only where they can be seen.
+ *
+ * An imported archive puts thousands of conversations here, and every one of
+ * them was a row of its own — a name, a date, two icons, a handful of SVG
+ * paths. Nothing looped over them, so nothing showed up as slow JavaScript;
+ * the cost was the engine restyling and laying out fifty thousand elements
+ * whenever anything at all changed, which is most of a frame, every frame.
+ *
+ * So the ones outside the scroller are not built. Their height is held open by
+ * padding, which keeps the scrollbar honest and the scroll position exactly
+ * where it would otherwise be.
+ */
+function RailList({
+  scroller,
+  list,
+  children,
+}: {
+  scroller: React.RefObject<HTMLDivElement | null>;
+  list: SessionSummary[];
+  children: (s: SessionSummary, last: boolean) => React.ReactNode;
+}) {
+  const ul = useRef<HTMLUListElement | null>(null);
+  const [row, setRow] = useState(GUESS_ROW);
+  const [range, setRange] = useState<[number, number]>([0, WINDOW_FROM]);
+  const windowed = list.length > WINDOW_FROM;
+
+  // Rows are one line of name over one of meta, so they are all the same
+  // height — but that height is rem, and the app's text can be scaled. Measure
+  // it rather than assume it.
+  useLayoutEffect(() => {
+    const first = ul.current?.firstElementChild as HTMLElement | null;
+    const h = first?.getBoundingClientRect().height;
+    if (h && Math.abs(h - row) > 0.5) setRow(h);
+  });
+
+  useLayoutEffect(() => {
+    const box = scroller.current;
+    const el = ul.current;
+    if (!windowed || !box || !el) return;
+    const measure = () => {
+      const view = box.getBoundingClientRect();
+      // Where the list starts, relative to what the scroller shows. Includes
+      // the padding standing in for the rows above, so it does not drift as
+      // the window moves.
+      const top = el.getBoundingClientRect().top - view.top;
+      const first = Math.max(0, Math.floor(-top / row) - OVERSCAN);
+      const last = Math.min(list.length, Math.ceil((view.height - top) / row) + OVERSCAN);
+      setRange(([a, b]) => (a === first && b === last ? [a, b] : [first, last]));
+    };
+    measure();
+    box.addEventListener("scroll", measure, { passive: true });
+    const ro = new ResizeObserver(measure);
+    ro.observe(box);
+    return () => {
+      box.removeEventListener("scroll", measure);
+      ro.disconnect();
+    };
+  }, [scroller, windowed, row, list.length]);
+
+  if (!windowed) {
+    return (
+      <ul className="rail-list" ref={ul}>
+        {list.map((s, i) => children(s, i === list.length - 1))}
+      </ul>
+    );
+  }
+
+  const [first, last] = [Math.min(range[0], Math.max(0, list.length - 1)), Math.min(range[1], list.length)];
+  return (
+    <ul
+      className="rail-list"
+      ref={ul}
+      style={{ paddingTop: first * row, paddingBottom: Math.max(0, list.length - last) * row }}
+    >
+      {list.slice(first, last).map((s, i) => children(s, first + i === list.length - 1))}
+    </ul>
   );
 }

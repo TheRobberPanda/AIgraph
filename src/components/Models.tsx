@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import RuntimePanel from "./Runtime";
+import RoutePicker from "./RoutePicker";
 import { modelName } from "../lib/format";
 import {
   IconCheck,
@@ -323,6 +324,8 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
       // reports nothing chosen.
       const s = await startup();
       setServers(s.servers);
+      // Shown as soon as the servers are known; the rest fills in after.
+      setLooked(true);
       const now = await activeModels();
       setActive(now);
       // A model chosen before sides were remembered still counts as that side's.
@@ -512,13 +515,34 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
     // Nothing remembered for that side, or it is gone: take what that side
     // has ready — the bundled model first, then anything loaded, then
     // anything at all — rather than leave the other side in use.
-    const side_ = servers.filter((x) => (isRemote(x.kind) ? "cloud" : "local") === side);
-    const ordered = [...side_].sort((a, b) => Number(b.kind === "embedded") - Number(a.kind === "embedded"));
-    for (const want of [(m: ModelInfo) => m.loaded === true, () => true]) {
-      for (const x of ordered) {
-        const m = chatModels(x).find(want);
-        if (m) return pick(x, m);
+    const choose = (list: Detected[]) => {
+      const side_ = list.filter((x) => (isRemote(x.kind) ? "cloud" : "local") === side);
+      const ordered = [...side_].sort((a, b) => Number(b.kind === "embedded") - Number(a.kind === "embedded"));
+      for (const want of [(m: ModelInfo) => m.loaded === true, () => true]) {
+        for (const x of ordered) {
+          const m = chatModels(x).find(want);
+          if (m) return pick(x, m);
+        }
       }
+      return null;
+    };
+    const done = choose(servers);
+    if (done || side !== "local") return done ?? undefined;
+    // The bundled model is only listed while it runs, and it is put down when
+    // idle — so a Local click found nothing and left the cloud model in use.
+    // Start it, then choose from what is there now.
+    const status = embedded ?? (await embeddedStatus().catch(() => null));
+    if (!status?.model_ready || status.running || !status.server_ready) return;
+    setStarting(true);
+    setError(null);
+    try {
+      await startEmbedded(chosenFile);
+      setEmbedded(await embeddedStatus());
+      await choose((await startup()).servers);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setStarting(false);
     }
   }
 
@@ -953,6 +977,7 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
                           )}
                         </p>
                         {testRow(s, chosen?.kind === s.kind ? chosen.model : undefined)}
+                        {chosen?.kind === "openrouter" && <RoutePicker model={chosen.model} />}
                       </div>
                       <div className="router-filters">
                         <input

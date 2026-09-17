@@ -1,5 +1,5 @@
 import { useRememberedText } from "./lib/remembered";
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -9,6 +9,7 @@ import {
   IconDefinitions,
   IconAsk,
   IconPulse,
+  IconDollar,
   IconChats,
   IconBook,
   IconModels,
@@ -73,8 +74,9 @@ import Make from "./components/Make";
 import Ask from "./components/Ask";
 import Ideas from "./components/Ideas";
 import Models from "./components/Models";
-import RoutePicker from "./components/RoutePicker";
 import WireLog from "./components/WireLog";
+import Credits, { dollars } from "./components/Credits";
+import ClassicTour from "./components/ClassicTour";
 import Helper from "./components/Helper";
 import { onHelperUi, type HelperUi } from "./lib/helper";
 import Boundary from "./components/Boundary";
@@ -90,7 +92,6 @@ import {
   saveSettings,
   voiceStatus,
 } from "./lib/settings";
-import Onboarding, { onboarded } from "./components/Onboarding";
 import Markdown from "./components/Markdown";
 import { QUIET_MS, STALL_MS, thinkingMessage } from "./lib/waiting";
 import {
@@ -124,7 +125,7 @@ import {
   visibleReply,
 } from "./lib/voice";
 import { modelName } from "./lib/format";
-import { activeModels, runtimeStatus } from "./lib/settings";
+import { activeModels, openrouterCredits, runtimeStatus, type Layout, type RouterCredits } from "./lib/settings";
 import { sessionTurns } from "./lib/sessions";
 import { startDictation, stopDictation } from "./lib/dictation";
 import { OPEN_CONVERSATION_EVENT } from "./components/RecallHighlight";
@@ -271,6 +272,8 @@ type Sides = { left: PanelKind; right: PanelKind };
 const PLACES: PanelKind[] = ["make", "conversations", "map", "ideas", "definitions", "ask"];
 /** Also placeable, but kept in their own pair in the bar. */
 const BINS: PanelKind[] = ["archive", "trash"];
+// Classic's ribbon puts Make just above Ask.
+const RIBBON_PLACES: PanelKind[] = [...PLACES.filter((k) => k !== "make" && k !== "ask"), "make", "ask"];
 const PLACE_NAMES: Record<PanelKind, string> = {
   make: "Make",
   conversations: "Conversations",
@@ -292,6 +295,10 @@ const PLACE_ICONS: Record<PanelKind, typeof IconMap> = {
   trash: IconTrash,
 };
 const SIDES_KEY = "aigraph.advanced-sides";
+
+/** The status bar's switch steps through the layouts in this order. */
+const NEXT_LAYOUT: Record<Layout, Layout> = { simple: "advanced", advanced: "classic", classic: "simple" };
+const LAYOUT_NAMES: Record<Layout, string> = { simple: "Simplified", advanced: "Advanced", classic: "Classic" };
 
 function loadSides(): Sides {
   try {
@@ -507,9 +514,7 @@ export default function App() {
   const neuralVoice = voiceKind === "neural" || (callMode && neuralReady);
   const [micTimeout, setMicTimeout] = useState(0);
   /** First open, with no model yet: the welcome that asks for one. */
-  const [onboarding, setOnboarding] = useState(false);
   /** Which tab the model picker opens on, when the welcome chose one. */
-  const [modelsSource, setModelsSource] = useState<"local" | "cloud" | undefined>(undefined);
   /** Which workspace panel is filling the pane, if any. */
   const [expanded, setExpanded] = useState<"left" | "right" | null>(null);
   /** Whatever is not in a side panel opens as a popup over the workspace. */
@@ -526,12 +531,31 @@ export default function App() {
   const dragStart = useRef<{ kind: PanelKind; x: number; y: number; moved: boolean } | null>(null);
   /** The debug log: what the model is sending back, live. */
   const [showWire, setShowWire] = useState(false);
+  /** The OpenRouter credit, read ahead so the dollar button opens at once. */
+  const [credits, setCredits] = useState<RouterCredits | null>(null);
+  const [showCredits, setShowCredits] = useState(false);
+  const creditsRead = useRef(0);
+  const readCredits = useCallback(() => {
+    creditsRead.current = Date.now();
+    void openrouterCredits().then(setCredits).catch(() => {});
+  }, []);
+  // On arrival and every few minutes; hovering refreshes a figure over a minute old.
+  useEffect(() => {
+    if (provider?.kind !== "openrouter") return;
+    readCredits();
+    const every = window.setInterval(readCredits, 5 * 60 * 1000);
+    return () => window.clearInterval(every);
+  }, [provider?.kind, readCredits]);
   /** Whether the conversations rail sits beside the stream (simple layout). */
   const [railOpen, setRailOpen] = useState(true);
   /** Bumped whenever a conversation is filed, so the rail reads the list again. */
   const [railVersion, setRailVersion] = useState(0);
   /** Simple visits one place at a time; advanced puts them all on screen. */
-  const [layout, setLayout] = useState<"simple" | "advanced">("simple");
+  const [layout, setLayout] = useState<Layout>("classic");
+  // Classic's palette keys off the root, where the themes' does.
+  useEffect(() => {
+    document.documentElement.setAttribute("data-layout", layout);
+  }, [layout]);
   /** Advanced layout flipped: conversations left, Make right. */
   const [advancedSwap, setAdvancedSwap] = useState(false);
   // The no-model screen can drop into the Models tab rather than being a dead
@@ -683,7 +707,7 @@ export default function App() {
     const un = listen<{
       voice?: string;
       call_mode?: boolean;
-      layout?: "simple" | "advanced";
+      layout?: Layout;
       show_timing?: boolean;
       call_silence_seconds?: number;
       reasoning?: boolean;
@@ -741,7 +765,6 @@ export default function App() {
     startup()
       .then((s) => {
         setProvider(s.selected);
-        if (!s.selected && !onboarded()) setOnboarding(true);
       })
       .catch((e) => setError(String(e)))
       .finally(() => setModelChecked(true));
@@ -1588,6 +1611,13 @@ export default function App() {
 
   function panelButtonClick(kind: PanelKind) {
     if (dragStart.current?.moved) return;
+    // Away from the main screen, the first click only brings you back to it.
+    if (deep || expanded || view === "settings") {
+      setDeep(null);
+      setExpanded(null);
+      setView("chat");
+      return;
+    }
     openPlace(kind);
   }
 
@@ -1609,7 +1639,7 @@ export default function App() {
       case "ideas":
         return <Ideas folder={folderId} onContinue={(id) => void resume(id)} />;
       case "ask":
-        return <Ask initialFolder={folderId} />;
+        return <Ask initialFolder={folderId} local={!!provider && ["ollama", "lmstudio", "embedded"].includes(provider.kind)} />;
       case "definitions":
         return (
           <Definitions
@@ -1684,7 +1714,7 @@ export default function App() {
     }
   }
 
-  async function setLayoutMode(next: "simple" | "advanced") {
+  async function setLayoutMode(next: Layout) {
     setLayout(next);
     setExpanded(null);
     setPopup(null);
@@ -1907,8 +1937,31 @@ export default function App() {
     </>
   );
 
+  const creditButton = (className: string) => (
+    <button
+      className={className}
+      data-tip={
+        credits
+          ? credits.total === null
+            ? `${dollars(credits.used)} credit spent`
+            : `${dollars(credits.used)} of ${dollars(credits.total)} credit spent`
+          : "Credit usage — read from an OpenRouter key"
+      }
+      onPointerEnter={() => {
+        if (Date.now() - creditsRead.current > 60_000) readCredits();
+      }}
+      onClick={() =>
+        credits
+          ? setShowCredits(true)
+          : setError("No credit to show — usage is read from an OpenRouter key.")
+      }
+    >
+      <IconDollar />
+    </button>
+  );
+
   return (
-    <main className="app">
+    <main className={layout === "classic" ? "app classic" : "app"}>
       <nav className="topbar" data-tauri-drag-region>
         <div className="topbar-left" data-tauri-drag-region>
           <Helper />
@@ -2037,32 +2090,35 @@ export default function App() {
                   purpose: places to go looking, not things asking for
                   attention next to the one button that does. */}
               {layout === "simple" && <span className="topbar-pair">{transferButtons}</span>}
-              {layout === "advanced" && <span className="topbar-divider" aria-hidden="true" />}
-              <button
-                className="icon-btn topbar-quiet topbar-lonely"
-                data-tip="Debug log — what the model is sending back"
-                onClick={() => setShowWire(true)}
-              >
-                <IconPulse />
-              </button>
+              {layout !== "simple" && <span className="topbar-divider" aria-hidden="true" />}
+              {layout !== "classic" && (
+                <button
+                  className="icon-btn topbar-quiet topbar-lonely"
+                  data-tip="Debug log — what the model is sending back"
+                  onClick={() => setShowWire(true)}
+                >
+                  <IconPulse />
+                </button>
+              )}
+              {layout !== "classic" && creditButton("icon-btn topbar-quiet topbar-lonely")}
               {layout === "advanced" && <span className="topbar-divider" aria-hidden="true" />}
               <span className="topbar-pair">
                 {BINS.map((kind) => {
                   const Icon = PLACE_ICONS[kind];
                   const shown =
-                    layout === "advanced" && (sides.left === kind || sides.right === kind);
+                    layout !== "simple" && (sides.left === kind || sides.right === kind);
                   return (
                     <button
                       key={kind}
                       className={`icon-btn topbar-quiet place-btn${shown ? " on" : ""}`}
                       data-tip={
-                        layout === "advanced"
+                        layout !== "simple"
                           ? `${PLACE_NAMES[kind]} — drag onto a side panel to keep it there`
                           : PLACE_NAMES[kind]
                       }
-                      onPointerDown={(e) => layout === "advanced" && panelButtonDown(kind, e)}
+                      onPointerDown={(e) => layout !== "simple" && panelButtonDown(kind, e)}
                       onClick={() => {
-                        if (layout === "advanced") panelButtonClick(kind);
+                        if (layout !== "simple") panelButtonClick(kind);
                         else if (kind === "archive") setShowArchive(true);
                         else setShowTrash(true);
                       }}
@@ -2075,6 +2131,7 @@ export default function App() {
             </span>
           )}
 
+          {layout !== "classic" && (
           <div className="topbar-tabs topbar-setup">
             {SETUP.map((t) => {
               const Icon = TAB_ICONS[t];
@@ -2093,10 +2150,77 @@ export default function App() {
               );
             })}
           </div>
+          )}
 
           <WindowControls />
         </div>
       </nav>
+
+      {/* Classic: the places as Obsidian's ribbon, a column of icons down the
+          left edge rather than a group in the top bar. */}
+      {layout === "classic" && (
+        <nav className="ribbon">
+          {RIBBON_PLACES.map((kind) => {
+            const Icon = PLACE_ICONS[kind];
+            const shown = sides.left === kind || sides.right === kind;
+            return (
+              <button
+                key={kind}
+                className={`ribbon-btn place-btn${shown ? " on" : ""}`}
+                data-place={kind}
+                data-tip={`${PLACE_NAMES[kind]} — drag onto a side panel to keep it there`}
+                onPointerDown={(e) => panelButtonDown(kind, e)}
+                onClick={() => panelButtonClick(kind)}
+              >
+                <Icon />
+              </button>
+            );
+          })}
+          {/* Import, export and settings too: in this layout the top bar
+              keeps only the name, the model and the window. */}
+          <span className="ribbon-foot">{transferButtons}</span>
+          <span className="ribbon-divider" aria-hidden="true" />
+          {BINS.map((kind) => {
+            const Icon = PLACE_ICONS[kind];
+            const shown = sides.left === kind || sides.right === kind;
+            return (
+              <button
+                key={kind}
+                className={`ribbon-btn place-btn${shown ? " on" : ""}`}
+                data-place={kind}
+                data-tip={`${PLACE_NAMES[kind]} — drag onto a side panel to keep it there`}
+                onPointerDown={(e) => panelButtonDown(kind, e)}
+                onClick={() => panelButtonClick(kind)}
+              >
+                <Icon />
+              </button>
+            );
+          })}
+          <span className="ribbon-divider" aria-hidden="true" />
+          {SETUP.map((t) => {
+            const Icon = TAB_ICONS[t];
+            return (
+              <button
+                key={t}
+                className={`ribbon-btn${view === t && !deep ? " on" : ""}`}
+                onClick={() => {
+                  // Away from the main screen, the first click only brings you back to it.
+                  if (deep || expanded) {
+                    setDeep(null);
+                    setExpanded(null);
+                    setView("chat");
+                    return;
+                  }
+                  setView(view === t ? "chat" : t);
+                }}
+                data-tip={tabName(t)}
+              >
+                <Icon />
+              </button>
+            );
+          })}
+        </nav>
+      )}
 
       <div className="pane">
       {/* The folder scopes the map and the ideas as much as it scopes the
@@ -2136,7 +2260,7 @@ export default function App() {
         // Its own folder picker, on the page: a question is often about
         // somewhere other than the folder being worked in.
         <Boundary what="Ask">
-          <Ask initialFolder={folderId} />
+          <Ask initialFolder={folderId} local={!!provider && ["ollama", "lmstudio", "embedded"].includes(provider.kind)} />
         </Boundary>
       ) : layout === "simple" && view === "make" ? (
         // The other direction: not what was taken out of the folder, but what
@@ -2162,7 +2286,7 @@ export default function App() {
         {/* Advanced mode's left panel: what the folder is being turned into,
             growing beside the thinking. Simple mode reaches Make as its own
             tab, so this panel does not exist there. */}
-        {layout === "advanced" && (
+        {layout !== "simple" && (
           <section className="ws-panel ws-left" data-side="left">
             {sidePanel("left")}
           </section>
@@ -2232,8 +2356,6 @@ export default function App() {
             t.role === "user" &&
             !t.queued &&
             !(streaming && i >= turns.length - 2) &&
-            // The error banner already says it failed and offers to resend.
-            !(error && !after) &&
             (!after || (after.role === "user" && !after.queued) ||
               (after.role === "assistant" && !after.content));
           // An empty reply is replaced by the note, not shown as a blank turn.
@@ -2497,16 +2619,6 @@ export default function App() {
           />
         )}
 
-        {error && (
-          <div className="error">
-            {wantsReasoning(error) ? REASONING_REFUSED : error}
-            {wantsReasoning(error) && (
-              <button className="btn error-action" onClick={() => void retryWithReasoning()}>
-                {failedRef.current ? "Turn reasoning on and send again" : "Turn reasoning on"}
-              </button>
-            )}
-          </div>
-        )}
         <div ref={endRef} />
       </div>
 
@@ -2658,8 +2770,8 @@ export default function App() {
 
         </div>
 
-        <aside className="ws-panel ws-right" {...(layout === "advanced" ? { "data-side": "right" } : {})}>
-          {layout === "advanced" ? (
+        <aside className="ws-panel ws-right" {...(layout !== "simple" ? { "data-side": "right" } : {})}>
+          {layout !== "simple" ? (
             sidePanel("right")
           ) : (
             <div className="ws-body">
@@ -2684,6 +2796,7 @@ export default function App() {
 
       {showQueue && (
         <Queue
+          folder={folderId}
           onClose={() => setShowQueue(false)}
           onPickModel={() => {
             setShowQueue(false);
@@ -2692,7 +2805,7 @@ export default function App() {
           onChanged={() => void extractionProgress().then(setDigesting)}
           onDigest={() => {
             setDigestBusy(true);
-            void extractNow().finally(() => setDigestBusy(false));
+            void extractNow(folderId).finally(() => setDigestBusy(false));
           }}
         />
       )}
@@ -2766,6 +2879,9 @@ export default function App() {
         </Sheet>
       )}
 
+      {showCredits && credits && <Credits credits={credits} onClose={() => setShowCredits(false)} />}
+      {layout === "classic" && <ClassicTour sides={sides} />}
+
       {showWire && (
         <Sheet onClose={() => setShowWire(false)}>
           <div className="sheet-head">
@@ -2829,21 +2945,10 @@ export default function App() {
           </div>
           <div className="sheet-body">
             <Boundary what="The model picker">
-              <Models initialSource={modelsSource} />
+              <Models />
             </Boundary>
           </div>
         </Sheet>
-      )}
-
-      {onboarding && (
-        <Onboarding
-          onChoose={(source) => {
-            setOnboarding(false);
-            setModelsSource(source);
-            setShowModels(true);
-          }}
-          onClose={() => setOnboarding(false)}
-        />
       )}
 
       <Tooltip />
@@ -2863,19 +2968,30 @@ export default function App() {
       <div className="statusbar">
         <button
           className="status-toggle"
-          onClick={() => void setLayoutMode(layout === "simple" ? "advanced" : "simple")}
+          onClick={() => void setLayoutMode(NEXT_LAYOUT[layout])}
           data-tip={
             layout === "simple"
               ? "One place at a time. Switch to everything at once."
-              : "Everything at once. Switch to one place at a time."
+              : layout === "advanced"
+                ? "Everything at once. Switch to the classic, Obsidian-like look."
+                : "Everything at once, Obsidian-style. Switch to one place at a time."
           }
         >
-          {layout === "simple" ? "Simplified" : "Advanced"}
+          {LAYOUT_NAMES[layout]}
         </button>
+        {layout === "classic" && (
+          <button
+            className="status-icon"
+            data-tip="Debug log — what the model is sending back"
+            onClick={() => setShowWire(true)}
+          >
+            <IconPulse />
+          </button>
+        )}
+        {layout === "classic" && creditButton("status-icon")}
         {provider && (
           <Vitals embedded={provider.kind === "embedded"} onChanged={() => void recheck()} />
         )}
-        {provider?.kind === "openrouter" && <RoutePicker model={provider.model} />}
         {!digesting?.running && digesting?.last && readCost(digesting.last) && (
           <span className="read-cost" data-tip="What the last read cost, as the provider reported it">
             last read {readCost(digesting.last)}
@@ -2883,8 +2999,13 @@ export default function App() {
         )}
         <span className="spacer" />
         {error && (
-          <span style={{ color: "var(--danger)" }}>
+          <span className="status-error" style={{ color: "var(--danger)" }}>
             {wantsReasoning(error) ? REASONING_REFUSED : error}
+            {wantsReasoning(error) && (
+              <button className="status-icon" onClick={() => void retryWithReasoning()}>
+                {failedRef.current ? "Turn reasoning on and send again" : "Turn reasoning on"}
+              </button>
+            )}
           </span>
         )}
         <span className="app-version">v{__APP_VERSION__}</span>

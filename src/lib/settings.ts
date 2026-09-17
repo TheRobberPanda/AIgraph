@@ -154,7 +154,7 @@ export function formatExt(f: OutputFormat): string {
 }
 
 /** One place at a time, or everything around the conversation at once. */
-export type Layout = "simple" | "advanced";
+export type Layout = "simple" | "advanced" | "classic";
 
 /**
  * How the map arranges itself.

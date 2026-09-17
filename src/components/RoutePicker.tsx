@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import Sheet from "./Sheet";
-import Credits, { dollars } from "./Credits";
+import { dollars } from "./Credits";
 import { IconClose } from "./Icons";
 import { modelName } from "../lib/format";
 import {
@@ -84,12 +84,10 @@ function routeLabel(route: string): string {
  *
  * One model id on OpenRouter is served by several companies at different
  * prices, precisions and speeds. The router picks one per request unless told
- * otherwise; this is where it is told. It is also where the account's credit
- * is shown, since the price of a provider only means something next to it.
+ * otherwise; this is where it is told.
  */
 export default function RoutePicker({ model }: { model: string }) {
   const [open, setOpen] = useState(false);
-  const [spending, setSpending] = useState(false);
   const [route, setRoute] = useState("");
   const [credits, setCredits] = useState<RouterCredits | null>(null);
 
@@ -99,35 +97,20 @@ export default function RoutePicker({ model }: { model: string }) {
       .catch(() => {});
   }, [model]);
 
-  // On arrival, whenever the sheet closes, and every few minutes: the figure
-  // moves with every read, and a stale one is worse than none.
+  // Read when the sheet opens: the price of a provider means something next to it.
   useEffect(() => {
-    if (open) return;
-    const read = () => void openrouterCredits().then(setCredits).catch(() => {});
-    read();
-    const every = window.setInterval(read, 5 * 60 * 1000);
-    return () => window.clearInterval(every);
-  }, [open, spending]);
+    if (open) void openrouterCredits().then(setCredits).catch(() => {});
+  }, [open]);
 
   return (
     <>
       <button
-        className="status-toggle"
+        className="btn"
         data-tip="Which OpenRouter provider serves this model — compare price and speed"
         onClick={() => setOpen(true)}
       >
         route · {routeLabel(route)}
       </button>
-      {credits && (
-        <button
-          className="status-toggle route-credit"
-          data-tip="Where the OpenRouter credit went"
-          onClick={() => setSpending(true)}
-        >
-          {creditLine(credits)}
-        </button>
-      )}
-      {spending && credits && <Credits credits={credits} onClose={() => setSpending(false)} />}
       {open && (
         <RouteSheet
           model={model}

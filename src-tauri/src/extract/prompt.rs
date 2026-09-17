@@ -21,7 +21,8 @@ pub fn json_schema() -> serde_json::Value {
                     "required": ["text", "kind"],
                     "properties": {
                         "text": { "type": "string" },
-                        "kind": { "type": "string", "enum": ["supports", "questions"] }
+                        "kind": { "type": "string", "enum": ["supports", "questions"] },
+                        "quote": { "type": "string" }
                     }
                 }
             }
@@ -245,6 +246,9 @@ genuinely load-bearing. It is not a critique quota.
   perhaps"), no academic throat-clearing ("one could argue that"). Say the
   problem directly.
 - Same rule as above: no "the user", no "the speaker", in a note's text either.
+- Give a "questions" note a "quote": the few words from a USER line it presses
+  on, copied exactly, never paraphrased or translated. A note is read away from
+  the conversation, and the quote is what says which words it is about.
 
 ## Other rules
 
@@ -460,11 +464,15 @@ fn lenient(v: &serde_json::Value) -> Option<Extracted> {
 fn notes_from(v: Option<&serde_json::Value>) -> Vec<Note> {
     use serde_json::Value;
     let one = |n: &Value| -> Option<Note> {
-        let (text, kind) = match n {
-            Value::String(s) => (s.trim().to_string(), None),
+        let (text, kind, quote) = match n {
+            Value::String(s) => (s.trim().to_string(), None, None),
             Value::Object(o) => (
                 o.get("text").and_then(|t| t.as_str()).unwrap_or("").trim().to_string(),
                 o.get("kind").cloned(),
+                o.get("quote")
+                    .and_then(|q| q.as_str())
+                    .map(|q| q.trim().to_string())
+                    .filter(|q| !q.is_empty()),
             ),
             _ => return None,
         };
@@ -472,7 +480,7 @@ fn notes_from(v: Option<&serde_json::Value>) -> Vec<Note> {
             return None;
         }
         let kind = kind.and_then(|k| serde_json::from_value(k).ok()).unwrap_or_default();
-        Some(Note { text, kind })
+        Some(Note { text, kind, quote })
     };
     match v {
         Some(Value::Array(a)) => a.iter().filter_map(one).collect(),

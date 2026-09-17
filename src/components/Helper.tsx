@@ -1,6 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   describeAction,
+  findPointable,
+  hasPersonalMemories,
   helperSend,
   helperSuggest,
   helperSystem,
@@ -10,6 +13,7 @@ import {
   nudge,
   onHelperToken,
   onNudge,
+  onPoint,
   parseReply,
   runAction,
   type HelperAction,
@@ -70,6 +74,49 @@ const hidden = (m: HelperMessage) => m.role === "user" && m.content.startsWith("
 /** How long a built system prompt is worth reusing. */
 const FRESH_MS = 45_000;
 
+/** Said for him when he is opened knowing nothing personal yet: he starts. */
+const OPENER =
+  "(The person just opened you and has not said anything. You know nothing personal about them yet. " +
+  "Start the conversation yourself: pick one of their own ideas from the state and ask them one plain, " +
+  "curious question about it — what they meant, why it matters to them, where it came from. " +
+  "One or two short sentences, no preamble, no actions.)";
+
+/** Added to his instructions for the reply to the answer of his opening question. */
+const AFTER_OPENER =
+  "# Right now\n\nThe person just answered the one question you opened with. Do not ask about their ideas " +
+  "again — no follow-up questions about it. Take in what they said (remember it if it is personal), react " +
+  "in a sentence, then ask what they came to you for in the first place.";
+
+/** Where the flying tree stands and which way its tip aims. */
+type Aim = { x: number; y: number; angle: number; hole: DOMRect };
+
+const TREE_W = 46;
+const TREE_H = 60;
+/** The tip of the fir, as a fraction of the drawing's height. */
+const TIP = 2 / 52;
+
+function aimAt(el: HTMLElement): Aim {
+  const r = el.getBoundingClientRect();
+  const cx = r.left + r.width / 2;
+  const cy = r.top + r.height / 2;
+  // Come from the middle of the window, so he never stands off the edge.
+  let dx = innerWidth / 2 - cx;
+  let dy = innerHeight / 2 - cy;
+  if (Math.hypot(dx, dy) < 1) dy = 1;
+  // Prefer coming from below or above: the tree is taller than wide.
+  if (Math.abs(dy) < 40) dy = cy < innerHeight / 2 ? 40 : -40;
+  const len = Math.hypot(dx, dy);
+  dx /= len;
+  dy /= len;
+  const t = Math.min(dx ? r.width / 2 / Math.abs(dx) : Infinity, dy ? r.height / 2 / Math.abs(dy) : Infinity);
+  const gap = 14;
+  const x = Math.min(innerWidth - 8, Math.max(8, cx + dx * (t + gap)));
+  const y = Math.min(innerHeight - 8, Math.max(8, cy + dy * (t + gap)));
+  // The tip points up undrawn; turn it to face the control.
+  const angle = (Math.atan2(-dx, dy) * 180) / Math.PI;
+  return { x, y, angle, hole: r };
+}
+
 const actionBlock = (a: HelperAction) => "```action\n" + JSON.stringify(a) + "\n```";
 
 /**
@@ -88,9 +135,17 @@ export default function Helper() {
   const [suggestion, setSuggestion] = useState("");
   const [error, setError] = useState<string | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
+  /** The ghost line, so a guess too long for the box can rock into view. */
+  const ghostBox = useRef<HTMLSpanElement>(null);
   /** Whether the log was at the bottom before the last change — only then follow. */
   const stuck = useRef(true);
   const system = useRef<{ at: number; text: Promise<string> } | null>(null);
+  /** What he is pointing at, out of his corner. */
+  const [pointing, setPointing] = useState<{ control: string; say: string } | null>(null);
+  const [aim, setAim] = useState<Aim | null>(null);
+  const anchor = useRef<HTMLSpanElement>(null);
+  /** Whether he already spoke first this session. */
+  const opened = useRef(false);
   const writing = live !== null;
   // Thinking until the first word arrives; only then does he bounce.
   const mood = live === null ? "idle" : live === "" ? "thinking" : "talking";
@@ -103,7 +158,69 @@ export default function Helper() {
     return () => void un.then((f) => f());
   }, []);
 
-  useEffect(() => (open ? onEscapeLayer(() => setOpen(false)) : undefined), [open]);
+  useEffect(() => (open && !pointing ? onEscapeLayer(() => setOpen(false)) : undefined), [open, pointing]);
+
+  // Pointing: close the bubble, fly to the control, dim everything else.
+  useEffect(
+    () =>
+      onPoint((control) => {
+        setMessages((m) => {
+          const last = [...m].reverse().find((x) => x.role === "assistant");
+          setPointing({ control, say: last ? parseReply(last.content).prose : "" });
+          return m;
+        });
+      }),
+    [],
+  );
+
+  useLayoutEffect(() => {
+    if (!pointing) {
+      setAim(null);
+      return;
+    }
+    const el = findPointable(pointing.control);
+    if (!el) {
+      setPointing(null);
+      return;
+    }
+    el.scrollIntoView({ block: "nearest", inline: "nearest" });
+    // Start from his corner, then fly on the next frame.
+    const home = anchor.current?.getBoundingClientRect();
+    if (home) setAim({ x: home.left + home.width / 2, y: home.top + 4, angle: 0, hole: el.getBoundingClientRect() });
+    const follow = () => {
+      if (el.isConnected) setAim((a) => {
+        const n = aimAt(el);
+        return a && a.x === n.x && a.y === n.y && a.angle === n.angle && a.hole.left === n.hole.left && a.hole.top === n.hole.top && a.hole.width === n.hole.width && a.hole.height === n.hole.height ? a : n;
+      });
+    };
+    // A beat at home, then off; kept on target while the layout moves.
+    const fly = setTimeout(follow, 40);
+    const keep = setInterval(follow, 120);
+    const stop = () => {
+      setPointing(null);
+      setOpen(true);
+    };
+    // Any click ends it, and still reaches what was clicked.
+    const t = setTimeout(() => window.addEventListener("pointerdown", stop, { capture: true, once: true }), 50);
+    const unEsc = onEscapeLayer(stop);
+    return () => {
+      clearTimeout(fly);
+      clearInterval(keep);
+      clearTimeout(t);
+      window.removeEventListener("pointerdown", stop, { capture: true });
+      unEsc();
+    };
+  }, [pointing]);
+
+  // Opened knowing nothing about the person: he asks first.
+  useEffect(() => {
+    if (!open || opened.current || messages.length || writing || hasPersonalMemories()) return;
+    opened.current = true;
+    // Only half the time, so it stays a surprise and not a routine.
+    if (Math.random() < 0.5) return;
+    void reply([{ role: "user", content: OPENER }], { quiet: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   useEffect(() => {
     const el = scroll.current;
@@ -162,7 +279,9 @@ export default function Helper() {
     ]);
   }
 
-  async function reply(history: HelperMessage[]) {
+  async function reply(history: HelperMessage[], opts: { quiet?: boolean; depth?: number; note?: string } = {}): Promise<boolean> {
+    let more: string | null = null;
+    let next: HelperMessage[] = history;
     setError(null);
     setMessages(history);
     setLive("");
@@ -171,8 +290,8 @@ export default function Helper() {
     try {
       const text = await prepare(false);
       system.current = null; // Whatever happens next may change the state.
-      const answer = await helperSend(text, history);
-      const next = [...history, { role: "assistant" as const, content: answer }];
+      const answer = await helperSend(opts.note ? `${text}\n\n${opts.note}` : text, history);
+      next = [...history, { role: "assistant" as const, content: answer }];
       const { actions } = parseReply(answer);
       const at = next.length - 1;
       const shown = actions.filter((a) => !isSilent(a));
@@ -180,16 +299,27 @@ export default function Helper() {
         setCards((c) => ({ ...c, [at]: shown.map((action) => ({ action, state: "idle" })) }));
       }
       setMessages(next);
-      void suggest(next);
-      for (const a of actions.filter(isSilent)) void runAction(a).catch(() => {});
-      return true;
+      const found: string[] = [];
+      for (const a of actions.filter(isSilent)) {
+        try {
+          const r = await runAction(a);
+          if (r.followUp) found.push(r.followUp);
+        } catch (e) {
+          if (a.do === "point_at") found.push(`(Could not point: ${String(e)}. Tell them where it is in words instead.)`);
+        }
+      }
+      if (found.length && (opts.depth ?? 0) < 2) more = found.join("\n\n");
+      else void suggest(next);
     } catch (e) {
-      setError(String(e));
+      if (opts.quiet) setMessages([]);
+      else setError(String(e));
       return false;
     } finally {
       un();
       setLive(null);
     }
+    if (more) return reply([...next, { role: "user", content: more }], { depth: (opts.depth ?? 0) + 1 });
+    return true;
   }
 
   async function suggest(history: HelperMessage[]) {
@@ -208,7 +338,9 @@ export default function Helper() {
     if (!q || writing) return;
     setDraft("");
     setSuggestion("");
-    const ok = await reply([...messages, { role: "user", content: q }]);
+    // His opening question gets one answer, then he asks what they need.
+    const answeringOpener = messages[0]?.content === OPENER && !messages.some((m) => m.role === "user" && !hidden(m));
+    const ok = await reply([...messages, { role: "user", content: q }], answeringOpener ? { note: AFTER_OPENER } : {});
     if (!ok) {
       setMessages(messages);
       setDraft(q);
@@ -253,18 +385,75 @@ export default function Helper() {
     }
   }
 
-  if (!enabled) return null;
-
   // The rest of the guess, while what is typed still agrees with it.
   const ghost =
     !writing && suggestion && suggestion.toLowerCase().startsWith(draft.toLowerCase()) && draft.length < suggestion.length
       ? suggestion.slice(draft.length)
       : "";
 
+  // A guess wider than the box rocks slowly from end to end, so all of it is read.
+  useLayoutEffect(() => {
+    const box = ghostBox.current;
+    if (!box) return;
+    const run = box.firstElementChild as HTMLElement | null;
+    if (!run) return;
+    const over = run.scrollWidth - box.clientWidth;
+    box.style.setProperty("--ghost-over", `${Math.max(0, over)}px`);
+    box.classList.toggle("roving", over > 2);
+  }, [ghost, draft]);
+
+  if (!enabled) return null;
+
   const greeting = "Hi, I'm Bubik. What do you need?";
+  // When he opened the talk himself, his question is the greeting.
+  const spokeFirst = messages[0]?.content === OPENER;
 
   return (
-    <span className={`helper-anchor top${open ? " open" : ""}${mood !== "idle" ? ` ${mood}` : ""}`}>
+    <span
+      ref={anchor}
+      className={`helper-anchor top${open && !pointing ? " open" : ""}${mood !== "idle" ? ` ${mood}` : ""}${pointing ? " away" : ""}`}
+    >
+      {pointing &&
+        aim &&
+        createPortal(
+        <div className="bubik-point" aria-live="polite">
+          <div
+            className="bubik-hole"
+            style={{
+              left: aim.hole.left - 6,
+              top: aim.hole.top - 6,
+              width: aim.hole.width + 12,
+              height: aim.hole.height + 12,
+            }}
+          />
+          <div
+            className="bubik-flyer"
+            style={{
+              left: aim.x - TREE_W / 2,
+              top: aim.y - TREE_H * TIP,
+              width: TREE_W,
+              height: TREE_H,
+              transformOrigin: `50% ${TIP * 100}%`,
+              transform: `rotate(${aim.angle}deg)`,
+            }}
+          >
+            <Tree mood="idle" />
+          </div>
+          {pointing.say && (
+            <div
+              className="bubik-point-say"
+              style={{
+                left: Math.min(Math.max(12, aim.x - 140), innerWidth - 292),
+                top: aim.y > innerHeight / 2 ? Math.max(12, aim.y - TREE_H - 90) : Math.min(innerHeight - 90, aim.y + TREE_H + 12),
+              }}
+            >
+              {pointing.say}
+              <span className="muted"> — click anywhere to go on</span>
+            </div>
+          )}
+        </div>,
+          document.body,
+        )}
       <button
         type="button"
         className="helper-tree"
@@ -279,7 +468,7 @@ export default function Helper() {
         <Tree mood={mood} />
       </button>
 
-      {open && (
+      {open && !pointing && (
         <div className="helper-bubble" role="dialog" aria-label="Bubik">
           <div className="helper-name">Bubik</div>
           <div
@@ -290,7 +479,7 @@ export default function Helper() {
               stuck.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
             }}
           >
-            <p className="helper-say">{greeting}</p>
+            {!spokeFirst && <p className="helper-say">{greeting}</p>}
             {messages.map((m, at) =>
               m.role === "user" ? (
                 hidden(m) ? null : (
@@ -354,6 +543,9 @@ export default function Helper() {
             )}
             {error && <p className="error">{error}</p>}
           </div>
+          <div className="helper-big" aria-hidden="true">
+            <Tree mood={mood} />
+          </div>
           <form
             className="helper-input"
             onSubmit={(e) => {
@@ -363,10 +555,12 @@ export default function Helper() {
           >
             <span className="helper-field">
               {ghost && (
-                <span className="helper-ghost" aria-hidden="true">
-                  <span className="helper-ghost-typed">{draft}</span>
-                  {ghost}
-                  <kbd>Tab</kbd>
+                <span className="helper-ghost" ref={ghostBox} aria-hidden="true">
+                  <span className="helper-ghost-run">
+                    <span className="helper-ghost-typed">{draft}</span>
+                    {ghost}
+                    <kbd>Tab</kbd>
+                  </span>
                 </span>
               )}
               <input

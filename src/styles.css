@@ -779,7 +779,9 @@ input, textarea {
   padding: 0.35rem 0.35rem 0.35rem 0.55rem;
   border-bottom: 1px solid var(--line);
 }
-.rail-item:last-child { border-bottom: none; }
+/* The real last row, which is not the last one drawn once the list is
+   windowed (see RailList). */
+.rail-item.last { border-bottom: none; }
 .rail-item:hover { background: var(--surface); }
 .rail-row {
   flex: 1;
@@ -1968,6 +1970,10 @@ textarea.field:focus-visible { outline-offset: -3px; }
 }
 .note.strong .badge { color: var(--verdant); }
 .note.weak .badge { color: var(--danger); }
+.note-context {
+  display: block; margin-top: 0.15rem;
+  font-size: 0.78rem; font-style: italic; color: var(--faint);
+}
 
 blockquote {
   margin: 0 0 0.3rem;
@@ -2385,6 +2391,9 @@ blockquote {
   max-height: 35%; overflow-y: auto;
   font-family: var(--mono); font-size: 0.6rem; color: var(--faint); pointer-events: none;
 }
+/* Expanded, the whole key takes the pointer: the gaps between tags would
+   otherwise hand the wheel to the map, which zooms instead of scrolling. */
+.graph-key.all { pointer-events: auto; overscroll-behavior: contain; }
 .graph-key button {
   display: inline-flex;
   align-items: center;
@@ -2447,7 +2456,7 @@ blockquote {
 .vitals { font-variant-numeric: tabular-nums; }
 /* The debug log's chart, long and thin, in the status bar. */
 .vitals-strip { display: inline-flex; align-items: center; }
-.vitals-chart { display: flex; align-items: flex-end; gap: 1px; width: 14rem; height: 1.1rem; }
+.vitals-chart { display: flex; align-items: flex-end; gap: 1px; width: 6rem; height: 1.1rem; }
 .vitals-chart .wire-col { flex: 1; height: 100%; display: flex; flex-direction: column-reverse; min-width: 1px; }
 .vitals-chart .wire-bar { display: block; }
 /* Empty seconds still draw a faint line, so a quiet strip reads as running. */
@@ -2722,27 +2731,6 @@ blockquote {
   border: 1px solid var(--danger);
   background: color-mix(in srgb, var(--danger) 14%, transparent);
 }
-
-/* First open: two ways to get a model, the easy one first. */
-.onboarding { display: flex; flex-direction: column; gap: 0.8rem; }
-.onboarding-choice {
-  display: flex;
-  flex-direction: column;
-  gap: 0.35rem;
-  padding: 0.8rem 0.95rem;
-  border: 1px solid var(--line);
-  border-radius: 11px;
-  background: var(--surface-lift);
-  color: var(--fg);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: border-color 100ms ease;
-}
-.onboarding-choice:hover { border-color: var(--accent); }
-.onboarding-choice.best { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
-.onboarding-choice-head { display: flex; align-items: center; gap: 0.5rem; font-weight: 600; }
-.onboarding-choice-body { font-size: 0.84rem; line-height: 1.5; color: var(--muted); }
 
 .wire-copied {
   margin-left: 0.6rem;
@@ -3651,7 +3639,6 @@ blockquote {
 /* Speeds kept from an earlier measurement, marked as such. */
 .route-old { color: var(--muted); }
 .route-stale-note { color: var(--warn, var(--muted)); }
-.route-credit { font-variant-numeric: tabular-nums; }
 .make-view {
   padding: 0.2rem 0.6rem;
   border: 1px solid transparent;
@@ -5381,6 +5368,23 @@ textarea.field.book-ch-plan { margin-top: 0.35rem; font-size: 0.8rem; color: var
 .import-done .import-batches { margin: 0; }
 
 /* Bubik, the helper: a fir standing as the app's icon, before its name. */
+/* The balloon's paint. Dark themes: the page's own background rising into the fir's green
+   background (read here, before the balloon repaints --bg), with light ink.
+   Light themes: pale green paper with black ink. */
+.helper-anchor {
+  --hb-top: var(--bg); --hb-mid: #3d5c35; --hb-end: #5f8f52; --hb-sheen: rgba(255, 255, 255, 0.22);
+  --hb-ink: #f1f5ee; --hb-muted: #c3d3bc; --hb-edge: #0d0d0c; --hb-field: #1e1c1a;
+}
+:root[data-theme="light"] .helper-anchor, :root[data-theme="paper"] .helper-anchor {
+  --hb-top: #f6fbf2; --hb-mid: #dcebd3; --hb-end: #bcd9ae; --hb-sheen: rgba(255, 255, 255, 0.95);
+  --hb-ink: #111111; --hb-muted: #555555; --hb-edge: #1b1b1b; --hb-field: #ffffff;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) .helper-anchor {
+    --hb-top: #f6fbf2; --hb-mid: #dcebd3; --hb-end: #bcd9ae; --hb-sheen: rgba(255, 255, 255, 0.95);
+    --hb-ink: #111111; --hb-muted: #555555; --hb-edge: #1b1b1b; --hb-field: #ffffff;
+  }
+}
 .helper-anchor { position: relative; display: inline-flex; align-items: center; margin-right: 0.35rem; -webkit-app-region: no-drag; }
 .helper-tree {
   width: 1.35rem; height: 1.75rem; padding: 0; border: none; background: none; cursor: pointer;
@@ -5413,22 +5417,38 @@ textarea.field.book-ch-plan { margin-top: 0.35rem; font-size: 0.8rem; color: var
 @keyframes helper-talk { to { transform: scaleY(2.2); } }
 
 .helper-bubble {
-  position: absolute; left: -0.4rem; top: calc(100% + 0.7rem); z-index: 60;
+  /* Clippy's balloon; its colours come from the --hb-* set on .helper-anchor. */
+  --bg: var(--hb-field); --surface: var(--hb-field); --surface-lift: var(--hb-top); --user: var(--hb-field);
+  --line: var(--hb-edge); --fg: var(--hb-ink); --muted: var(--hb-muted); --faint: var(--hb-muted);
+  position: absolute; left: -0.4rem; top: calc(100% + 1.1rem); z-index: 60;
   width: min(24rem, calc(100vw - 2rem)); max-height: min(30rem, 70vh);
   display: flex; flex-direction: column;
-  background: var(--surface-lift); border: 1px solid var(--line); border-radius: 12px;
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+  color: var(--hb-ink); border: 1.5px solid var(--hb-edge); border-radius: 16px;
+  /* Y2K gloss: a glassy top sheen and faint pinstripes over a green fade. */
+  background:
+    linear-gradient(180deg, var(--hb-sheen) 0, transparent 2.4rem),
+    repeating-linear-gradient(0deg, rgba(60, 110, 50, 0.05) 0 1px, transparent 1px 3px),
+    linear-gradient(180deg, var(--hb-top) 0%, var(--hb-mid) 55%, var(--hb-end) 100%);
+  box-shadow: inset 0 1px 0 var(--hb-sheen), inset 0 -2px 6px rgba(70, 120, 60, 0.2),
+    3px 3px 0 rgba(0, 0, 0, 0.28), 0 10px 30px rgba(0, 0, 0, 0.25);
   animation: helper-pop 220ms cubic-bezier(0.3, 1.5, 0.5, 1), helper-float 3.2s ease-in-out 220ms infinite;
   transform-origin: 1rem 0;
 }
-/* The bubble's tail, pointing up at the tree. */
-.helper-bubble::after {
-  content: ""; position: absolute; left: 0.6rem; bottom: 100%;
-  border: 0.5rem solid transparent; border-bottom-color: var(--surface-lift);
+.helper-bubble .field { background: var(--hb-field); color: var(--hb-ink); border-color: var(--hb-muted); }
+/* The balloon's tail: a slanted wedge curling up toward the tree. */
+.helper-bubble::before, .helper-bubble::after {
+  content: ""; position: absolute; bottom: 100%; width: 1.1rem; height: 1.15rem;
+  clip-path: polygon(0 100%, 100% 100%, 12% 0);
 }
-.helper-bubble::before {
-  content: ""; position: absolute; left: calc(0.6rem - 1px); bottom: 100%;
-  border: calc(0.5rem + 1px) solid transparent; border-bottom-color: var(--line);
+.helper-bubble::before { left: 0.75rem; background: var(--hb-edge); }
+.helper-bubble::after {
+  left: calc(0.75rem + 1.5px); bottom: calc(100% - 1.5px); width: calc(1.1rem - 3px);
+  /* Same paint as the balloon's top edge, so the wedge is not a flatter green:
+     the sheen ramps up to full where the tail meets the bubble. */
+  background:
+    linear-gradient(180deg, transparent 0, var(--hb-sheen) 100%),
+    repeating-linear-gradient(0deg, rgba(60, 110, 50, 0.05) 0 1px, transparent 1px 3px),
+    linear-gradient(var(--hb-top), var(--hb-top));
 }
 .helper-anchor.talking .helper-bubble { animation: helper-float 0.9s ease-in-out infinite; }
 @keyframes helper-pop { from { transform: scale(0.6); opacity: 0; } }
@@ -5437,6 +5457,7 @@ textarea.field.book-ch-plan { margin-top: 0.35rem; font-size: 0.8rem; color: var
   50% { translate: 0 -3px; }
 }
 .helper-name {
+  text-shadow: 0 1px 0 var(--hb-sheen);
   padding: 0.55rem 0.9rem 0; font-size: 0.78rem; font-weight: 700; letter-spacing: 0.02em; color: var(--accent);
 }
 .helper-log { overflow-y: auto; padding: 0.4rem 0.9rem 0.3rem; display: flex; flex-direction: column; gap: 0.5rem; font-size: 0.86rem; }
@@ -5454,12 +5475,25 @@ textarea.field.book-ch-plan { margin-top: 0.35rem; font-size: 0.8rem; color: var
 .helper-card-end .field { width: 11rem; }
 .helper-card.undone { opacity: 0.6; }
 .helper-card.done { border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+/* The big Bubik standing over the Ask button, once his bubble is open. */
+.helper-big { display: flex; justify-content: flex-end; padding: 0 1rem; margin-bottom: -0.4rem; pointer-events: none; }
+.helper-big .helper-tree-svg { width: 3.4rem; height: 4.4rem; animation-duration: 4.4s; }
+.helper-anchor.talking .helper-big .helper-tree-svg { animation-duration: 0.42s; }
+@media (prefers-reduced-motion: reduce) { .helper-big .helper-tree-svg { animation: none; } }
 .helper-input { display: flex; gap: 0.4rem; padding: 0.6rem 0.7rem 0.7rem; }
 .helper-input .field { flex: 1; min-width: 0; }
 .helper-field { position: relative; flex: 1; min-width: 0; display: flex; }
 .helper-field .field { width: 100%; }
 .helper-ghost { position: absolute; inset: 0; display: flex; align-items: center; gap: 0; padding: 0 calc(0.6rem + 1px); color: var(--muted); pointer-events: none; white-space: pre; overflow: hidden; font-size: 0.82rem; z-index: 1; }
 .helper-ghost-typed { visibility: hidden; }
+.helper-ghost-run { display: inline-flex; align-items: center; white-space: pre; will-change: transform; }
+/* A guess too wide for the box rocks end to end, waiting a beat at each end. */
+.helper-ghost.roving .helper-ghost-run { animation: helper-rove 11s ease-in-out infinite; }
+@keyframes helper-rove {
+  0%, 12% { transform: translateX(0); }
+  44%, 56% { transform: translateX(calc(-1 * var(--ghost-over, 0px))); }
+  88%, 100% { transform: translateX(0); }
+}
 .helper-ghost kbd { margin-left: 0.4rem; font-size: 0.7em; padding: 0 0.3em; border: 1px solid var(--line); border-radius: 3px; opacity: 0.7; }
 .helper-dots { display: inline-flex; gap: 3px; }
 .helper-dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--muted); animation: helper-dot 0.9s infinite; }
@@ -5467,9 +5501,205 @@ textarea.field.book-ch-plan { margin-top: 0.35rem; font-size: 0.8rem; color: var
 .helper-dots i:nth-child(3) { animation-delay: 0.3s; }
 @keyframes helper-dot { 50% { transform: translateY(-3px); opacity: 0.5; } }
 @media (prefers-reduced-motion: reduce) {
-  .helper-tree-svg, .helper-anchor.thinking .helper-tree-svg, .helper-bubble, .helper-eyes, .helper-mouth.talking, .helper-dots i { animation: none; }
+  .helper-tree-svg, .helper-anchor.thinking .helper-tree-svg, .helper-bubble, .helper-eyes, .helper-mouth.talking, .helper-dots i, .helper-ghost.roving .helper-ghost-run { animation: none; }
 }
 
 /* Advanced mode: the debug log sits between two dividers, evenly spaced. */
 .digest-group .topbar-divider { margin: 0 0.45rem; }
 .digest-group .topbar-divider + .topbar-lonely { margin: 0; }
+
+/* ---- Classic layout: Obsidian's look ----
+   Advanced's panels and behaviour, dressed like Obsidian: neutral greys with
+   no warmth in them, a violet accent, a ribbon of icons down the left edge,
+   panel heads that read as tabs and a quiet one-line status bar. */
+/* The palette sits on :root, like the themes do. Redefined on .app it made
+   WebKitGTK re-resolve the var()s of the whole tree under it on restyles —
+   the likely cause of this layout lagging. The accent is left to the user's choice; violet only
+   stands in when they have not picked one. */
+:root[data-layout="classic"] {
+  --topbar: 2.4rem;
+  --status: 1.5rem;
+}
+/* Obsidian's greys stand in for the default dark and light themes only; any
+   other theme the user picks keeps its own palette in this layout too. */
+:root[data-layout="classic"]:not([data-theme]),
+:root[data-layout="classic"][data-theme="dark"] {
+  --bg: #1e1e1e;
+  --surface: #262626;
+  --surface-lift: #303030;
+  --user: #2a2a2a;
+  --line: #363636;
+  --fg: #dadada;
+  --muted: #b3b3b3;
+  --faint: #7a7a7a;
+}
+:root[data-layout="classic"]:not([data-theme]):not([data-accent]),
+:root[data-layout="classic"][data-theme="dark"]:not([data-accent]) { --accent: #a88bfa; }
+:root[data-layout="classic"][data-theme="light"] {
+  --bg: #ffffff;
+  --surface: #f6f6f6;
+  --surface-lift: #ebebeb;
+  --user: #f2f2f2;
+  --line: #e0e0e0;
+  --fg: #222222;
+  --muted: #5c5c5c;
+  --faint: #999999;
+}
+:root[data-layout="classic"][data-theme="light"]:not([data-accent]) { --accent: #705dcf; }
+@media (prefers-color-scheme: light) {
+  :root[data-layout="classic"]:not([data-theme]) {
+    --bg: #ffffff;
+    --surface: #f6f6f6;
+    --surface-lift: #ebebeb;
+    --user: #f2f2f2;
+    --line: #e0e0e0;
+    --fg: #222222;
+    --muted: #5c5c5c;
+    --faint: #999999;
+  }
+  :root[data-layout="classic"]:not([data-theme]):not([data-accent]) { --accent: #705dcf; }
+}
+.app.classic { grid-template-columns: 2.6rem minmax(0, 1fr); }
+.app.classic .topbar { grid-column: 1 / -1; background: var(--surface); }
+.app.classic .pane { grid-row: 2; grid-column: 2; }
+.app.classic .statusbar {
+  grid-column: 1 / -1;
+  justify-content: flex-end;
+  gap: 0.8rem;
+  font-family: var(--sans);
+  font-size: 0.7rem;
+  background: var(--surface);
+}
+.app.classic .statusbar .spacer { margin-left: 0; order: -1; flex: 1; }
+.app.classic .brand { font-size: 0.82rem; font-weight: 600; color: var(--muted); }
+
+.ribbon {
+  grid-row: 2;
+  grid-column: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.15rem;
+  padding: 0.5rem 0;
+  background: var(--surface);
+  border-right: 1px solid var(--line);
+  min-height: 0;
+  overflow: hidden;
+}
+.ribbon-btn {
+  width: 1.9rem;
+  height: 1.9rem;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--faint);
+  cursor: pointer;
+}
+.ribbon-btn svg { width: 17px; height: 17px; }
+.ribbon-btn:hover { background: var(--surface-lift); color: var(--fg); }
+.ribbon-btn.on { color: var(--accent); }
+/* Archived and the trash bin at the foot, like Obsidian's vault switcher. */
+.ribbon-gap { margin-top: auto; }
+
+/* Panel heads as tabs: sentence case, a lit top-edge and body colour on the
+   one being read, the rest of the strip in the frame's grey. */
+.app.classic .workspace { gap: 0; background: var(--bg); }
+.app.classic .ws-panel { border-right: 1px solid var(--line); }
+.app.classic .ws-panel.ws-right { border-right: none; border-left: 1px solid var(--line); }
+.app.classic .ws-head {
+  font-family: var(--sans);
+  font-size: 0.78rem;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--fg);
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+  box-shadow: inset 0 2px 0 var(--accent);
+  padding: 0.45rem 0.8rem;
+}
+.app.classic .ws-grow { font-size: 0.7rem; }
+.app.classic .rail-head { background: var(--bg); }
+.app.classic .rail-title { font-family: var(--sans); font-size: 0.75rem; text-transform: none; letter-spacing: 0; }
+/* The ribbon holds Archived and the trash bin in this layout. */
+.app.classic .topbar .place-btn,
+.app.classic .topbar .topbar-divider { display: none; }
+/* Import, export, the bins and settings gather at the ribbon's foot. */
+.ribbon-foot { margin-top: auto; display: flex; flex-direction: column; align-items: center; gap: 0.15rem; }
+.ribbon-foot .icon-btn { width: 1.9rem; height: 1.9rem; border: none; opacity: 1; color: var(--faint); }
+.ribbon-foot .icon-btn svg { width: 17px; height: 17px; }
+.ribbon-foot .icon-btn:hover { background: var(--surface-lift); color: var(--fg); }
+.ribbon-divider { flex: none; width: 1.2rem; height: 1px; background: var(--line); margin: 0.3rem 0; }
+
+/* Opening a popup or a panel lagged in this layout. Two expensive paints go:
+   the full-window backdrop blur behind a sheet (WebKitGTK re-blurs the whole
+   window while the sheet fills in) with its 70px shadow, and the animated
+   grid columns, which re-lay out every panel each frame. Obsidian opens
+   modals over a flat dim and panes without a slide anyway. */
+:root[data-layout="classic"] .sheet-overlay,
+:root[data-layout="classic"] .modal-overlay { backdrop-filter: none; }
+:root[data-layout="classic"] .sheet { box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); }
+.app.classic .workspace { transition: none; }
+
+/* Classic keeps its own switches at the bottom left: the layout, the log, the credit. */
+.app.classic .statusbar .status-toggle,
+.app.classic .statusbar .status-icon { order: -2; }
+.status-icon {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.1rem 0.2rem;
+  border: none;
+  background: none;
+  color: var(--faint);
+  cursor: pointer;
+}
+.status-icon:hover { color: var(--accent); }
+.status-icon svg { width: 12px; height: 12px; }
+
+/* The first-start tour: empty slots, and icons that fly into them. */
+.tour-layer { position: fixed; inset: 0; pointer-events: none; z-index: 900; }
+.tour-slot {
+  position: fixed;
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+  border: 2px dashed var(--line);
+}
+.tour-hint { color: var(--faint); font-size: 0.8rem; }
+.tour-ghost {
+  position: fixed;
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  transform-origin: center;
+}
+
+/* Bubik pointing: out of his corner, the window dark but for him and one control. */
+.helper-anchor.away .helper-tree { visibility: hidden; }
+.bubik-point { position: fixed; inset: 0; z-index: 1000; pointer-events: none; }
+.bubik-hole {
+  position: fixed; border-radius: 10px;
+  box-shadow: 0 0 0 200vmax rgba(0, 0, 0, 0.74), 0 0 0 2px var(--accent), 0 0 18px 4px color-mix(in srgb, var(--accent) 55%, transparent);
+  transition: left 420ms ease, top 420ms ease, width 420ms ease, height 420ms ease;
+  animation: bubik-dim 260ms ease-out;
+}
+@keyframes bubik-dim { from { box-shadow: 0 0 0 200vmax rgba(0, 0, 0, 0), 0 0 0 2px transparent; } }
+.bubik-flyer {
+  position: fixed; filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.5));
+  transition: left 520ms cubic-bezier(0.3, 1.3, 0.5, 1), top 520ms cubic-bezier(0.3, 1.3, 0.5, 1), transform 520ms cubic-bezier(0.3, 1.3, 0.5, 1);
+}
+.bubik-flyer .helper-tree-svg { animation: bubik-poke 0.9s ease-in-out 520ms infinite; transform-origin: 50% 4%; }
+@keyframes bubik-poke { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-9%); } }
+.bubik-point-say {
+  position: fixed; width: 280px; padding: 0.55rem 0.75rem; border-radius: 12px; font-size: 0.85rem;
+  background: var(--surface, #222); color: var(--fg); border: 1.5px solid var(--accent);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4); animation: helper-pop 220ms cubic-bezier(0.3, 1.5, 0.5, 1) 300ms both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .bubik-flyer, .bubik-hole { transition: none; }
+  .bubik-flyer .helper-tree-svg { animation: none; }
+}

@@ -125,20 +125,116 @@ export function onNudge(cb: (n: Nudge) => void): () => void {
   return () => window.removeEventListener(NUDGE_EVENT, on);
 }
 
+// ------------------------------------------------------------ pointing
+
+const POINT_EVENT = "aigraph:bubik-point";
+
+export function onPoint(cb: (control: string) => void): () => void {
+  const on = (e: Event) => cb((e as CustomEvent<string>).detail);
+  window.addEventListener(POINT_EVENT, on);
+  return () => window.removeEventListener(POINT_EVENT, on);
+}
+
+const clean = (t: string | null | undefined) => (t ?? "").replace(/\s+/g, " ").trim();
+
+/** Controls visible right now, by the name a person would read or hover. */
+export function pointables(): { label: string; el: HTMLElement }[] {
+  const seen = new Set<string>();
+  const out: { label: string; el: HTMLElement }[] = [];
+  const els = document.querySelectorAll<HTMLElement>(
+    "button, a[href], input, select, textarea, [role=tab], [role=button], [data-tip]",
+  );
+  for (const el of els) {
+    if (el.closest(".helper-anchor, .bubik-point")) continue;
+    const label = clean(
+      el.getAttribute("data-tip") ||
+        el.getAttribute("aria-label") ||
+        el.getAttribute("placeholder") ||
+        el.getAttribute("title") ||
+        el.textContent,
+    ).slice(0, 70);
+    if (!label || seen.has(label.toLowerCase())) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4 || r.bottom < 0 || r.right < 0 || r.top > innerHeight || r.left > innerWidth) continue;
+    if (getComputedStyle(el).visibility === "hidden") continue;
+    seen.add(label.toLowerCase());
+    out.push({ label, el });
+    if (out.length >= 150) break;
+  }
+  return out;
+}
+
+/** The control a label names: exactly, else the first that contains it. */
+export function findPointable(label: string): HTMLElement | null {
+  const want = clean(label).toLowerCase();
+  if (!want) return null;
+  const all = pointables();
+  return (
+    all.find((p) => p.label.toLowerCase() === want)?.el ??
+    all.find((p) => p.label.toLowerCase().includes(want) || want.includes(p.label.toLowerCase()))?.el ??
+    null
+  );
+}
+
 // ------------------------------------------------------------ memory
 
 const MEMORY_KEY = "bubik.memory";
 
-export function memories(): string[] {
+/**
+ * One thing Bubik keeps. Personal ones are about the person themself — their
+ * life, work, worries, what they care about — and are tied to the ideas they
+ * touch, so talking about one brings up the other.
+ */
+export interface Memory {
+  text: string;
+  personal?: boolean;
+  /** Ideas this memory is about. */
+  ideas?: number[];
+}
+
+export function memories(): Memory[] {
   try {
     const v = JSON.parse(localStorage.getItem(MEMORY_KEY) ?? "[]");
-    return Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+    if (!Array.isArray(v)) return [];
+    // Older memories were plain strings.
+    return v.flatMap((x): Memory[] =>
+      typeof x === "string" ? [{ text: x }] : x && typeof x.text === "string" ? [x as Memory] : [],
+    );
   } catch {
     return [];
   }
 }
 
-function writeMemories(list: string[]) {
+/** Whether Bubik knows anything about the person themself yet. */
+export function hasPersonalMemories(): boolean {
+  return memories().some((m) => m.personal);
+}
+
+const words = (t: string) =>
+  new Set(
+    t
+      .toLowerCase()
+      .split(/[^\p{L}\p{N}]+/u)
+      .filter((w) => w.length > 3),
+  );
+
+/** Ideas that share the most words with a text, best first. */
+function ideasLike<T extends { title: string; claim: string; category: string }>(text: string, ideas: T[]): T[] {
+  const q = words(text);
+  if (!q.size) return [];
+  return ideas
+    .map((i) => {
+      const w = words(`${i.title} ${i.claim} ${i.category}`);
+      let n = 0;
+      for (const x of q) if (w.has(x)) n++;
+      return { i, score: n / Math.sqrt(q.size) };
+    })
+    .filter((x) => x.score > 0.5)
+    .sort((a, b) => b.score - a.score)
+    .map((x) => x.i);
+}
+
+function writeMemories(list: Memory[]) {
   try {
     localStorage.setItem(MEMORY_KEY, JSON.stringify(list.slice(-100)));
   } catch {
@@ -339,10 +435,20 @@ Settings
   .map(([k, v]) => `${k} (${v})`)
   .join("; ")}
 
+Showing and reading back
+- {"do":"point_at","control":string}  Runs at once, no card. control is one of
+  the labels under "On screen now", copied exactly. Use it for anything you
+  cannot do with an action.
+- {"do":"read_ideas","query":string}  or with "idea_ids":[number]. Runs at once;
+  the ideas come back to you in full, with the person's own quotes, and you
+  answer from them. query searches every folder by words.
+
 Memory and undo
-- {"do":"remember","text":string}  Runs at once, no card. Use it when the person
-  tells you something worth keeping (a preference, a goal, how they organise), or
-  asks you to remember. One short fact each.
+- {"do":"remember","text":string,"personal":boolean,"idea_ids":[number]}  Runs at
+  once, no card. Use it when the person tells you something worth keeping (a
+  preference, a goal, how they organise), or asks you to remember. personal is
+  true for things about them as a person. idea_ids are ideas it relates to, if
+  any. One short fact each.
 - {"do":"forget","index":number}  Runs at once.
 - {"do":"undo","undo_id":string}  Takes back a past action from the undo log,
   including a whole import.
@@ -369,7 +475,22 @@ You can do anything the person can do by hand in the app through the actions
 listed below, including picking models, setting API keys, testing models
 against a use case, and undoing past actions. Apart from remember and forget,
 nothing happens until the person presses a card. Be honest about your limits:
-you cannot see the screen or read files on disk. Talk about yourself in the
+you cannot read files on disk, and of the screen you only know the list of
+controls in the state below.
+
+When the person wants something no action does — something they must click,
+type or drag themselves — do not just describe where it is: point at it. Add a
+point_at action naming the control. You hop out of your corner, the screen
+goes dark except you and that control, and your tip aims at it. Say in one
+short sentence what to do with it. Point at one thing per reply.
+
+You have a personality, and you get to know the person. When they tell you
+something about themselves — their life, work, what they care about, what
+worries them, why an idea matters to them — remember it as personal, tied to
+the ideas it touches. Bring those memories up when they fit, the way a friend
+would, never as a recital. When they ask what they think or said about
+something, pull the ideas up with read_ideas and read them back in their own
+words, quoting them. Talk about yourself in the
 first person, warmly and briefly, when asked. The person can switch you off in
 Settings.
 
@@ -453,6 +574,8 @@ async function snapshot(): Promise<string> {
   const log = undoLog().filter((u) => !u.undone);
   lines.push(`Undo log (newest first; undo_id: what, when):`);
   for (const u of log.slice(0, 20)) lines.push(`  ${u.id}: ${u.label}, ${u.at.slice(0, 16).replace("T", " ")}`);
+  const controls = pointables().map((p) => p.label);
+  lines.push(`On screen now (controls you can point at): ${controls.length ? controls.map((c) => JSON.stringify(c)).join(", ") : "none"}`);
   if (settings) {
     lines.push(
       "Settings: " +
@@ -474,7 +597,7 @@ export async function helperSystem(): Promise<string> {
     "# Actions",
     ACTIONS,
     "# Your memory (index: fact)",
-    mem.length ? mem.map((m, i) => `${i}: ${m}`).join("\n") : "(nothing yet)",
+    mem.length ? mem.map((m, i) => `${i}${m.personal ? " [personal]" : ""}: ${m.text}${m.ideas?.length ? ` (ideas ${m.ideas.join(", ")})` : ""}`).join("\n") : "(nothing yet)",
     "# Current state",
     await snapshot(),
   ].join("\n\n");
@@ -488,25 +611,41 @@ export interface HelperAction {
 /** The reply's prose, and the actions it proposes. */
 export function parseReply(text: string): { prose: string; actions: HelperAction[] } {
   const actions: HelperAction[] = [];
-  const prose = text
-    .replace(/```action\s*([\s\S]*?)(```|$)/g, (_, body: string) => {
-      try {
-        const v = JSON.parse(body.trim());
-        for (const a of Array.isArray(v) ? v : [v]) {
-          if (a && typeof a.do === "string") actions.push(a);
+  const take = (body: string): boolean => {
+    try {
+      const v = JSON.parse(body.trim());
+      let found = false;
+      for (const a of Array.isArray(v) ? v : [v]) {
+        if (a && typeof a.do === "string") {
+          actions.push(a);
+          found = true;
         }
-      } catch {
-        // Still being written, or not JSON. Hidden either way.
       }
-      return "";
+      return found;
+    } catch {
+      return false;
+    }
+  };
+  const prose = text
+    // Fenced as asked, or with a json / bare fence the model chose instead.
+    .replace(/```(action|json)?\s*([\s\S]*?)(```|$)/g, (whole, tag: string | undefined, body: string) => {
+      // Still being written, or not JSON: an action fence is hidden either way.
+      if (take(body) || tag === "action") return "";
+      return whole;
     })
+    // Smaller models sometimes drop the fence and write the JSON on its own line.
+    .replace(/^[ \t]*(\{\s*"do"\s*:[^\n]*\}|\[\s*\{\s*"do"\s*:[^\n]*\])[ \t]*$/gm, (line, body: string) =>
+      take(body) ? "" : line,
+    )
+    // A bare action still streaming in.
+    .replace(/(^|\n)[ \t]*[[{]\s*"do"\s*:[^\n]*$/, (line, lead: string) => (/[}\]]\s*$/.test(line) ? line : lead))
     .trim();
   return { prose, actions };
 }
 
 /** Actions that run the moment they arrive, without a card. */
 export function isSilent(a: HelperAction): boolean {
-  return a.do === "remember" || a.do === "forget";
+  return ["remember", "forget", "point_at", "read_ideas"].includes(a.do);
 }
 
 const str = (v: unknown) => (typeof v === "string" ? v : String(v ?? ""));
@@ -617,6 +756,10 @@ export function describeAction(a: HelperAction): string {
     }
     case "remember":
       return `Remember: ${str(a.text)}`;
+    case "point_at":
+      return `Point at "${str(a.control)}"`;
+    case "read_ideas":
+      return a.query ? `Look up ideas about "${str(a.query)}"` : "Look up ideas";
     case "forget":
       return `Forget memory ${num(a.index)}`;
     case "undo": {
@@ -948,8 +1091,53 @@ async function perform(a: HelperAction, input: CardInput): Promise<Done> {
     }
     case "remember": {
       const text = str(a.text).trim();
-      if (text) writeMemories([...memories(), text]);
+      if (!text) return { note: "Nothing to remember." };
+      const personal = a.personal === true;
+      let ideas = Array.isArray(a.idea_ids) ? (a.idea_ids as unknown[]).map(num).filter(Number.isFinite) : [];
+      if (personal && !ideas.length) {
+        // Tie it to what they think, even when the model named nothing.
+        ideas = ideasLike(text, await listIdeas().catch(() => []))
+          .slice(0, 3)
+          .map((i) => i.id);
+      }
+      writeMemories([...memories(), { text, personal: personal || undefined, ideas: ideas.length ? ideas : undefined }]);
       return { note: "Remembered." };
+    }
+    case "point_at": {
+      const control = str(a.control);
+      if (!findPointable(control)) throw new Error(`nothing on screen is called "${control}"`);
+      window.dispatchEvent(new CustomEvent(POINT_EVENT, { detail: control }));
+      return { note: "Pointing." };
+    }
+    case "read_ideas": {
+      const all = await listIdeas().catch(() => []);
+      const ids = Array.isArray(a.idea_ids) ? (a.idea_ids as unknown[]).map(num) : [];
+      const q = str(a.query).trim();
+      const found = ids.length
+        ? all.filter((i) => ids.includes(i.id))
+        : [
+            ...new Set([
+              ...all.filter((i) => q && `${i.title} ${i.claim} ${i.category}`.toLowerCase().includes(q.toLowerCase())),
+              ...ideasLike(q, all),
+            ]),
+          ];
+      const picked = found.slice(0, 8);
+      const mem = memories();
+      const body = picked.map((i) => {
+        const quotes = i.evidence
+          .slice(0, 2)
+          .map((e) => `  > "${e.quote.replace(/\s+/g, " ").slice(0, 300)}"`)
+          .join("\n");
+        const notes = i.addenda.map((d) => `  (later: ${d.text})`).join("\n");
+        const about = mem.filter((m) => m.ideas?.includes(i.id)).map((m) => `  (you remember: ${m.text})`).join("\n");
+        return [`## ${i.id}: ${i.title} [${i.category}]`, i.claim, quotes, notes, about].filter(Boolean).join("\n");
+      });
+      return {
+        note: `Found ${found.length}.`,
+        followUp: picked.length
+          ? `(Ideas found${q ? ` for "${q}"` : ""}, ${found.length} in all. Read back what matters, in the person's own words.)\n\n${body.join("\n\n")}`
+          : `(No ideas found${q ? ` for "${q}"` : ""}. Say so plainly.)`,
+      };
     }
     case "forget": {
       const list = memories();

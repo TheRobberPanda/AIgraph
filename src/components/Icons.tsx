@@ -445,3 +445,14 @@ export function IconUpload(props: SVGProps<SVGSVGElement>) {
     </svg>
   );
 }
+
+/** A dollar sign — what the credit has gone on. */
+export function IconDollar(props: SVGProps<SVGSVGElement>) {
+  return (
+    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor"
+         strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <path d="M8 1.5v13" />
+      <path d="M11 4.5c-.5-1-1.6-1.5-3-1.5-1.7 0-3 .8-3 2.2 0 3 6 1.6 6 4.6 0 1.4-1.3 2.2-3 2.2-1.5 0-2.6-.6-3.1-1.6" />
+    </svg>
+  );
+}

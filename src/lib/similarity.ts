@@ -31,13 +31,16 @@ function tokens(text: string): Set<string> {
 
 /** How alike two pieces of text are, from 0 to 1. */
 export function textSimilarity(a: string, b: string): number {
-  const ta = tokens(a);
-  const tb = tokens(b);
+  return tokenSimilarity(tokens(a), tokens(b));
+}
+
+function tokenSimilarity(ta: Set<string>, tb: Set<string>): number {
   // Too few words to say anything: two untitled imports ("New chat") share
   // their one word completely, and containment scored that as a repeat.
   if (Math.min(ta.size, tb.size) < 4) return 0;
   let shared = 0;
-  for (const t of ta) if (tb.has(t)) shared++;
+  const [small, large] = ta.size <= tb.size ? [ta, tb] : [tb, ta];
+  for (const t of small) if (large.has(t)) shared++;
   const jaccard = shared / (ta.size + tb.size - shared);
   // Containment, so a short idea fully said inside a longer one still counts.
   const contain = shared / Math.min(ta.size, tb.size);
@@ -61,15 +64,19 @@ export function repeatedAmong<T>(
   groupOf?: (item: T) => number | null,
 ): Map<number, number> {
   const matches = new Map<number, number>();
+  // Split each text once, not once per pair: every pair re-tokenising both
+  // sides froze the window for seconds on a few hundred ideas.
+  const toks = items.map((item) => tokens(textOf(item)));
+  const groups = items.map((item) => (groupOf ? groupOf(item) : null));
+  const ids = items.map(idOf);
   for (let i = 0; i < items.length; i++) {
+    if (toks[i].size < 4) continue;
     for (let j = i + 1; j < items.length; j++) {
-      if (groupOf) {
-        const g = groupOf(items[i]);
-        if (g !== null && g === groupOf(items[j])) continue;
-      }
-      if (textSimilarity(textOf(items[i]), textOf(items[j])) < floor) continue;
-      const a = idOf(items[i]);
-      const b = idOf(items[j]);
+      const g = groups[i];
+      if (g !== null && g === groups[j]) continue;
+      if (tokenSimilarity(toks[i], toks[j]) < floor) continue;
+      const a = ids[i];
+      const b = ids[j];
       if (!matches.has(a)) matches.set(a, b);
       if (!matches.has(b)) matches.set(b, a);
     }

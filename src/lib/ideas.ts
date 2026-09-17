@@ -130,8 +130,8 @@ export function extractionProgress(): Promise<ExtractionProgress> {
 }
 
 /** Start extraction now. Resolves false if a run is already in flight. */
-export function extractNow(): Promise<boolean> {
-  return invoke<boolean>("extract_now");
+export function extractNow(folder?: number): Promise<boolean> {
+  return invoke<boolean>("extract_now", { folder: folder ?? null });
 }
 
 export function onExtractionProgress(

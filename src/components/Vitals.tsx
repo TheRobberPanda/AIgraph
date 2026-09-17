@@ -20,7 +20,7 @@ import { IconPlay, IconStop } from "./Icons";
  * reasoning against output, with no words.
  */
 /** Seconds of history the strip shows. */
-const STRIP = 90;
+const STRIP = 45;
 
 /**
  * The debug log's chart stretched long and thin: what the model spent on
@@ -139,7 +139,7 @@ export default function Vitals({
       {run}
     <button
       className="status-toggle on vitals"
-      data-tip="Reasoning (gold) against output, last 90 seconds — click to hide"
+      data-tip="Reasoning (gold) against output, last 45 seconds — click to hide"
       onClick={() => setOpen(false)}
     >
       <WireStrip />

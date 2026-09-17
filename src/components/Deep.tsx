@@ -106,10 +106,25 @@ function withHit(text: string, from: number, hit: [number, number] | null): Reac
  * the machine was busy would be the worst thing this could do to somebody who
  * had just written one.
  */
+/**
+ * A note's words, and under them in grey the words of the person's it is
+ * about — a doubt read away from its conversation otherwise says nothing of
+ * what it is a doubt of.
+ */
+function NoteText({ text, quote }: { text: string; quote?: string }) {
+  return (
+    <span>
+      {text}
+      {quote && <span className="note-context">“{quote}”</span>}
+    </span>
+  );
+}
+
 function Dispute({
   ideaId,
   sessionId,
   challenge,
+  quote,
   answers,
   startOpen,
   asked,
@@ -120,6 +135,8 @@ function Dispute({
    *  reply is filed against the session, and there is no claim to read back. */
   sessionId?: number;
   challenge: string;
+  /** The person's words the note presses on, shown under it in grey. */
+  quote?: string;
   /** Replies already recorded against this exact note. */
   answers: { id: number; answer: string; claim?: string }[];
   /** Set when this dispute is the one that was clicked to get here — the
@@ -185,7 +202,7 @@ function Dispute({
       ) : (
         <p className="note weak">
           <span className="badge">AI</span>
-          {challenge}
+          <NoteText text={challenge} quote={quote} />
         </p>
       )}
 
@@ -263,6 +280,7 @@ function Dispute({
 function Nudges({
   strong,
   weak,
+  weakQuotes,
   ideaId,
   sessionId,
   answers,
@@ -271,6 +289,7 @@ function Nudges({
 }: {
   strong: string[];
   weak: string[];
+  weakQuotes?: Record<string, string>;
   /** Set only in an idea's own file. On a conversation's file the notes are
    *  about the whole session, and there is no single idea to hang a moon
    *  from — so they are answered against the conversation instead. */
@@ -335,13 +354,14 @@ function Nudges({
                   ideaId={ideaId}
                   sessionId={sessionId}
                   challenge={t}
+                  quote={weakQuotes?.[t]}
                   answers={recorded.filter((a) => a.challenge === t)}
                   onAnswered={onAnswered}
                 />
               ) : (
                 <p key={i} className="note weak">
                   <span className="badge">AI</span>
-                  {t}
+                  <NoteText text={t} quote={weakQuotes?.[t]} />
                 </p>
               );
             })}
@@ -667,6 +687,7 @@ export function ConversationFile({
       <Nudges
         strong={view.strong}
         weak={view.weak}
+        weakQuotes={view.weak_quotes}
         sessionId={sessionId}
         sessionAnswers={view.answers}
         onAnswered={() => void load()}
@@ -1188,6 +1209,7 @@ export function IdeaFile({
           <Nudges
             strong={view.strong}
             weak={view.weak}
+            weakQuotes={view.weak_quotes}
             ideaId={view.id}
             answers={view.answers}
             onAnswered={load}

@@ -145,14 +145,16 @@ CREATE TABLE IF NOT EXISTS session_nudges (
     id         INTEGER PRIMARY KEY,
     session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     kind       TEXT NOT NULL CHECK (kind IN ('strong','weak')),
-    text       TEXT NOT NULL
+    text       TEXT NOT NULL,
+    quote      TEXT
 );
 
 CREATE TABLE IF NOT EXISTS nudges (
     id      INTEGER PRIMARY KEY,
     idea_id INTEGER NOT NULL REFERENCES ideas(id) ON DELETE CASCADE,
     kind    TEXT NOT NULL CHECK (kind IN ('strong','weak')),
-    text    TEXT NOT NULL
+    text    TEXT NOT NULL,
+    quote   TEXT
 );
 
 -- `model` matters: vectors from different embedding models are not comparable,
@@ -360,6 +362,18 @@ pub fn migrate(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
              -- comparing incomparable spaces forever.
              DELETE FROM embeddings;",
         )?;
+    }
+
+    for table in ["nudges", "session_nudges"] {
+        let cols: Vec<String> = conn
+            .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        if !cols.iter().any(|c| c == "quote") {
+            // The words a note presses on. Nullable: notes made before this
+            // were never asked for them.
+            conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN quote TEXT;"))?;
+        }
     }
 
     let relation_cols: Vec<String> = conn

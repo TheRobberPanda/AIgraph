@@ -107,6 +107,12 @@ pub const EMBEDDED_HOST: &str = "http://127.0.0.1:8127";
 /// OpenRouter's OpenAI-compatible endpoint.
 pub const OPENROUTER_HOST: &str = "https://openrouter.ai/api/v1";
 
+/// How long a cloud model list may hold up detection.
+const REMOTE_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// The most any one probe may take, whatever it is waiting on.
+const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6);
+
 pub async fn probe_local() -> Vec<Detected> {
     let embedded = async {
         let e = OpenAiCompat::new(EMBEDDED_HOST, "", None, "embedded");
@@ -177,10 +183,13 @@ pub async fn probe_local() -> Vec<Detected> {
         let provider = AnthropicProvider::new(key, "");
         // Ask the API what this key can reach; fall back to the known-good list
         // if that call fails, so a network blip does not empty the picker.
-        let models = provider
-            .list_models()
+        // Bounded: offline, the call can hang for a long while, and the whole
+        // probe — local servers included — waits on it.
+        let models = tokio::time::timeout(REMOTE_LIST_TIMEOUT, provider.list_models())
             .await
-            .unwrap_or_else(|_| ANTHROPIC_MODELS.iter().map(|m| m.to_string()).collect());
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or_else(|| ANTHROPIC_MODELS.iter().map(|m| m.to_string()).collect());
         Some(Detected {
             kind: LocalKind::Anthropic,
             host: "https://api.anthropic.com".to_string(),
@@ -200,9 +209,11 @@ pub async fn probe_local() -> Vec<Detected> {
     // list comes from the API so it is whatever that key can actually reach.
     let openrouter = async {
         let key = crate::secrets::get(crate::secrets::OPENROUTER)?;
-        let models = OpenAiCompat::new(OPENROUTER_HOST, "", Some(key), "openrouter")
-            .list_models()
+        let list = OpenAiCompat::new(OPENROUTER_HOST, "", Some(key), "openrouter");
+        let models = tokio::time::timeout(REMOTE_LIST_TIMEOUT, list.list_models())
             .await
+            .ok()
+            .and_then(|r| r.ok())
             .unwrap_or_default();
         Some(Detected {
             kind: LocalKind::OpenRouter,
@@ -220,7 +231,14 @@ pub async fn probe_local() -> Vec<Detected> {
     };
 
     let claude_cli = async {
-        if !ClaudeCli::is_available() {
+        // Off the async thread and bounded: it runs a process, and a slow one
+        // held every other probe in this join up with it.
+        let there = tokio::time::timeout(
+            REMOTE_LIST_TIMEOUT,
+            tokio::task::spawn_blocking(ClaudeCli::is_available),
+        )
+        .await;
+        if !matches!(there, Ok(Ok(true))) {
             return None;
         }
         Some(Detected {
@@ -238,8 +256,15 @@ pub async fn probe_local() -> Vec<Detected> {
         })
     };
 
-    let (e, a, b, c, d, f) =
-        tokio::join!(embedded, ollama, lm_studio, anthropic, claude_cli, openrouter);
+    // Each probe bounded, so no one of them can leave the picker searching.
+    let (e, a, b, c, d, f) = tokio::join!(
+        async { tokio::time::timeout(PROBE_TIMEOUT, embedded).await.ok().flatten() },
+        async { tokio::time::timeout(PROBE_TIMEOUT, ollama).await.ok().flatten() },
+        async { tokio::time::timeout(PROBE_TIMEOUT, lm_studio).await.ok().flatten() },
+        async { tokio::time::timeout(PROBE_TIMEOUT, anthropic).await.ok().flatten() },
+        async { tokio::time::timeout(PROBE_TIMEOUT, claude_cli).await.ok().flatten() },
+        async { tokio::time::timeout(PROBE_TIMEOUT, openrouter).await.ok().flatten() },
+    );
     // Servers with nothing usable are kept in the list so the UI can say
     // "running, but load a model" instead of "not found", which would send the
     // user hunting the wrong problem.

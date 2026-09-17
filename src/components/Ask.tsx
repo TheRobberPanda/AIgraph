@@ -52,6 +52,70 @@ function storeAsked(list: Asked[]) {
   }
 }
 
+/**
+ * What the page is in the middle of, kept outside it. Leaving for another tab
+ * unmounts the page; a question still being answered carries on, and coming
+ * back shows it where it was rather than an empty page.
+ */
+const kept = new Map<string, unknown>();
+const watchers = new Map<string, Set<() => void>>();
+
+function useKept<T>(key: string, init: () => T): [T, (v: T | ((prev: T) => T)) => void] {
+  if (!kept.has(key)) kept.set(key, init());
+  const [, redraw] = useState(0);
+  useEffect(() => {
+    const again = () => redraw((n) => n + 1);
+    let set = watchers.get(key);
+    if (!set) watchers.set(key, (set = new Set()));
+    set.add(again);
+    return () => {
+      set.delete(again);
+    };
+  }, [key]);
+  const put = useCallback(
+    (v: T | ((prev: T) => T)) => {
+      const next = typeof v === "function" ? (v as (prev: T) => T)(kept.get(key) as T) : v;
+      kept.set(key, next);
+      watchers.get(key)?.forEach((f) => f());
+    },
+    [key],
+  );
+  return [kept.get(key) as T, put];
+}
+
+/** When anything last came back, for noticing a model that has gone quiet. */
+const lastChunk = { current: 0 };
+/** Whether this question has had anything back yet. A local model reading a
+ *  long folder sends nothing for minutes while it prefills, and is not stalled. */
+const firstChunk = { current: false };
+/** Bumped per question, and on giving up — a request let go of can still
+ *  settle later, and must not touch the page when it does. */
+const exchange = { current: 0 };
+/** Which folder the kept thread and material belong to. */
+const loadedFor: { current: number | null | undefined } = { current: undefined };
+
+/** Streamed text lands in the kept thread whether or not the page is shown,
+ *  so the listener is started once and never let go. */
+let listening = false;
+function listenForTokens() {
+  if (listening) return;
+  listening = true;
+  void onAskToken((text) => {
+    lastChunk.current = Date.now();
+    firstChunk.current = true;
+    const t = (kept.get("thread") as Turn[] | undefined) ?? [];
+    if (t.length === 0) return;
+    const next = [...t];
+    next[next.length - 1] = { ...next[next.length - 1], answer: next[next.length - 1].answer + text };
+    kept.set("thread", next);
+    watchers.get("thread")?.forEach((f) => f());
+  });
+  void onAskReasoning(() => {
+    lastChunk.current = Date.now();
+    firstChunk.current = true;
+  });
+}
+
 /** The folder picker's value for "every folder at once". */
 const ALL = "all";
 
@@ -64,16 +128,16 @@ const ALL = "all";
  * The folder is chosen on the page rather than taken from the one being
  * worked in, because the question is often about somewhere else.
  */
-export default function Ask({ initialFolder }: { initialFolder: number }) {
-  const [folder, setFolder] = useState<number | null>(initialFolder);
+export default function Ask({ initialFolder, local }: { initialFolder: number; local: boolean }) {
+  const [folder, setFolder] = useKept<number | null>("folder", () => initialFolder);
   const [folders, setFolders] = useState<Folder[]>([]);
-  const [packed, setPacked] = useState<Packed | null>(null);
+  const [packed, setPacked] = useKept<Packed | null>("packed", () => null);
   const [presets, setPresets] = useState<Preset[]>([]);
-  const [thread, setThread] = useState<Turn[]>([]);
+  const [thread, setThread] = useKept<Turn[]>("thread", () => []);
   const [draft, setDraft] = useRememberedText("draft.ask");
   const undoDraft = useUndoable(draft, setDraft);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useKept("busy", () => false);
+  const [error, setError] = useKept<string | null>("error", () => null);
   const failed = useRef<string | null>(null);
   /** Writing a new question to keep as a button, or removing old ones. */
   const [adding, setAdding] = useState(false);
@@ -89,11 +153,6 @@ export default function Ask({ initialFolder }: { initialFolder: number }) {
   /** The folder, as the ask callback sees it when the answer lands. */
   const folderRef = useRef(folder);
   folderRef.current = folder;
-  /** When anything last came back, for noticing a model that has gone quiet. */
-  const lastChunk = useRef(0);
-  /** Bumped per question, and on giving up — a request let go of can still
-   *  settle later, and must not touch the page when it does. */
-  const exchange = useRef(0);
 
   useEffect(() => {
     void listFolders().then(setFolders).catch(() => {});
@@ -107,6 +166,9 @@ export default function Ask({ initialFolder }: { initialFolder: number }) {
   // A different folder is different material, so the answers about the last
   // one go with it.
   useEffect(() => {
+    // Back from another tab: the same folder, so what was there stays.
+    if (loadedFor.current === folder) return;
+    loadedFor.current = folder;
     setPacked(null);
     const back = restoring.current;
     restoring.current = null;
@@ -117,24 +179,7 @@ export default function Ask({ initialFolder }: { initialFolder: number }) {
       .catch((e) => setError(String(e)));
   }, [folder]);
 
-  useEffect(() => {
-    const p = onAskToken((text) => {
-      lastChunk.current = Date.now();
-      setThread((t) => {
-        if (t.length === 0) return t;
-        const next = [...t];
-        next[next.length - 1] = { ...next[next.length - 1], answer: next[next.length - 1].answer + text };
-        return next;
-      });
-    });
-    const r = onAskReasoning(() => {
-      lastChunk.current = Date.now();
-    });
-    return () => {
-      void p.then((un) => un());
-      void r.then((un) => un());
-    };
-  }, []);
+  useEffect(listenForTokens, [setThread]);
 
   // A model that has gone silent — a local server that died, a request lost
   // on the way — would otherwise leave the page waiting with the box locked.
@@ -142,6 +187,7 @@ export default function Ask({ initialFolder }: { initialFolder: number }) {
     if (!busy) return;
     const id = setInterval(() => {
       if (Date.now() - lastChunk.current < STALL_MS) return;
+      if (local && !firstChunk.current) return;
       exchange.current++;
       void stopGeneration().catch(() => {});
       setBusy(false);
@@ -149,7 +195,7 @@ export default function Ask({ initialFolder }: { initialFolder: number }) {
       setError("The model stopped answering, so the wait was called off. Ask again to retry.");
     }, 1000);
     return () => clearInterval(id);
-  }, [busy]);
+  }, [busy, local]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -160,6 +206,7 @@ export default function Ask({ initialFolder }: { initialFolder: number }) {
     if (!text) return;
     const mine = ++exchange.current;
     lastChunk.current = Date.now();
+    firstChunk.current = false;
     setError(null);
     setBusy(true);
     setDraft("");

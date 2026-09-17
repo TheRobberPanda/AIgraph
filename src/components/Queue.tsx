@@ -66,7 +66,10 @@ export default function Queue({
   onChanged,
   onDigest,
   onPickModel,
+  folder,
 }: {
+  /** Only this folder's conversations; all of them when absent. */
+  folder?: number;
   onClose: () => void;
   onChanged: () => void;
   /** Begin reading the waiting conversations, once confirmed. */
@@ -96,9 +99,12 @@ export default function Queue({
   /** The model's reply to the read in flight, as far as it has got. */
   const [wire, setWire] = useState<WireRequest | null>(null);
 
+  const inFolder = (r: SessionSummary[]) =>
+    folder === undefined ? r : r.filter((s) => s.folder_id === folder);
+
   const refresh = () => {
     pendingSessions()
-      .then(setRows)
+      .then((r) => setRows(inFolder(r)))
       .catch((e) => setError(String(e)));
     void extractionTrouble().then(setTrouble).catch(() => {});
     void extractionProgress().then(setProgress).catch(() => {});
@@ -118,7 +124,9 @@ export default function Queue({
       if (at === reading) return;
       reading = at;
       void extractionTrouble().then(setTrouble).catch(() => {});
-      void pendingSessions().then(setRows).catch(() => {});
+      void pendingSessions()
+        .then((r) => setRows(inFolder(r)))
+        .catch(() => {});
     });
     return () => {
       void stop.then((off) => off());
