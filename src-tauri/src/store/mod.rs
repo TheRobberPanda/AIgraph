@@ -3804,7 +3804,12 @@ impl Store {
     /// Write the subject and a working title a live conversation was given onto
     /// its filed session. The title respects the person's own rename; the tag
     /// is theirs to set again by reading it again.
-    pub fn set_session_annotation(&mut self, session_id: i64, title: &str, tag: &str) -> Result<()> {
+    pub fn set_session_annotation(
+        &mut self,
+        session_id: i64,
+        title: &str,
+        tag: &str,
+    ) -> Result<()> {
         self.conn.execute(
             "UPDATE sessions SET tag = ?2,
                     title = CASE WHEN title_locked = 0 THEN ?3 ELSE title END
@@ -3816,10 +3821,8 @@ impl Store {
 
     /// Give a session its subject alone, as a digest decides what it was about.
     pub fn set_session_tag(&mut self, session_id: i64, tag: &str) -> Result<()> {
-        self.conn.execute(
-            "UPDATE sessions SET tag = ?2 WHERE id = ?1",
-            params![session_id, tag],
-        )?;
+        self.conn
+            .execute("UPDATE sessions SET tag = ?2 WHERE id = ?1", params![session_id, tag])?;
         Ok(())
     }
 

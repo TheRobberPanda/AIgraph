@@ -41,13 +41,7 @@ pub struct ActiveSession {
 impl ActiveSession {
     pub fn new(model: impl Into<String>) -> Self {
         let now = Utc::now();
-        Self {
-            started_at: now,
-            last_activity: now,
-            model: model.into(),
-            title: None,
-            tag: None,
-        }
+        Self { started_at: now, last_activity: now, model: model.into(), title: None, tag: None }
     }
 
     pub fn touch(&mut self) {

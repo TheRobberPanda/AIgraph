@@ -820,11 +820,7 @@ async fn annotate_live(
             "\nTags already in use in this folder. If this is about one of \
              them, reuse it exactly as written. If none fits, make a new tag \
              (still 1-3 short words — never a sentence):\n{}",
-            known
-                .iter()
-                .map(|c| format!("  {c}"))
-                .collect::<Vec<_>>()
-                .join("\n")
+            known.iter().map(|c| format!("  {c}")).collect::<Vec<_>>().join("\n")
         )
     };
 
@@ -1016,13 +1012,7 @@ pub async fn answer_turn(
         system_chars: request.system.as_ref().map(|s| s.chars().count()).unwrap_or(0),
         ..Default::default()
     };
-    Ok(SentReply {
-        reply,
-        timing,
-        reasoning_on: false,
-        title: None,
-        tag: None,
-    })
+    Ok(SentReply { reply, timing, reasoning_on: false, title: None, tag: None })
 }
 
 /// The window's branches of the live conversation. With `messages`, the
@@ -1389,12 +1379,11 @@ pub async fn end_session_inner(
     // rail shows them before the digest has run.
     if let Some(s) = state.session.lock().await.as_ref() {
         if s.title.is_some() || s.tag.is_some() {
-            if let Err(e) = state
-                .store
-                .lock()
-                .await
-                .set_session_annotation(session_id, s.title.as_deref().unwrap_or(""), s.tag.as_deref().unwrap_or(""))
-            {
+            if let Err(e) = state.store.lock().await.set_session_annotation(
+                session_id,
+                s.title.as_deref().unwrap_or(""),
+                s.tag.as_deref().unwrap_or(""),
+            ) {
                 tracing::error!(error = %e, "could not save the live annotation");
             }
         }
@@ -2554,11 +2543,12 @@ pub async fn deepen_contradiction(
     };
     let side_a = crate::extract::clash::Side { claim: &a, said: said_a.as_deref() };
     let side_b = crate::extract::clash::Side { claim: &b, said: said_b.as_deref() };
-    let why = match crate::extract::clash::run_deep(model.as_ref(), &side_a, &side_b, &current).await {
-        Ok(why) if !why.is_empty() => why,
-        Ok(_) => return Err("the model had nothing more to say about it".into()),
-        Err(e) => return Err(e.to_string()),
-    };
+    let why =
+        match crate::extract::clash::run_deep(model.as_ref(), &side_a, &side_b, &current).await {
+            Ok(why) if !why.is_empty() => why,
+            Ok(_) => return Err("the model had nothing more to say about it".into()),
+            Err(e) => return Err(e.to_string()),
+        };
     {
         let mut store = state.store.lock().await;
         store.set_contradiction_explanation(relation_id, &why).map_err(|e| e.to_string())?;
@@ -4373,12 +4363,7 @@ pub async fn set_session_tag(
     session_id: i64,
     tag: String,
 ) -> Result<(), String> {
-    state
-        .store
-        .lock()
-        .await
-        .set_session_tag(session_id, tag.trim())
-        .map_err(|e| e.to_string())?;
+    state.store.lock().await.set_session_tag(session_id, tag.trim()).map_err(|e| e.to_string())?;
     Ok(())
 }
 
