@@ -5,7 +5,7 @@ or type. When you press **Done**, a model reads the conversation back and pulls
 out the ideas you stated. Each idea becomes a node on a map, and each node links
 to the exact sentence you said it in.
 
-It is free, open source (AGPL-3.0), and runs on Linux and Windows. By default
+It is free and source-available, and runs on Linux and Windows. By default
 the model runs on your own machine, so nothing you say has to leave it.
 
 Most of what people measure small models and smaller providers on is coding
@@ -219,4 +219,8 @@ lms load google/gemma-4-12b-qat --gpu 0.5 --context-length 8192 --parallel 1
 
 ## License
 
-AGPL-3.0-or-later. Bundled Noto Serif is under the SIL Open Font License.
+Source-available under the PolyForm Noncommercial License 1.0.0. You may use,
+study, modify, and share forks for noncommercial purposes, but you may not sell
+the Software or make money from it (including selling access or a subscription)
+without a separate written agreement. Bundled Noto Serif is under the SIL Open
+Font License.

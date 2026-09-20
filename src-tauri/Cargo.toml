@@ -3,7 +3,7 @@ name = "aigraph"
 version = "0.8.0"
 description = "Think out loud, get a map back"
 authors = ["AIgraph contributors"]
-license = "AGPL-3.0-or-later"
+license = "LicenseRef-PolyForm-Noncommercial-1.0.0"
 edition = "2021"
 rust-version = "1.77"
 
