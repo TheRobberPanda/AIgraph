@@ -200,6 +200,51 @@ export function markNamedIdeas(text: string, titles: Map<string, number>): strin
   });
 }
 
+/**
+ * Put back marks for ideas the model paraphrased.
+ *
+ * Just as often it names the old idea in its own words — "your earlier
+ * thought that morality without belief is nothing" — with neither bold nor a
+ * mark, and the connection showed as plain text. A sentence that points back
+ * ("earlier", "before", "you recorded") and carries most of a known title's
+ * words gets that idea's mark.
+ */
+export function markEchoedIdeas(text: string, titles: Map<string, number>): string {
+  if (titles.size === 0 || !ECHO_CUE.test(text)) return text;
+  const marked = new Set<number>();
+  for (const m of normalise(text).matchAll(MARKER)) marked.add(Number(m[1]));
+  const known = [...titles].map(([key, id]) => ({ id, words: stems(key) })).filter((t) => t.words.size >= 2);
+  return text.replace(/[^.!?…\n]+(?:[.!?…](?=\s|$)|$)/gm, (sentence, at: number) => {
+    if (!ECHO_CUE.test(sentence) || /\[\[\s*recall/i.test(sentence)) return sentence;
+    if (/^\s*(?:\[\[|\[\d)/.test(text.slice(at + sentence.length))) return sentence;
+    const said = stems(sentence);
+    let best: { id: number; score: number } | null = null;
+    for (const t of known) {
+      if (marked.has(t.id)) continue;
+      let hit = 0;
+      for (const w of t.words) if (said.has(w)) hit++;
+      const score = hit / t.words.size;
+      if (hit >= 2 && score >= 0.6 && (!best || score > best.score)) best = { id: t.id, score };
+    }
+    if (!best) return sentence;
+    marked.add(best.id);
+    return `${sentence}[[recall:${best.id}]]`;
+  });
+}
+
+const ECHO_CUE = /\b(?:earlier|before|previously|last time|already (?:said|wrote|recorded)|you recorded|you wrote|you said|your own)\b/i;
+
+const STOP = new Set(
+  "a an the of to in is are be it that this and or for on with as by not no your you what their them they its from at was were has have who which but into than".split(" "),
+);
+
+/** Content words, cut to a stem so "requires" meets "require". */
+function stems(s: string): Set<string> {
+  const out = new Set<string>();
+  for (const w of s.toLowerCase().match(/[a-z]+/g) ?? []) if (w.length > 2 && !STOP.has(w)) out.add(w.slice(0, 5));
+  return out;
+}
+
 /** A title as matched against bold text: case, quotes and end punctuation aside. */
 export function titleKey(title: string): string {
   return title

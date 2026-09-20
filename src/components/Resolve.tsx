@@ -2,17 +2,18 @@ import { useRememberedText } from "../lib/remembered";
 import { useEffect, useRef, useState } from "react";
 import Sheet from "./Sheet";
 import { nearEnd } from "./RecallHighlight";
-import { amendIdea, deleteIdea, explainContradiction, resolveRelation } from "../lib/ideas";
-import { ideaView } from "../lib/views";
 import {
-  onDictation,
-  speechModelStatus,
-  startDictation,
-  stopDictation,
-} from "../lib/dictation";
+  amendIdea,
+  deleteIdea,
+  deepenContradiction,
+  explainContradiction,
+  resolveRelation,
+} from "../lib/ideas";
+import { helperSuggest, type HelperMessage } from "../lib/helper";
+import { ideaView } from "../lib/views";
 import { onEscapeLayer } from "../lib/escape";
 import { useUndoable } from "../lib/undo";
-import { IconMic, IconPencil, IconSend, IconTrash } from "./Icons";
+import { IconClose, IconPencil, IconSend, IconTrash } from "./Icons";
 
 /** One side of a contradiction, as the sheet needs it. */
 export interface Side {
@@ -25,85 +26,6 @@ interface Where {
   before: string;
   quote: string;
   after: string;
-}
-
-/**
- * Push-to-speak, small: one button that turns dictation on for this answer
- * and appends what is heard to the box beside it. The composer's own mic runs
- * the same recognizer, so only one of these is ever on at a time — and the
- * words go where the listener is looking, which is here while this is open.
- */
-function ResolveMic({
-  onPhrase,
-  disabled,
-}: {
-  onPhrase: (text: string) => void;
-  disabled?: boolean;
-}) {
-  const [installed, setInstalled] = useState<boolean | null>(null);
-  const [active, setActive] = useState(false);
-  const [speaking, setSpeaking] = useState(false);
-  const phraseRef = useRef(onPhrase);
-  phraseRef.current = onPhrase;
-
-  useEffect(() => {
-    speechModelStatus()
-      .then((s) => setInstalled(s.installed))
-      .catch(() => setInstalled(false));
-  }, []);
-
-  useEffect(() => {
-    const p = onDictation({
-      phrase: (t) => phraseRef.current(t),
-      speaking: setSpeaking,
-      error: () => setActive(false),
-    });
-    return () => {
-      void p.then((un) => un());
-    };
-  }, []);
-
-  // The mic must not outlive the sheet it serves.
-  useEffect(() => () => void stopDictation().catch(() => {}), []);
-
-  async function toggle() {
-    if (active) {
-      setActive(false);
-      await stopDictation().catch(() => {});
-      return;
-    }
-    try {
-      await startDictation();
-      setActive(true);
-    } catch {
-      setActive(false);
-    }
-  }
-
-  if (installed === null) return null;
-  if (!installed) {
-    return (
-      <button
-        className="resolve-mic"
-        disabled
-        data-tip="Dictation needs the speech model — install it on the Think tab"
-      >
-        <IconMic />
-      </button>
-    );
-  }
-  return (
-    <button
-      className={`resolve-mic${active ? " on" : ""}`}
-      disabled={disabled}
-      data-tip={active ? (speaking ? "Hearing you" : "Listening — speak") : "Dictate the answer"}
-      aria-pressed={active}
-      onClick={() => void toggle()}
-    >
-      <span className={speaking && active ? "mic-dot live" : "mic-dot"} aria-hidden="true" />
-      <IconMic />
-    </button>
-  );
 }
 
 /**
@@ -157,6 +79,12 @@ export default function Resolve({
    *  replaced when the longer account arrives. */
   const [why, setWhy] = useState<string | null>(reasoning?.trim() || null);
   const [asking, setAsking] = useState(true);
+  /** Asking for a fuller account of the same collision. */
+  const [elaborating, setElaborating] = useState(false);
+  /** A guess at what the person would write to settle this, as ghost text
+   *  Tab takes — the same offer the chat makes after a reply. */
+  const [suggestion, setSuggestion] = useState("");
+  const suggestDropped = useRef(false);
   /** Where each claim was said. Shown as the frame around it. */
   const [said, setSaid] = useState<Record<number, Where | "none">>({});
   /** The claim a bin is pointed at, so it can cross itself out as offered. */
@@ -179,6 +107,56 @@ export default function Resolve({
       live = false;
     };
   }, [relationId]);
+
+  // A guess at what would settle this, offered once the clash itself is on
+  // screen — after a reply lands is when the chat offers its guess, and here
+  // the explanation landing is the same beat.
+  useEffect(() => {
+    setSuggestion("");
+    if (!why || busy) return;
+    let dropped = false;
+    suggestDropped.current = false;
+    const id = setTimeout(() => {
+      const system = `
+You are completing one sentence someone might write to settle a contradiction
+between two of their own recorded ideas. Write how both could hold at once —
+one short plain sentence, at most 120 characters, in the language of the
+claims. Never write an instruction to an assistant, and never take a side. If
+nothing plausible follows, reply with nothing at all.
+`.trim();
+      const messages: HelperMessage[] = [
+        {
+          role: "user",
+          content: `First idea: ${a.claim}\nSecond idea: ${b.claim}\nWhy they clash: ${why}`,
+        },
+      ];
+      void helperSuggest(system, messages)
+        .then((g) => {
+          const line = g.trim();
+          if (!dropped && line && line.length <= 120) setSuggestion(line);
+        })
+        .catch(() => {});
+    }, 1200);
+    return () => {
+      dropped = true;
+      clearTimeout(id);
+    };
+    // The draft is deliberately not a dependency: the guess belongs to the
+    // collision, not to however far it has been typed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [why, a.claim, b.claim]);
+
+  /** The fuller account, on request. Replaces the short one. */
+  const elaborate = () => {
+    if (elaborating) return;
+    setElaborating(true);
+    void deepenContradiction(relationId)
+      .then((w) => {
+        if (w.trim()) setWhy(w.trim());
+      })
+      .catch((e) => setError(String(e)))
+      .finally(() => setElaborating(false));
+  };
 
   // The words each claim was taken from. Its own evidence, as the chat's
   // recall card uses: an idea merged or re-read since has none, and then the
@@ -212,6 +190,19 @@ export default function Resolve({
     onChanged();
     onClose();
   };
+
+  /**
+   * The rest of the guess, while what is typed still agrees with it — the
+   * chat's own rule, so typing away from the guess drops it instead of
+   * leaving a stale line hanging off a sentence that went somewhere else.
+   */
+  const ghost =
+    !busy &&
+    suggestion &&
+    suggestion.toLowerCase().startsWith(stand.toLowerCase()) &&
+    stand.length < suggestion.length
+      ? suggestion.slice(stand.length)
+      : "";
 
   const run = (work: () => Promise<void>) => {
     setBusy(true);
@@ -263,6 +254,9 @@ export default function Resolve({
           <div className="resolve-reply">
             <textarea
               className="resolve-edit"
+              spellCheck
+              autoComplete="on"
+              autoCorrect="on"
               value={draft}
               autoFocus
               rows={2}
@@ -320,15 +314,15 @@ export default function Resolve({
     <div className="resolve-inner">
       <header className="resolve-head">
         <h3 className="resolve-title">Contradiction</h3>
-        {/* The only button. Everything else here is either a claim's own tool
-            or the box at the foot: a window about two of your own sentences
-            does not need a row of verbs under it. */}
+        {/* The only button, as the X every window carries: a window about two
+            of your own sentences does not need a verb where its close is. */}
         <button
-          className="btn subtle resolve-dismiss"
-          data-tip="Leave it as it is — the line stays on the map"
+          className="icon-btn resolve-dismiss"
+          data-tip="Close window"
+          aria-label="Close window"
           onClick={onClose}
         >
-          Dismiss
+          <IconClose />
         </button>
       </header>
 
@@ -343,10 +337,20 @@ export default function Resolve({
         {/* The collision itself, at the length it takes to be worth reading.
             No heading over it: the window is already called Contradiction. */}
         {why ? (
-          <p className="resolve-msg-text">
-            {why}
-            {asking && <span className="spinner resolve-more" aria-hidden="true" />}
-          </p>
+          <>
+            <p className="resolve-msg-text">
+              {why}
+              {asking && <span className="spinner resolve-more" aria-hidden="true" />}
+            </p>
+            <button
+              className="resolve-elaborate"
+              data-tip="Walk through it again, a little more fully"
+              disabled={elaborating || asking}
+              onClick={elaborate}
+            >
+              {elaborating ? "Explaining…" : "Explain more"}
+            </button>
+          </>
         ) : asking ? (
           <p className="resolve-waiting">
             <span className="spinner" aria-hidden="true" /> Working out where these collide…
@@ -361,23 +365,37 @@ export default function Resolve({
             between the two on the map — it is a claim of its own, and usually
             the most considered one of the three. */}
         <div className="resolve-reply">
+          {ghost && (
+            <span className="resolve-ghost" aria-hidden="true">
+              <span className="resolve-ghost-run">
+                <span className="resolve-ghost-typed">{stand}</span>
+                {ghost}
+                <kbd>Tab</kbd>
+              </span>
+            </span>
+          )}
           <textarea
             className="resolve-edit"
+            spellCheck
+            autoComplete="on"
+            autoCorrect="on"
             value={stand}
             rows={2}
             autoFocus={editing === null}
-            placeholder="Say how both hold at once — different circumstances, a different sense of a word, one true of a part and the other of the whole…"
             onChange={(e) => setStand(e.target.value)}
             onKeyDown={(e) => {
               undoStand(e);
+              // Tab takes the guess; otherwise Tab is still Tab.
+              if (e.key === "Tab" && ghost && !e.shiftKey) {
+                e.preventDefault();
+                setStand(suggestion);
+                return;
+              }
               if (e.key === "Enter" && !e.shiftKey && stand.trim() && !busy) {
                 e.preventDefault();
                 run(() => resolveRelation(relationId, stand.trim()));
               }
             }}
-          />
-          <ResolveMic
-            onPhrase={(text) => setStand((s) => (s ? `${s.trimEnd()} ${text.trim()}` : text))}
           />
           <button
             className="resolve-send"

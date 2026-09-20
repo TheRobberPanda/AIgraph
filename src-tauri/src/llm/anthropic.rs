@@ -155,13 +155,28 @@ impl ChatProvider for Anthropic {
         let mut buf = Vec::<u8>::new();
         let mut stream = resp.bytes_stream();
         let mut refused = false;
+        let ticket = crate::llm::cancel::start();
 
-        while let Some(chunk) = stream.next().await {
+        loop {
+            // Stop keeps what was written, as the other providers do, and is
+            // heard even while the stream is quiet.
+            let chunk = tokio::select! {
+                next = stream.next() => match next {
+                    Some(chunk) => chunk,
+                    None => break,
+                },
+                _ = ticket.stopped() => return Ok(full),
+            };
             buf.extend_from_slice(&chunk.map_err(|e| LlmError::Transport(e.to_string()))?);
 
-            while let Some(nl) = buf.iter().position(|&b| b == b'\n') {
-                let line_bytes: Vec<u8> = buf.drain(..=nl).collect();
-                let line = String::from_utf8_lossy(&line_bytes);
+            // Cursor rather than draining line by line: draining shifted the
+            // tail of the buffer on every frame, quadratic over a long stream.
+            let mut start = 0;
+            while let Some(rel) = buf[start..].iter().position(|&b| b == b'\n') {
+                let nl = start + rel;
+                let line_bytes = &buf[start..nl];
+                start = nl + 1;
+                let line = String::from_utf8_lossy(line_bytes);
                 let Some(payload) = line.trim().strip_prefix("data:") else {
                     continue;
                 };
@@ -201,6 +216,8 @@ impl ChatProvider for Anthropic {
                     _ => {}
                 }
             }
+            // Drop every byte the cursors consumed; what remains is a partial line.
+            buf.drain(..start);
         }
 
         if refused && full.trim().is_empty() {

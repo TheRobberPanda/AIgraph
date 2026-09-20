@@ -15,20 +15,48 @@ use tokio::io::AsyncWriteExt;
 use super::types::ChatRequest;
 use super::{ChatProvider, ChunkKind, IdeaExtractor, LlmError};
 
+/// Which agent's command-line tool does the answering. Codex and Gemini ride
+/// a ChatGPT or Google subscription the same way `claude` rides Claude's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cli {
+    Claude,
+    Codex,
+    Gemini,
+}
+
+impl Cli {
+    pub fn program(self) -> &'static str {
+        match self {
+            Cli::Claude => "claude",
+            Cli::Codex => "codex",
+            Cli::Gemini => "gemini",
+        }
+    }
+}
+
 pub struct ClaudeCli {
     /// The model to pass through, or None for whatever the CLI defaults to.
     model: Option<String>,
+    cli: Cli,
 }
 
 impl ClaudeCli {
     pub fn new(model: Option<String>) -> Self {
-        Self { model }
+        Self::of(Cli::Claude, model)
+    }
+
+    pub fn of(cli: Cli, model: Option<String>) -> Self {
+        Self { model, cli }
     }
 
     /// Is the CLI on PATH? The UI hides this provider entirely when it is not,
     /// rather than offering something that cannot work.
     pub fn is_available() -> bool {
-        std::process::Command::new("claude")
+        Self::has(Cli::Claude)
+    }
+
+    pub fn has(cli: Cli) -> bool {
+        std::process::Command::new(cli.program())
             .arg("--version")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -42,10 +70,14 @@ impl ClaudeCli {
     /// The prompt goes in on stdin rather than as an argument: transcripts run to
     /// tens of kilobytes and would blow past the command-line length limit.
     async fn run(&self, prompt: &str, system: Option<&str>) -> Result<String, LlmError> {
+        if self.cli != Cli::Claude {
+            return self.run_other(prompt, system).await;
+        }
         let mut cmd = tokio::process::Command::new("claude");
         cmd.arg("-p")
             .arg("--output-format")
             .arg("json")
+            .kill_on_drop(true)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
@@ -99,6 +131,64 @@ impl ClaudeCli {
     }
 }
 
+impl ClaudeCli {
+    /// Codex and Gemini: prompt on stdin, the answer alone on stdout. Neither
+    /// takes a separate system prompt, so it goes in front. Run from the temp
+    /// directory so an agent has no project around it to go poking at.
+    async fn run_other(&self, prompt: &str, system: Option<&str>) -> Result<String, LlmError> {
+        let program = self.cli.program();
+        let mut cmd = tokio::process::Command::new(program);
+        if self.cli == Cli::Codex {
+            cmd.arg("exec").arg("--skip-git-repo-check");
+        }
+        if let Some(model) = &self.model {
+            cmd.arg("-m").arg(model);
+        }
+        if self.cli == Cli::Codex {
+            cmd.arg("-");
+        }
+        cmd.current_dir(std::env::temp_dir())
+            .kill_on_drop(true)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| LlmError::Unavailable(format!("could not run `{program}`: {e}")))?;
+        let full = match system {
+            Some(sys) => format!("{sys}\n\n{prompt}"),
+            None => prompt.to_string(),
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(full.as_bytes())
+                .await
+                .map_err(|e| LlmError::Transport(e.to_string()))?;
+            stdin.shutdown().await.map_err(|e| LlmError::Transport(e.to_string()))?;
+        }
+        let out = child.wait_with_output().await.map_err(|e| LlmError::Transport(e.to_string()))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Err(LlmError::Transport(format!(
+                "`{program}` exited with {}: {}",
+                out.status,
+                err.trim()
+            )));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
+    fn id(&self) -> String {
+        let prefix = match self.cli {
+            Cli::Claude => "claude-cli",
+            Cli::Codex => "codex-cli",
+            Cli::Gemini => "gemini-cli",
+        };
+        format!("{prefix}/{}", self.model.as_deref().unwrap_or("default"))
+    }
+}
+
 fn env_error(raw: &str) -> Option<String> {
     serde_json::from_str::<serde_json::Value>(raw.trim())
         .ok()?
@@ -128,14 +218,19 @@ impl ChatProvider for ClaudeCli {
             .collect::<Vec<_>>()
             .join("\n\n");
 
-        let reply = self.run(&prompt, req.system.as_deref()).await?;
+        // Stop ends the wait; `kill_on_drop` takes the process down with it.
+        let ticket = super::cancel::start();
+        let reply = tokio::select! {
+            reply = self.run(&prompt, req.system.as_deref()) => reply?,
+            _ = ticket.stopped() => return Ok(String::new()),
+        };
         // No token stream from the CLI, so the whole reply arrives at once.
         on_chunk(ChunkKind::Content, &reply);
         Ok(reply)
     }
 
     fn model_id(&self) -> String {
-        format!("claude-cli/{}", self.model.as_deref().unwrap_or("default"))
+        self.id()
     }
 }
 
@@ -159,6 +254,6 @@ impl IdeaExtractor for ClaudeCli {
     }
 
     fn model_id(&self) -> String {
-        format!("claude-cli/{}", self.model.as_deref().unwrap_or("default"))
+        self.id()
     }
 }

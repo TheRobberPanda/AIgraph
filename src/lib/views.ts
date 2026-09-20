@@ -30,6 +30,8 @@ export interface ConversationView {
   turns: ViewTurn[];
   strong: string[];
   weak: string[];
+  /** The words each doubt presses on, by the doubt's text. */
+  weak_quotes?: Record<string, string>;
   /** Replies to the AI's notes on this whole conversation. */
   answers: SessionDisputeAnswer[];
   /** The AI settings this conversation ran under. An open map on purpose:
@@ -97,6 +99,8 @@ export interface IdeaView {
   revision: number;
   strong: string[];
   weak: string[];
+  /** The words each doubt presses on, by the doubt's text. */
+  weak_quotes?: Record<string, string>;
   evidence: IdeaEvidence[];
   revisions: IdeaRevision[];
   /** Replies to the AI's notes on this idea — the moons it has grown. */

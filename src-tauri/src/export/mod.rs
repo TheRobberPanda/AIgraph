@@ -13,6 +13,7 @@
 pub mod markdown;
 pub mod ooxml;
 pub mod pdf;
+pub mod vault;
 
 pub use ooxml::ExportError;
 

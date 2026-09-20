@@ -10,6 +10,7 @@ use tokio::sync::Mutex;
 use crate::chat::Conversation;
 use crate::embed::Embedder;
 use crate::llm::detect::{self, Detected, LocalKind};
+use crate::llm::types::{ChatRequest, Message, Role};
 use crate::llm::{ChatProvider, ChunkKind, IdeaExtractor};
 use crate::reconcile;
 use crate::session::{ActiveSession, EndReason};
@@ -327,6 +328,48 @@ pub async fn select_provider(
     Ok(Selected { kind, label: kind.label().to_string(), model })
 }
 
+/// An agent asked, over MCP, to be the model for everything — see
+/// `mcp::request_model`. Chat and extraction both move to it.
+pub async fn adopt_requested_model(app: &tauri::AppHandle, state: &State<'_, AppState>) {
+    let Some((kind, model)) = crate::mcp::take_model_request(&state.data_dir) else {
+        return;
+    };
+    tracing::info!(?kind, model, "an agent asked to be the model");
+    set_active(state, kind, "", &model).await;
+    *state.extractor.lock().await = Some(Extractor {
+        provider: detect::extractor(kind, "", &model),
+        label: kind.label().to_string(),
+        model: model.clone(),
+    });
+    {
+        let mut s = state.settings.lock().await;
+        let choice =
+            crate::settings::ModelChoice { kind, host: String::new(), model: model.clone() };
+        s.chat = Some(choice.clone());
+        s.extraction = Some(choice);
+        if let Err(e) = s.save(&state.data_dir) {
+            tracing::error!(error = %e, "could not save the model an agent picked");
+        }
+        let _ = app.emit("settings:changed", s.clone());
+    }
+    let _ = app.emit("model:changed", Selected { kind, label: kind.label().to_string(), model });
+}
+
+/// No model in use: the Local tab was chosen with nothing local to run yet.
+/// Chat and reading wait until one is loaded, rather than carrying on in the
+/// cloud behind a tab that says otherwise.
+#[tauri::command]
+pub async fn use_no_model(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    *state.active.lock().await = None;
+    *state.extractor.lock().await = None;
+    let mut s = state.settings.lock().await;
+    s.chat = None;
+    s.extraction = None;
+    s.save(&state.data_dir).map_err(|e| e.to_string())?;
+    let _ = app.emit("settings:changed", s.clone());
+    Ok(())
+}
+
 /// Reasoning the app switched on for one model goes back off when another is
 /// picked — that model needed it, this one may not. Reasoning the person
 /// turned on themselves stays.
@@ -435,6 +478,12 @@ pub struct SentReply {
     /// Reasoning was off, the model would not answer without it, and it has
     /// been switched on — so the window can say so.
     reasoning_on: bool,
+    /// A working name and subject for the live conversation, if the message
+    /// just sent settled them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tag: Option<String>,
 }
 
 /// The titles attached to one message: the folder's ideas closest to it.
@@ -492,15 +541,12 @@ async fn rank_by_relevance(
     recent: &[(i64, String)],
     message: &str,
 ) -> Option<Vec<(i64, String)>> {
-    let vectors: std::collections::HashMap<i64, Vec<f32>> = state
-        .store
-        .lock()
-        .await
-        .ideas_with_embeddings()
-        .ok()?
-        .into_iter()
-        .map(|(id, _, v)| (id, v))
-        .collect();
+    // Only the recent ideas are ever shortlisted, so read only their vectors:
+    // unpacking every embedding ever stored is the difference between a few
+    // hundred floats and the whole table on every message.
+    let ids: Vec<i64> = recent.iter().map(|(id, _)| *id).collect();
+    let vectors: std::collections::HashMap<i64, Vec<f32>> =
+        state.store.lock().await.embeddings_for(&ids).ok()?;
     if vectors.is_empty() {
         return None;
     }
@@ -716,7 +762,164 @@ pub async fn send_message(
         }
         let _ = app.emit("settings:changed", s.clone());
     }
-    Ok(SentReply { reply, timing, reasoning_on })
+    // Called right before the reply is returned, so the annotation runs under
+    // the same lock-free window as the rest of this command.
+    let need_title = state.session.lock().await.as_ref().and_then(|s| s.title.as_ref()).is_none();
+    let annotation = annotate_live(&state, &app, need_title).await;
+
+    Ok(SentReply {
+        reply,
+        timing,
+        reasoning_on,
+        title: annotation.as_ref().and_then(|a| a.title.clone()),
+        tag: annotation.as_ref().and_then(|a| a.tag.clone()),
+    })
+}
+
+/// What a just-heard message let the conversation be called, live.
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionAnnotation {
+    pub title: Option<String>,
+    pub tag: Option<String>,
+}
+
+/// Name the live conversation — a short working title and its subject — from
+/// the words just sent. The title is written once, from the first message, so
+/// the conversation has a name while it is still being had rather than only
+/// after the digest; the tag is (re)told each message so it keeps up.
+///
+/// Never fatal: a model that is busy, refuses a structured answer, or is absent
+/// must not fail the message that prompted it. `do_title` is false on later
+/// messages, which only refresh the tag.
+async fn annotate_live(
+    state: &AppState,
+    app: &tauri::AppHandle,
+    do_title: bool,
+) -> Option<SessionAnnotation> {
+    let (provider, model, text) = {
+        let active = state.active.lock().await;
+        let a = active.as_ref()?;
+        let convo = state.conversation.lock().await;
+        let text = convo
+            .as_ref()
+            .and_then(|c| c.messages().iter().rev().find(|m| m.role == Role::User))
+            .map(|m| m.content.clone())?;
+        (a.provider.clone(), a.model.clone(), text)
+    };
+
+    // The conversation tags already in use in this folder — the same list the
+    // rail's tag picker offers — so the model reuses one when it fits and only
+    // coins a new one when nothing does: never a fresh label for the same
+    // subject, and never a sentence instead of a tag.
+    let folder = *state.current_folder.lock().await;
+    let known = state.store.lock().await.session_tags_in(Some(folder)).unwrap_or_default();
+    let known_block = if known.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\nTags already in use in this folder. If this is about one of \
+             them, reuse it exactly as written. If none fits, make a new tag \
+             (still 1-3 short words — never a sentence):\n{}",
+            known
+                .iter()
+                .map(|c| format!("  {c}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    };
+
+    // `tag` is a grouping label, so it must stay a few short words. Left to
+    // itself the model drifts into a clause or a whole sentence.
+    let instruction = format!(
+        "Give this message from the person a short name for the \
+         conversation it starts. Return JSON only, nothing else, on one line: \
+         {{\"title\":\"...\",\"tag\":\"...\"}}. title: a working name for the \
+         conversation, 2-5 words, title case, no punctuation, naming the subject. \
+         tag: 1-3 short lowercase words for the broad subject, a grouping tag \
+         and never a sentence or clause, so a conversation about the same thing \
+         can be grouped by it.{known_block}"
+    );
+
+    let req = ChatRequest {
+        model: model.clone(),
+        messages: vec![Message { role: Role::User, content: text }],
+        reasoning: false,
+        system: Some(instruction.into()),
+    };
+    let Ok(reply) = provider.chat_stream(&req, &|_kind, _text| {}).await else {
+        return None;
+    };
+    let parsed = parse_annotation(&reply);
+    if parsed.title.is_none() && parsed.tag.is_none() {
+        return None;
+    }
+    // Only the first message may name the conversation; later ones just refresh
+    // the subject, so a name already settled is not overwritten mid-thought.
+    let parsed = SessionAnnotation {
+        title: if do_title { parsed.title } else { None },
+        tag: parsed.tag.map(sanitize_tag),
+    };
+
+    {
+        let mut session = state.session.lock().await;
+        if let Some(s) = session.as_mut() {
+            if parsed.title.is_some() {
+                s.title = parsed.title.clone();
+            }
+            if parsed.tag.is_some() {
+                s.tag = parsed.tag.clone();
+            }
+        }
+    }
+
+    let _ = app.emit("session:annotation", parsed.clone());
+    Some(parsed)
+}
+
+/// Pull `title` and `tag` out of a model reply that may wrap them in prose or
+/// backticks. Tolerant by design: this is a nicety, not a contract.
+fn parse_annotation(reply: &str) -> SessionAnnotation {
+    let trimmed = reply.trim();
+    let obj = trimmed
+        .trim_start_matches("```json")
+        .trim_start_matches("```")
+        .trim_end_matches("```")
+        .trim();
+    // Take the first `{...}` region as the object.
+    let start = obj.find('{').unwrap_or(0);
+    let end = obj[start..].rfind('}').map(|i| start + i + 1).unwrap_or(obj.len());
+    let field = |name: &str| -> Option<String> {
+        let seg = &obj[start..end];
+        // Lowercase only the search: the value keeps the model's own case.
+        let low = seg.to_ascii_lowercase();
+        let pat = format!("\"{name}\"");
+        let at = low.find(&pat)? + pat.len();
+        let rel = low[at..].find(':')?;
+        let after = &seg[at + rel + 1..].trim_start();
+        let after = after.strip_prefix('"').unwrap_or(after);
+        let value = after.split('"').next()?.trim().trim_end_matches(',');
+        if value.is_empty() {
+            None
+        } else {
+            Some(value.to_string())
+        }
+    };
+    SessionAnnotation { title: field("title"), tag: field("tag") }
+}
+
+/// A model's free-answer "tag" collapsed into the tag it was asked for: a few
+/// short lowercase words, never a sentence. Most of the length is a drifted
+/// model wrapping a subject in a clause ("things I want to remember about my
+/// health") — cut to its head words and kept usable as a group label.
+fn sanitize_tag(raw: String) -> String {
+    let words: Vec<&str> = raw.split_whitespace().collect();
+    if words.is_empty() {
+        return String::new();
+    }
+    let tail = if words.len() > 3 { &words[..3] } else { &words[..] };
+    let mut tag = tail.join(" ");
+    tag = tag.trim_end_matches(&['.', '!', '?', ',', ':'][..]).to_lowercase();
+    tag.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// One line per reply in the log, naming where the time went.
@@ -813,7 +1016,13 @@ pub async fn answer_turn(
         system_chars: request.system.as_ref().map(|s| s.chars().count()).unwrap_or(0),
         ..Default::default()
     };
-    Ok(SentReply { reply, timing, reasoning_on: false })
+    Ok(SentReply {
+        reply,
+        timing,
+        reasoning_on: false,
+        title: None,
+        tag: None,
+    })
 }
 
 /// The window's branches of the live conversation. With `messages`, the
@@ -920,12 +1129,19 @@ async fn persist_live(state: &AppState, pending: Option<&str>) {
         pending: pending.map(str::to_string),
         forks: state.forks.lock().await.clone(),
     };
-    if let Err(e) = crate::journal::save_live(&state.data_dir, &live) {
-        tracing::error!(error = %e, "could not write the live journal");
-    }
-    if let Err(e) = crate::journal::save_readable(&state.data_dir, &live) {
-        tracing::error!(error = %e, "could not write the readable conversation");
-    }
+    // The two writes fsync, which would otherwise block the async runtime
+    // (and the chat stream) while the disk flushes. Awaited, so the existing
+    // ordering guarantees are unchanged.
+    let data_dir = state.data_dir.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        if let Err(e) = crate::journal::save_live(&data_dir, &live) {
+            tracing::error!(error = %e, "could not write the live journal");
+        }
+        if let Err(e) = crate::journal::save_readable(&data_dir, &live) {
+            tracing::error!(error = %e, "could not write the readable conversation");
+        }
+    })
+    .await;
 }
 
 /// File whatever the last run left in the journal. Run once, at launch,
@@ -1169,6 +1385,21 @@ pub async fn end_session_inner(
         tracing::error!(error = %e, "could not record where the branches were filed");
     }
 
+    // A conversation's working name and subject go with it to disk, so the
+    // rail shows them before the digest has run.
+    if let Some(s) = state.session.lock().await.as_ref() {
+        if s.title.is_some() || s.tag.is_some() {
+            if let Err(e) = state
+                .store
+                .lock()
+                .await
+                .set_session_annotation(session_id, s.title.as_deref().unwrap_or(""), s.tag.as_deref().unwrap_or(""))
+            {
+                tracing::error!(error = %e, "could not save the live annotation");
+            }
+        }
+    }
+
     if resumed.is_none() {
         let folder = *state.current_folder.lock().await;
         let mut store = state.store.lock().await;
@@ -1291,9 +1522,20 @@ pub async fn extract_session_inner(
 
     // The turns, not the whole transcript: extraction builds its own abridged
     // copy from these, and verification searches these directly.
-    let turns = {
+    //
+    // A conversation continued after it was read is read from where the last
+    // read stopped: what that read found stays, and the new turns add to it.
+    // Reading it again from scratch (`clear_extraction`) resets the mark, so
+    // a second, deliberate read covers the whole conversation.
+    let (turns, partial) = {
         let store = state.store.lock().await;
-        store.verify_turns(session_id).map_err(|e| e.to_string())?
+        let all = store.verify_turns(session_id).map_err(|e| e.to_string())?;
+        let read = store.digested_turns(session_id).unwrap_or(0).max(0) as usize;
+        if read > 0 && read < all.len() {
+            (all.into_iter().skip(read).collect::<Vec<_>>(), true)
+        } else {
+            (all, false)
+        }
     };
 
     let started = chrono::Utc::now();
@@ -1441,21 +1683,49 @@ pub async fn extract_session_inner(
                 wrote_per_second = cost.wrote_per_second(),
                 "extracted"
             );
-            reconcile_and_save(state, session_id, &extraction, &provider_label, &model)
+            reconcile_and_save(state, session_id, &extraction, &provider_label, &model, partial)
                 .await
                 .map_err(|e| format!("saving ideas: {e}"))?;
             // What the person said their words mean, kept beside the ideas.
             // A failure here is logged, not fatal: the ideas are already saved.
             let definitions = extraction.definitions.len();
-            if let Err(e) =
-                state.store.lock().await.replace_definitions(session_id, &extraction.definitions)
-            {
+            if let Err(e) = state.store.lock().await.replace_definitions(
+                session_id,
+                &extraction.definitions,
+                partial,
+            ) {
                 tracing::warn!(error = %e, "could not save definitions");
             }
 
-            if !extraction.title.is_empty() {
+            // A read of only the new turns names only them; the title the
+            // whole conversation earned stays.
+            if !partial && !extraction.title.is_empty() {
                 let _ =
                     state.store.lock().await.set_session_title_ai(session_id, &extraction.title);
+            }
+
+            // The digest re-assigns the conversation's subject from what it
+            // actually turned out to be about: the category the model gave the
+            // most ideas. The message-time tag was a guess on the first words;
+            // this is the same subject read over the whole thing.
+            if !partial {
+                let mut counts: std::collections::HashMap<String, usize> = Default::default();
+                for i in &extraction.ideas {
+                    let c = i.raw.category.trim().to_ascii_lowercase();
+                    if !c.is_empty() {
+                        *counts.entry(c).or_default() += 1;
+                    }
+                }
+                if let Some((tag, _)) = counts.into_iter().max_by_key(|(_, n)| *n) {
+                    // Only a subject a conversation here already wears is taken,
+                    // so the tag stays on the same list the rail's picker
+                    // offers, never a fresh one pulled in from the ideas.
+                    let tag = sanitize_tag(tag);
+                    let used = state.store.lock().await.session_tags_in(folder).unwrap_or_default();
+                    if !tag.is_empty() && used.into_iter().any(|t| t == tag) {
+                        let _ = state.store.lock().await.set_session_tag(session_id, &tag);
+                    }
+                }
             }
 
             finish(
@@ -1572,6 +1842,7 @@ pub async fn extract_session(
 pub async fn extract_now(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
+    folder: Option<i64>,
 ) -> Result<bool, String> {
     if state.progress.lock().await.running.is_some() {
         return Ok(false);
@@ -1585,7 +1856,7 @@ pub async fn extract_now(
     tauri::async_runtime::spawn(async move {
         use tauri::Manager;
         let state = handle.state::<AppState>();
-        drain_pending(&handle, &state).await;
+        drain_pending_in(&handle, &state, folder).await;
     });
     Ok(true)
 }
@@ -1630,8 +1901,14 @@ pub async fn pending_sessions(
 ) -> Result<Vec<crate::store::SessionSummary>, String> {
     let store = state.store.lock().await;
     let ids = store.pending_extraction().map_err(|e| e.to_string())?;
-    let all = store.list_sessions(i64::MAX, None).map_err(|e| e.to_string())?;
-    Ok(ids.iter().filter_map(|id| all.iter().find(|s| s.id == *id).cloned()).collect())
+    // Indexed once instead of a linear search through the whole list per pending id.
+    let mut by_id: std::collections::HashMap<i64, crate::store::SessionSummary> = store
+        .list_sessions(i64::MAX, None)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|s| (s.id, s))
+        .collect();
+    Ok(ids.into_iter().filter_map(|id| by_id.remove(&id)).collect())
 }
 
 /// Conversations set aside before they were read.
@@ -1665,10 +1942,28 @@ pub async fn extraction_progress(state: State<'_, AppState>) -> Result<Extractio
 
 /// Work through every session awaiting extraction, oldest first.
 pub async fn drain_pending(app: &tauri::AppHandle, state: &AppState) {
+    drain_pending_in(app, state, None).await
+}
+
+/// `drain_pending`, limited to one folder's conversations when one is given —
+/// the Read button reads the folder it sits in, not every folder.
+pub async fn drain_pending_in(app: &tauri::AppHandle, state: &AppState, folder: Option<i64>) {
     // Serialized: one extraction at a time, whoever asked for it.
     let _guard = state.drain_lock.lock().await;
 
-    let pending = match state.store.lock().await.pending_extraction() {
+    let pending = {
+        let store = state.store.lock().await;
+        store.pending_extraction().and_then(|ids| match folder {
+            None => Ok(ids),
+            Some(f) => {
+                // A set, so each pending id is one lookup rather than a scan.
+                let here: std::collections::HashSet<i64> =
+                    store.list_sessions(i64::MAX, Some(f))?.into_iter().map(|s| s.id).collect();
+                Ok(ids.into_iter().filter(|id| here.contains(id)).collect())
+            }
+        })
+    };
+    let pending = match pending {
         Ok(p) => p,
         Err(e) => {
             tracing::error!(error = %e, "could not read extraction queue");
@@ -1945,6 +2240,7 @@ async fn reconcile_and_save(
     extraction: &crate::extract::Extraction,
     provider: &str,
     model: &str,
+    partial: bool,
 ) -> Result<(), String> {
     // Embed every claim in one batch, off the async runtime — ONNX inference is
     // blocking work and would otherwise stall the chat stream.
@@ -1955,6 +2251,12 @@ async fn reconcile_and_save(
         let guard = state.extractor.lock().await;
         guard.as_ref().ok_or("no extraction model selected")?.provider.clone()
     };
+
+    // Held once for the whole extraction instead of being re-read and
+    // unpacked for every idea. Decisions below fold new and rewritten ideas
+    // back in, so later ideas in this same session still compare against them.
+    let mut existing =
+        state.store.lock().await.ideas_with_embeddings().map_err(|e| e.to_string())?;
 
     for (idea, vector) in extraction.ideas.iter().zip(vectors) {
         // The same idea said again — same claim or same name — joins the one
@@ -1970,12 +2272,6 @@ async fn reconcile_and_save(
         let decision = match (&vector, same) {
             (_, Some(idea_id)) => reconcile::Decision::Attach { idea_id, confidence: 1.0 },
             (Some(vector), None) => {
-                // Re-read each time: a decision may have added an idea that the
-                // next one should be compared against, including within this
-                // same session.
-                let existing =
-                    state.store.lock().await.ideas_with_embeddings().map_err(|e| e.to_string())?;
-
                 let candidates = reconcile::shortlist(vector, &existing);
                 reconcile::decide(adjudicator.as_ref(), &idea.raw.claim, &candidates)
                     .await
@@ -2011,12 +2307,16 @@ async fn reconcile_and_save(
                 if let Some(e) = guard.as_mut() {
                     if let Ok(v) = e.embed_one(&claim) {
                         let _ = state.store.lock().await.set_embedding(idea_id, &v);
+                        existing.retain(|(id, _, _)| *id != idea_id);
+                        existing.push((idea_id, claim.clone(), v));
                     }
                 }
             }
             _ => {
                 if let Some(vector) = &vector {
                     store.set_embedding(idea_id, vector).map_err(|e| e.to_string())?;
+                    existing.retain(|(id, _, _)| *id != idea_id);
+                    existing.push((idea_id, idea.raw.claim.clone(), vector.clone()));
                 }
             }
         }
@@ -2024,7 +2324,12 @@ async fn reconcile_and_save(
 
     // Rejected ideas are recorded separately: the drop rate is only honest if
     // the failures are kept.
-    state.store.lock().await.save_rejections(session_id, extraction).map_err(|e| e.to_string())?;
+    state
+        .store
+        .lock()
+        .await
+        .save_rejections(session_id, extraction, partial)
+        .map_err(|e| e.to_string())?;
 
     condense_replies(state, session_id, adjudicator.as_ref(), model).await;
     break_paragraphs(state, session_id, adjudicator.as_ref(), model).await;
@@ -2203,6 +2508,60 @@ pub async fn explain_contradiction(
         if reasoning.is_none() {
             let _ = store.set_relation_reasoning(relation_id, &why);
         }
+    }
+    let _ = app.emit("ideas:changed", ());
+    Ok(why)
+}
+
+/// The contradiction's explanation, asked again and a little more fully.
+///
+/// The first account is sized to settle the pair; this one walks the same
+/// collision through step by step for someone who read the short one and
+/// still cannot see it. Plain words and no verdict — the deeper account is
+/// for understanding, not for deciding. Replaces the kept explanation, so
+/// reopening the window shows the fuller one.
+#[tauri::command]
+pub async fn deepen_contradiction(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    relation_id: i64,
+) -> Result<String, String> {
+    let (a, b, current, said_a, said_b) = {
+        let store = state.store.lock().await;
+        let current = store
+            .contradiction_explanation(relation_id)
+            .map_err(|e| e.to_string())?
+            .filter(|t| !t.trim().is_empty())
+            .or_else(|| {
+                store
+                    .contradiction_pair(relation_id)
+                    .ok()
+                    .and_then(|(_, _, r)| r.filter(|r| !r.trim().is_empty()))
+            })
+            .ok_or_else(|| "there is no explanation to go deeper from yet".to_string())?;
+        let (a, b, _) = store.contradiction_pair(relation_id).map_err(|e| e.to_string())?;
+        let (ia, ib) = store.relation_ideas(relation_id).map_err(|e| e.to_string())?;
+        let said_a = store.first_quote(ia).map_err(|e| e.to_string())?;
+        let said_b = store.first_quote(ib).map_err(|e| e.to_string())?;
+        (a, b, current, said_a, said_b)
+    };
+    let model = {
+        let guard = state.extractor.lock().await;
+        guard
+            .as_ref()
+            .map(|m| m.provider.clone())
+            .ok_or_else(|| "no extraction model selected".to_string())?
+    };
+    let side_a = crate::extract::clash::Side { claim: &a, said: said_a.as_deref() };
+    let side_b = crate::extract::clash::Side { claim: &b, said: said_b.as_deref() };
+    let why = match crate::extract::clash::run_deep(model.as_ref(), &side_a, &side_b, &current).await {
+        Ok(why) if !why.is_empty() => why,
+        Ok(_) => return Err("the model had nothing more to say about it".into()),
+        Err(e) => return Err(e.to_string()),
+    };
+    {
+        let mut store = state.store.lock().await;
+        store.set_contradiction_explanation(relation_id, &why).map_err(|e| e.to_string())?;
     }
     let _ = app.emit("ideas:changed", ());
     Ok(why)
@@ -3189,15 +3548,18 @@ pub async fn compose_select(
         // repeat would have been every idea in the folder, twice over.
         let whole: std::collections::HashSet<i64> =
             conversations.iter().map(|c| c.session_id).collect();
+        // Batched: the loop used to run three queries per ticked idea.
+        let idea_sessions = store.idea_sessions(&ideas).map_err(|e| e.to_string())?;
+        let materials = store.idea_materials(&ideas).map_err(|e| e.to_string())?;
         let mut loose = Vec::new();
         for id in &ideas {
-            if let Ok(Some(session)) = store.idea_session(*id) {
-                if whole.contains(&session) {
+            if let Some(session) = idea_sessions.get(id) {
+                if whole.contains(session) {
                     continue;
                 }
             }
-            if let Ok(Some(m)) = store.idea_material(*id) {
-                loose.push(m);
+            if let Some(m) = materials.get(id) {
+                loose.push(m.clone());
             }
         }
         (conversations, name, loose)
@@ -3834,6 +4196,20 @@ pub async fn write_preset_prompt(
 
 /// One turn of the in-app helper's conversation.
 ///
+/// Close the app.
+///
+/// Bubik's, and only Bubik's: he is allowed to walk out when he has had
+/// enough of being insulted. Safe to do at any moment because nothing here is
+/// held only in memory — the draft and the live conversation are written to
+/// disk as they are typed (`persist_live`, `save_draft`), so quitting loses a
+/// scroll position and nothing else.
+#[tauri::command]
+pub async fn close_app(app: tauri::AppHandle) -> Result<(), String> {
+    tracing::info!("the helper closed the app");
+    app.exit(0);
+    Ok(())
+}
+
 /// The frontend builds the whole request — the app's documentation, a
 /// snapshot of folders and settings, the conversation so far — so nothing
 /// here is kept, and nothing reaches the chat or is read for ideas.
@@ -3988,6 +4364,24 @@ pub async fn rename_category(
     Ok(n)
 }
 
+/// Give a conversation its subject by hand, from the rail's tag picker. The
+/// picker's list is the same one the live annotation and the digest are told
+/// to reuse, so the two cannot drift apart.
+#[tauri::command]
+pub async fn set_session_tag(
+    state: State<'_, AppState>,
+    session_id: i64,
+    tag: String,
+) -> Result<(), String> {
+    state
+        .store
+        .lock()
+        .await
+        .set_session_tag(session_id, tag.trim())
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// Run one export command the Make tab's model wrote, by hand.
 ///
 /// The directive loop runs inside `compose_send`, but a failed run should not
@@ -4058,6 +4452,26 @@ pub async fn delete_folder(
     }
     let _ = app.emit("ideas:changed", ());
     Ok(())
+}
+
+/// Every folder merge ever made, newest first.
+#[tauri::command]
+pub async fn folder_merges(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::store::FolderMerge>, String> {
+    state.store.lock().await.folder_merges().map_err(|e| e.to_string())
+}
+
+/// Take a merge apart again; returns the restored folder's id.
+#[tauri::command]
+pub async fn unmerge_folders(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    merge_id: i64,
+) -> Result<i64, String> {
+    let id = state.store.lock().await.unmerge_folders(merge_id).map_err(|e| e.to_string())?;
+    let _ = app.emit("ideas:changed", ());
+    Ok(id)
 }
 
 /// Fold one folder into another, moving everything it holds across.
@@ -4333,16 +4747,8 @@ pub async fn reextract_all(
     // conversations are skipped — they were deliberately set aside, and
     // clearing one would leave it pending but out of the queue, with its ideas
     // hidden and nothing to read it.
-    let sessions: Vec<i64> = state
-        .store
-        .lock()
-        .await
-        .list_sessions(1000, folder)
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .filter(|s| !s.archived)
-        .map(|s| s.id)
-        .collect();
+    let sessions: Vec<i64> =
+        state.store.lock().await.unarchived_session_ids(folder).map_err(|e| e.to_string())?;
 
     for id in &sessions {
         state.store.lock().await.clear_extraction(*id).map_err(|e| e.to_string())?;
@@ -4382,7 +4788,7 @@ pub async fn key_status() -> Result<KeyStatus, String> {
 /// Checked against the API before saving, so a typo is caught here rather than
 /// surfacing later as a failed extraction.
 #[tauri::command]
-pub async fn set_anthropic_key(key: String) -> Result<Vec<String>, String> {
+pub async fn set_anthropic_key(key: String, remember: Option<bool>) -> Result<Vec<String>, String> {
     let key = key.trim().to_string();
     if key.is_empty() {
         return Err("no key given".into());
@@ -4391,7 +4797,8 @@ pub async fn set_anthropic_key(key: String) -> Result<Vec<String>, String> {
         .list_models()
         .await
         .map_err(|e| e.to_string())?;
-    crate::secrets::set(crate::secrets::ANTHROPIC, &key).map_err(|e| e.to_string())?;
+    crate::secrets::set(crate::secrets::ANTHROPIC, &key, remember.unwrap_or(false))
+        .map_err(|e| e.to_string())?;
     Ok(models)
 }
 
@@ -4405,7 +4812,10 @@ pub async fn clear_anthropic_key() -> Result<(), String> {
 /// Same contract as the Anthropic one: the listing is the check, so a typo
 /// fails here rather than three screens later as a chat that will not send.
 #[tauri::command]
-pub async fn set_openrouter_key(key: String) -> Result<Vec<String>, String> {
+pub async fn set_openrouter_key(
+    key: String,
+    remember: Option<bool>,
+) -> Result<Vec<String>, String> {
     let key = key.trim().to_string();
     if key.is_empty() {
         return Err("no key given".into());
@@ -4420,7 +4830,8 @@ pub async fn set_openrouter_key(key: String) -> Result<Vec<String>, String> {
     .await
     .map_err(|e| format!("OpenRouter would not answer with that key: {e}"))?;
 
-    crate::secrets::set(crate::secrets::OPENROUTER, &key).map_err(|e| e.to_string())?;
+    crate::secrets::set(crate::secrets::OPENROUTER, &key, remember.unwrap_or(false))
+        .map_err(|e| e.to_string())?;
     Ok(models)
 }
 
@@ -5754,8 +6165,9 @@ pub async fn import_paths(
     Ok(report)
 }
 
-/// Everything, in one zip: every conversation as markdown, every idea as
-/// JSON and as a readable list. What an import of this app's own export
+/// Everything, in one zip laid out as a notes vault (see `export::vault`):
+/// every conversation and every idea as its own markdown note, plus the ideas
+/// as JSON. What an import of this app's own export
 /// would need to put it back, and what anyone else would need to read it.
 #[tauri::command]
 pub async fn export_everything(state: State<'_, AppState>, path: String) -> Result<usize, String> {
@@ -5773,40 +6185,53 @@ pub async fn export_everything(state: State<'_, AppState>, path: String) -> Resu
         let mut zip = zip::ZipWriter::new(file);
         let opts = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
-        let mut used = std::collections::HashSet::new();
-        for (s, t) in sessions.iter().zip(transcripts) {
-            let Some(t) = t else { continue };
-            let name: String = if s.title.is_empty() { s.opening.clone() } else { s.title.clone() }
-                .chars()
-                .filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '-')
-                .take(60)
-                .collect();
-            let mut file_name = format!("conversations/{} {}.md", s.id, name.trim());
-            if !used.insert(file_name.clone()) {
-                file_name = format!("conversations/{}.md", s.id);
-            }
-            zip.start_file(file_name, opts).map_err(|e| e.to_string())?;
-            let head = format!(
-                "---\ntitle: {}\nstarted: {}\nmodel: {}\n---\n\n",
-                s.title.replace('\n', " "),
-                s.started_at,
-                s.model
-            );
-            zip.write_all(head.as_bytes()).map_err(|e| e.to_string())?;
-            zip.write_all(t.as_bytes()).map_err(|e| e.to_string())?;
+        for note in crate::export::vault::build(&sessions, &transcripts, &ideas) {
+            zip.start_file(note.path, opts).map_err(|e| e.to_string())?;
+            zip.write_all(note.body.as_bytes()).map_err(|e| e.to_string())?;
         }
         zip.start_file("ideas.json", opts).map_err(|e| e.to_string())?;
         let json = serde_json::to_vec_pretty(&ideas).map_err(|e| e.to_string())?;
         zip.write_all(&json).map_err(|e| e.to_string())?;
-        zip.start_file("ideas.md", opts).map_err(|e| e.to_string())?;
-        let mut md = String::from("# Ideas\n\n");
-        for i in &ideas {
-            md.push_str(&format!("- **{}** — {}\n", i.title, i.claim));
-        }
-        zip.write_all(md.as_bytes()).map_err(|e| e.to_string())?;
         zip.finish().map_err(|e| e.to_string())?;
         Ok(sessions.len())
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod annotation_tests {
+    use super::*;
+
+    #[test]
+    fn a_clean_json_is_read() {
+        let a = parse_annotation("{\"title\":\"Debt Binds the Future\",\"tag\":\"money\"}");
+        assert_eq!(a.title.as_deref(), Some("Debt Binds the Future"));
+        assert_eq!(a.tag.as_deref(), Some("money"));
+    }
+
+    #[test]
+    fn fenced_or_chatty_replies_are_tolerated() {
+        let a = parse_annotation("Here you go:\n```json\n{\"title\": \"Debt Binds the Future\", \"tag\": \"money\"}\n```\nLet me know.");
+        assert_eq!(a.title.as_deref(), Some("Debt Binds the Future"));
+        assert_eq!(a.tag.as_deref(), Some("money"));
+    }
+
+    #[test]
+    fn an_empty_or_missing_field_is_none() {
+        let a = parse_annotation("{\"tag\":\"\"}");
+        assert_eq!(a.title, None);
+        assert_eq!(a.tag, None);
+    }
+
+    #[test]
+    fn a_long_sentence_tag_is_cut_to_a_few_words() {
+        assert_eq!(
+            sanitize_tag("Things I want to remember about my health and diet".into()),
+            "things i want".to_string(),
+            "a drifted sentence collapses to its first few words"
+        );
+        assert_eq!(sanitize_tag("  Money .".into()), "money", "punctuation and case are cleaned");
+        assert_eq!(sanitize_tag("work".into()), "work", "a clean tag passes through");
+    }
 }

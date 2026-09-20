@@ -1,12 +1,15 @@
-import { useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ArmedButton from "./ArmedButton";
-import { setSessionArchived, type SessionSummary } from "../lib/chat";
+import { listSessions, setSessionArchived, type SessionSummary } from "../lib/chat";
+import NoIdeas from "./NoIdeas";
+import { ConversationFile } from "./Deep";
 import {
   extractionProgress,
   extractionTrouble,
   onExtractionProgress,
   pace,
   pendingSessions,
+  stopDigest,
   wireLog,
   type ExtractionProgress,
   type Stalled,
@@ -19,6 +22,7 @@ import Sheet from "./Sheet";
 import { IconArchive, IconBook, IconChevron } from "./Icons";
 import { t, useLang } from "../lib/i18n";
 import { activeModels, type ActiveModels } from "../lib/settings";
+import WindowedList from "./WindowedList";
 
 /** Past this many, a read is worth a word about cost before it starts. */
 const MANY = 100;
@@ -66,7 +70,10 @@ export default function Queue({
   onChanged,
   onDigest,
   onPickModel,
+  folder,
 }: {
+  /** Only this folder's conversations; all of them when absent. */
+  folder?: number;
   onClose: () => void;
   onChanged: () => void;
   /** Begin reading the waiting conversations, once confirmed. */
@@ -96,13 +103,40 @@ export default function Queue({
   /** The model's reply to the read in flight, as far as it has got. */
   const [wire, setWire] = useState<WireRequest | null>(null);
 
-  const refresh = () => {
+  /** Read already, and nothing came of them: listed from here, not the rail,
+   *  whose head is the folder's name's room. */
+  const [empty, setEmpty] = useState<SessionSummary[]>([]);
+  const [emptyOpen, setEmptyOpen] = useState(false);
+  const [openFile, setOpenFile] = useState<number | null>(null);
+  const refreshEmpty = useCallback(() => {
+    void listSessions(folder ?? null)
+      .then((l) =>
+        setEmpty(
+          l.filter(
+            (s) =>
+              !s.archived &&
+              s.idea_count === 0 &&
+              s.extract_state !== "pending" &&
+              s.extract_state !== "extracting",
+          ),
+        ),
+      )
+      .catch(() => {});
+  }, [folder]);
+  useEffect(refreshEmpty, [refreshEmpty]);
+
+  const inFolder = (r: SessionSummary[]) =>
+    folder === undefined ? r : r.filter((s) => s.folder_id === folder);
+
+  const refresh = useCallback(() => {
     pendingSessions()
-      .then(setRows)
+      .then((r) => setRows(inFolder(r)))
       .catch((e) => setError(String(e)));
     void extractionTrouble().then(setTrouble).catch(() => {});
     void extractionProgress().then(setProgress).catch(() => {});
-  };
+    // `inFolder` closes over a prop that does not change while this is open.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [folder]);
 
   useEffect(() => {
     void refresh();
@@ -118,7 +152,9 @@ export default function Queue({
       if (at === reading) return;
       reading = at;
       void extractionTrouble().then(setTrouble).catch(() => {});
-      void pendingSessions().then(setRows).catch(() => {});
+      void pendingSessions()
+        .then((r) => setRows(inFolder(r)))
+        .catch(() => {});
     });
     return () => {
       void stop.then((off) => off());
@@ -151,105 +187,80 @@ export default function Queue({
     };
   }, [runningId, runningSince]);
 
-  function cycle(id: number) {
-    const next = (((depth[id] ?? 0) + 1) % 3) as Depth;
-    setDepth((d) => ({ ...d, [id]: next }));
-    if (next === 2 && !full[id]) {
-      setFull((f) => ({ ...f, [id]: "loading" }));
-      conversationView(id)
-        .then((v) => setFull((f) => ({ ...f, [id]: v })))
-        .catch((e) => {
-          setError(String(e));
-          setFull((f) => {
-            const { [id]: _, ...rest } = f;
-            return rest;
-          });
+  const cycle = useCallback((id: number) => {
+    setDepth((d) => {
+      const next = (((d[id] ?? 0) + 1) % 3) as Depth;
+      if (next === 2) {
+        setFull((f) => {
+          if (f[id]) return f;
+          conversationView(id)
+            .then((v) => setFull((g) => ({ ...g, [id]: v })))
+            .catch((e) => {
+              setError(String(e));
+              setFull((g) => {
+                const { [id]: _, ...rest } = g;
+                return rest;
+              });
+            });
+          return { ...f, [id]: "loading" };
         });
-    }
-  }
+      }
+      return { ...d, [id]: next };
+    });
+  }, []);
 
-  const failed = new Map(trouble.map((t) => [t.session_id, t]));
+  const archive = useCallback(
+    (id: number) =>
+      void setSessionArchived(id, true)
+        .then(refresh)
+        .then(onChanged)
+        .catch((e) => setError(String(e))),
+    [refresh, onChanged],
+  );
+
+  const failed = useMemo(() => new Map(trouble.map((t) => [t.session_id, t])), [trouble]);
   // The one being read goes first, then the rest in the order the queue reads
   // them — which puts the ones that failed last. They stay in this list: a
   // failed read is still waiting, and will be tried again. Taking them out
   // left a queue that said "Read (3)" over an empty list, with the three
   // folded away under "Would not read" as if they were done with.
-  const all = rows ?? [];
-  const reading = all.filter((s) => s.id === runningId);
-  const waiting = all.filter((s) => s.id !== runningId);
-  const shown = [...reading, ...waiting];
+  // The one being read is not part of the queue any more — it is what the
+  // page is about while it runs. It is lifted out into its own box above the
+  // list rather than sitting at the top of it, where it was one row among
+  // hundreds and could be folded, opened out, or scrolled past.
+  const reading = useMemo(
+    () => (rows ?? []).find((s) => s.id === runningId) ?? null,
+    [rows, runningId],
+  );
+  const shown = useMemo(
+    () => (rows ?? []).filter((s) => s.id !== runningId),
+    [rows, runningId],
+  );
 
-  function row(s: SessionSummary) {
-    const d = depth[s.id] ?? 0;
-    const isReading = s.id === runningId;
-    const opening = s.opening.trim();
-    const conv = full[s.id];
-    return (
-      <li key={s.id} className={isReading ? "queue-item reading" : "queue-item"}>
-        <div className="queue-body">
-          <div className="queue-line">
-            <button
-              className="queue-toggle"
-              aria-expanded={d > 0}
-              data-tip={DEPTH_TIP[d]}
-              onClick={() => cycle(s.id)}
-            >
-              <IconChevron className={`queue-chevron d${d}`} />
-              <span className="queue-title">{titleOf(s)}</span>
-              <span className="row-meta">
-                {s.started_at ? longDate(s.started_at) : ""} · {s.turn_count} turns
-              </span>
-            </button>
-            {!isReading && failed.has(s.id) && (
-              <span
-                className="tag warn"
-                data-tip={failed.get(s.id)!.error}
-                onClick={() => setErrorsOpen(true)}
-              >
-                {failed.get(s.id)!.retry_in_minutes
-                  ? `failed · again in ${failed.get(s.id)!.retry_in_minutes} min`
-                  : "failed last time"}
-              </span>
-            )}
-            {!isReading && (
-              <span className="chat-actions">
-                <ArmedButton
-                  tip="Set it aside without reading it"
-                  onFire={() =>
-                    void setSessionArchived(s.id, true)
-                      .then(refresh)
-                      .then(onChanged)
-                      .catch((e) => setError(String(e)))
-                  }
-                >
-                  <IconArchive />
-                </ArmedButton>
-              </span>
-            )}
-          </div>
-          {d === 1 && opening && <p className="queue-opening">{opening}</p>}
-          {d === 2 &&
-            (conv === undefined || conv === "loading" ? (
-              <p className="queue-opening full">{opening || "Loading…"}</p>
-            ) : (
-              <div className="queue-full">
-                {conv.turns.map((turn) => (
-                  <p key={turn.id} className={`queue-turn ${turn.role}`}>
-                    <span className="queue-role">{turn.role === "user" ? "You" : "AI"}</span>
-                    {turn.segments.map((g) => g.text).join("")}
-                  </p>
-                ))}
-              </div>
-            ))}
-        </div>
-        {isReading && progress?.running && <LivePanel wire={wire} progress={progress} />}
-      </li>
-    );
-  }
+  /* The sheet's own scroller, which the windowed list measures against. */
+  const scroller = useRef<HTMLDivElement | null>(null);
+  /* A row opened out is taller than a folded one, and the window is drawn on
+     the assumption that every row is the same height. One opening is rare and
+     deliberate, so the whole list comes back for as long as it is open. */
+  const anyOpen = useMemo(() => Object.values(depth).some((d) => d > 0), [depth]);
+
+  const row = (s: SessionSummary) => (
+    <li key={s.id} className="queue-item">
+      <Row
+        s={s}
+        depth={depth[s.id] ?? 0}
+        conv={full[s.id]}
+        failed={failed.get(s.id)}
+        onCycle={cycle}
+        onArchive={archive}
+        onShowErrors={setErrorsOpen}
+      />
+    </li>
+  );
 
   return (
     <Sheet onClose={onClose}>
-      <div className="pane-inner">
+      <div className="pane-inner" ref={scroller}>
         <header className="head">
           <button className="btn" onClick={onClose}>
             {t("back")}
@@ -258,23 +269,48 @@ export default function Queue({
           <span className="muted">
             {rows === null ? t("queue_loading") : t("queue_count", { n: rows.length })}
           </span>
+          {empty.length > 0 && (
+            <button
+              className="rail-toggle rail-clear"
+              data-tip={t("rail_no_ideas_tip")}
+              onClick={() => setEmptyOpen(true)}
+            >
+              {t("rail_no_ideas", { n: empty.length })}
+            </button>
+          )}
           {/* Top right, where the eye ends up after reading down the header —
               not under a list that may be longer than the window. */}
-          {rows !== null && rows.length > 0 && (
+          {/* While a read runs, this is where it is stopped. The Read button
+              in the rail brings you here rather than stopping on the spot:
+              the thing you press to start should not also be the thing that
+              throws away two minutes of a model's work in one slip. */}
+          {progress?.running ? (
             <button
-              className="btn btn-send head-end"
-              onClick={() => {
-                if (rows.length >= MANY && !warnMany) {
-                  setWarnMany(true);
-                  return;
-                }
-                onDigest();
-                onClose();
-              }}
+              className="btn danger head-end"
+              disabled={progress.stopping}
+              data-tip="Reading stops after the conversation it is on — never halfway through one"
+              onClick={() => void stopDigest().catch((e) => setError(String(e)))}
             >
-              <IconBook />
-              Read these now
+              {progress.stopping ? t("queue_stopping") : t("queue_stop")}
             </button>
+          ) : (
+            rows !== null &&
+            rows.length > 0 && (
+              <button
+                className="btn btn-send head-end"
+                onClick={() => {
+                  if (rows.length >= MANY && !warnMany) {
+                    setWarnMany(true);
+                    return;
+                  }
+                  onDigest();
+                  onClose();
+                }}
+              >
+                <IconBook />
+                Read these now
+              </button>
+            )
           )}
         </header>
 
@@ -311,7 +347,10 @@ export default function Queue({
                 {progress.last.error === STOPPED_READ ? (
                   <> and was stopped. It is back in the queue, unread.</>
                 ) : progress.last.error ? (
-                  <> and failed.</>
+                  /* That it failed is said on the status bar when it happens,
+                     and why is said below under "Would not read" — a third
+                     copy here only repeats the bad news without the reason. */
+                  <>.</>
                 ) : (
                   <>
                     {" "}
@@ -324,15 +363,39 @@ export default function Queue({
                 )}
               </p>
             ) : (
-              <p className="blurb">Not reading anything.</p>
+              <p className="blurb">{t("queue_idle")}</p>
             )}
           </div>
         )}
 
-        {rows !== null && shown.length === 0 && trouble.length === 0 ? (
+        {/* Static on purpose: no chevron to fold it, no opening to cycle
+            through, nothing to set aside. While a conversation is being read
+            there is nothing useful to do to it, and a control that only ever
+            says no is worse than no control. It shows what is being read and
+            what the model has found so far, and that is all. */}
+        {reading && progress?.running && (
+          <section className="queue-reading" aria-live="polite">
+            <div className="queue-reading-line">
+              <span className="queue-reading-label">{t("queue_reading_now")}</span>
+              <span className="queue-title">{titleOf(reading)}</span>
+              <span className="row-meta">
+                {reading.started_at ? longDate(reading.started_at) : ""} ·{" "}
+                {reading.turn_count} turns
+              </span>
+            </div>
+            {reading.opening.trim() && (
+              <p className="queue-opening">{reading.opening.trim()}</p>
+            )}
+            <LivePanel wire={wire} progress={progress} />
+          </section>
+        )}
+
+        {rows !== null && shown.length === 0 && trouble.length === 0 && !reading ? (
           <p className="empty">{t("queue_empty")}</p>
         ) : (
-          <ul className="queue-list">{shown.map(row)}</ul>
+          <WindowedList scroller={scroller} className="queue-list" list={shown} off={anyOpen}>
+            {(s) => row(s)}
+          </WindowedList>
         )}
 
         {/* At the bottom, where the queue puts them: a conversation that
@@ -386,9 +449,103 @@ export default function Queue({
           </section>
         )}
       </div>
+      {emptyOpen && (
+        <NoIdeas
+          sessions={empty}
+          archived={false}
+          onOpen={(id) => {
+            setEmptyOpen(false);
+            setOpenFile(id);
+          }}
+          onChanged={() => {
+            refreshEmpty();
+            onChanged();
+          }}
+          onClose={() => setEmptyOpen(false)}
+        />
+      )}
+      {openFile !== null && (
+        <Sheet onClose={() => setOpenFile(null)}>
+          <ConversationFile sessionId={openFile} onClose={() => setOpenFile(null)} />
+        </Sheet>
+      )}
     </Sheet>
   );
 }
+
+/**
+ * One waiting conversation. Memoised: while a read runs, the page is redrawn
+ * twice a second, and a queue of a few hundred conversations — some of them
+ * opened out in full — cannot be rebuilt that often and stay usable.
+ */
+const Row = memo(function Row({
+  s,
+  depth,
+  conv,
+  failed,
+  onCycle,
+  onArchive,
+  onShowErrors,
+}: {
+  s: SessionSummary;
+  depth: Depth;
+  conv: ConversationView | "loading" | undefined;
+  /** Why it would not read, when it would not. Absent on the one being read. */
+  failed?: Stalled;
+  onCycle: (id: number) => void;
+  /** Absent while this one is being read: it is too late to set it aside. */
+  onArchive?: (id: number) => void;
+  onShowErrors: (open: boolean) => void;
+}) {
+  const d = depth;
+  const opening = s.opening.trim();
+  return (
+    <div className="queue-body">
+      <div className="queue-line">
+        <button
+          className="queue-toggle"
+          aria-expanded={d > 0}
+          data-tip={DEPTH_TIP[d]}
+          onClick={() => onCycle(s.id)}
+        >
+          <IconChevron className={`queue-chevron d${d}`} />
+          <span className="queue-title">{titleOf(s)}</span>
+          <span className="row-meta">
+            {s.started_at ? longDate(s.started_at) : ""} · {s.turn_count} turns
+          </span>
+        </button>
+        {failed && (
+          <span className="tag warn" data-tip={failed.error} onClick={() => onShowErrors(true)}>
+            {failed.retry_in_minutes
+              ? `failed · again in ${failed.retry_in_minutes} min`
+              : "failed last time"}
+          </span>
+        )}
+        {onArchive && (
+          <span className="chat-actions">
+            <ArmedButton tip="Set it aside without reading it" onFire={() => onArchive(s.id)}>
+              <IconArchive />
+            </ArmedButton>
+          </span>
+        )}
+      </div>
+      {d === 1 && opening && <p className="queue-opening">{opening}</p>}
+      {d === 2 &&
+        (conv === undefined || conv === "loading" ? (
+          <p className="queue-opening full">{opening || "Loading…"}</p>
+        ) : (
+          <div className="queue-full">
+            {conv.turns.map((turn) => (
+              <p key={turn.id} className={`queue-turn ${turn.role}`}>
+                <span className="queue-role">{turn.role === "user" ? "You" : "AI"}</span>
+                {turn.segments.map((g) => g.text).join("")}
+              </p>
+            ))}
+          </div>
+        ))}
+    </div>
+  );
+});
 
 /**
  * Beside the conversation being read: what the model has written so far,

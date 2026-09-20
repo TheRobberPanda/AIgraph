@@ -145,14 +145,16 @@ CREATE TABLE IF NOT EXISTS session_nudges (
     id         INTEGER PRIMARY KEY,
     session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     kind       TEXT NOT NULL CHECK (kind IN ('strong','weak')),
-    text       TEXT NOT NULL
+    text       TEXT NOT NULL,
+    quote      TEXT
 );
 
 CREATE TABLE IF NOT EXISTS nudges (
     id      INTEGER PRIMARY KEY,
     idea_id INTEGER NOT NULL REFERENCES ideas(id) ON DELETE CASCADE,
     kind    TEXT NOT NULL CHECK (kind IN ('strong','weak')),
-    text    TEXT NOT NULL
+    text    TEXT NOT NULL,
+    quote   TEXT
 );
 
 -- `model` matters: vectors from different embedding models are not comparable,
@@ -305,6 +307,16 @@ CREATE INDEX IF NOT EXISTS idx_evidence_turn   ON evidence(turn_id);
 CREATE INDEX IF NOT EXISTS idx_nudges_idea     ON nudges(idea_id);
 CREATE INDEX IF NOT EXISTS idx_answers_idea    ON dispute_answers(idea_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_state  ON sessions(extract_state);
+-- `evidence.session_id` drives every conversation-scoped lookup (the list's
+-- idea counts, deep views, extraction clears and the map's edges). The table
+-- grows with every session, so without this each one scans all of it.
+CREATE INDEX IF NOT EXISTS idx_evidence_session ON evidence(session_id);
+-- `idea_b` has no index of its own: the UNIQUE on (idea_a, idea_b, kind) only
+-- helps lookups that start from `idea_a`, and views read relations both ways.
+CREATE INDEX IF NOT EXISTS idx_relations_idea_b ON relations(idea_b);
+CREATE INDEX IF NOT EXISTS idx_sessions_folder  ON sessions(folder_id);
+CREATE INDEX IF NOT EXISTS idx_rejected_session ON rejected_ideas(session_id);
+CREATE INDEX IF NOT EXISTS idx_ideas_archived   ON ideas(archived);
 "#;
 
 /// Additive migrations for databases created by an earlier build.
@@ -313,6 +325,17 @@ CREATE INDEX IF NOT EXISTS idx_sessions_state  ON sessions(extract_state);
 /// only copy of their thinking lives in this file. Anything that could drop a
 /// column or rewrite rows does not belong here.
 pub fn migrate(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+    let session_cols: Vec<String> = conn
+        .prepare("SELECT name FROM pragma_table_info('sessions')")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    if !session_cols.iter().any(|c| c == "tag") {
+        // A conversation's subject, told while it is being had and re-told when
+        // it is read. Given its own column so it can appear before the ideas do;
+        // the derived list of idea subjects still rides on `SessionSummary.tags`.
+        conn.execute_batch("ALTER TABLE sessions ADD COLUMN tag TEXT NOT NULL DEFAULT '';")?;
+    }
+
     let columns: Vec<String> = conn
         .prepare("SELECT name FROM pragma_table_info('embeddings')")?
         .query_map([], |r| r.get(0))?
@@ -362,6 +385,18 @@ pub fn migrate(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
         )?;
     }
 
+    for table in ["nudges", "session_nudges"] {
+        let cols: Vec<String> = conn
+            .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        if !cols.iter().any(|c| c == "quote") {
+            // The words a note presses on. Nullable: notes made before this
+            // were never asked for them.
+            conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN quote TEXT;"))?;
+        }
+    }
+
     let relation_cols: Vec<String> = conn
         .prepare("SELECT name FROM pragma_table_info('relations')")?
         .query_map([], |r| r.get(0))?
@@ -399,6 +434,16 @@ pub fn migrate(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
              created_at  TEXT NOT NULL
           );
           CREATE INDEX IF NOT EXISTS idx_addenda_idea ON addenda(idea_id);",
+    )?;
+
+    // Indexes added after the first release. `IF NOT EXISTS` makes this
+    // idempotent, so it is safe to run on every open — see `SCHEMA`.
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_evidence_session ON evidence(session_id);
+         CREATE INDEX IF NOT EXISTS idx_relations_idea_b ON relations(idea_b);
+         CREATE INDEX IF NOT EXISTS idx_sessions_folder  ON sessions(folder_id);
+         CREATE INDEX IF NOT EXISTS idx_rejected_session ON rejected_ideas(session_id);
+         CREATE INDEX IF NOT EXISTS idx_ideas_archived   ON ideas(archived);",
     )?;
 
     let session_cols_ai: Vec<String> = conn
@@ -441,6 +486,18 @@ pub fn migrate(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
         // databases, and every write goes through set_session_folder anyway.
         conn.execute_batch(
             "ALTER TABLE sessions ADD COLUMN folder_id INTEGER NOT NULL DEFAULT 1;",
+        )?;
+    }
+    if !session_cols.iter().any(|c| c == "digested_turns") {
+        // How many turns the last read covered. A conversation picked back up
+        // after it was read has more turns than that, and only those are read
+        // next time — what was already read keeps its ideas. Conversations
+        // read before this existed count as read to the end.
+        conn.execute_batch(
+            "ALTER TABLE sessions ADD COLUMN digested_turns INTEGER NOT NULL DEFAULT 0;
+             UPDATE sessions SET digested_turns =
+                 (SELECT COUNT(*) FROM turns t WHERE t.session_id = sessions.id)
+              WHERE extract_state = 'done';",
         )?;
     }
 
@@ -578,6 +635,23 @@ pub fn migrate(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
         // aside, 2 deleted for good — kept as a row so a re-read skips it.
         conn.execute_batch("ALTER TABLE definitions ADD COLUMN binned_at TEXT;")?;
     }
+
+    // Every folder merge, kept for good, so one can be taken apart again
+    // however long ago it was: which conversations and outputs came across.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS folder_merges (
+             id          INTEGER PRIMARY KEY,
+             from_id     INTEGER NOT NULL,
+             from_name   TEXT NOT NULL,
+             into_id     INTEGER NOT NULL,
+             into_name   TEXT NOT NULL,
+             session_ids TEXT NOT NULL,
+             output_ids  TEXT NOT NULL,
+             merged_at   TEXT NOT NULL,
+             undone_at   TEXT,
+             restored_id INTEGER
+         );",
+    )?;
 
     // Root always exists, on a fresh database and on one made before folders.
     conn.execute(

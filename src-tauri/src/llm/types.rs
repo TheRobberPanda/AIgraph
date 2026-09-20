@@ -96,6 +96,11 @@ pub struct Note {
     pub text: String,
     #[serde(default)]
     pub kind: NoteKind,
+    /// The person's own words the note presses on, copied from the
+    /// transcript. Shown beside it so a doubt read away from the conversation
+    /// still says what it is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<String>,
 }
 
 impl NoteKind {

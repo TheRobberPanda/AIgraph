@@ -8,6 +8,8 @@ export type LocalKind =
   | "embedded"
   | "anthropic"
   | "claudecli"
+  | "codex"
+  | "geminicli"
   | "openrouter";
 
 export interface Turn {
@@ -132,6 +134,15 @@ export interface SentReply {
   /** The model would not answer with reasoning off, so the backend switched
    *  the setting on and asked again. Missing from an older backend. */
   reasoning_on?: boolean;
+  /** A working name and subject for the live conversation, if just settled. */
+  title?: string;
+  tag?: string;
+}
+
+/** A working name and subject the backend settled for the live conversation. */
+export interface SessionAnnotation {
+  title?: string;
+  tag?: string;
 }
 
 /**
@@ -224,8 +235,15 @@ export interface SessionSummary {
   tags: string[];
   opening: string;
   title: string;
+  /** The conversation's own subject, set while it was had and re-told by the
+   *  digest. Shown small inside the title. */
+  tag: string;
   archived: boolean;
   folder_id: number;
+  /** Turns the last read covered; fewer than `turn_count` once continued. */
+  digested_turns: number;
+  /** Characters said across every turn. */
+  text_chars: number;
 }
 
 /** Archive the current session and clear the stream. Returns null if nothing was said. */
@@ -238,21 +256,49 @@ export function listSessions(folder?: number | null): Promise<SessionSummary[]> 
   return invoke<SessionSummary[]>("list_sessions", { folder: folder ?? null });
 }
 
+const SESSIONS_EVENT = "aigraph:sessions";
+
+/** Tells every open list that a conversation changed, whoever changed it — the
+ *  rail, the graph, the helper, the trash. */
+function sessionsChanged<T>(p: Promise<T>): Promise<T> {
+  return p.then((v) => {
+    window.dispatchEvent(new Event(SESSIONS_EVENT));
+    return v;
+  });
+}
+
+export function onSessionsChanged(f: () => void): () => void {
+  window.addEventListener(SESSIONS_EVENT, f);
+  return () => window.removeEventListener(SESSIONS_EVENT, f);
+}
+
 export function renameSession(sessionId: number, title: string): Promise<void> {
-  return invoke("rename_session", { sessionId, title });
+  return sessionsChanged(invoke("rename_session", { sessionId, title }));
 }
 
 export function setSessionArchived(sessionId: number, archived: boolean): Promise<void> {
-  return invoke("set_session_archived", { sessionId, archived });
+  return sessionsChanged(invoke("set_session_archived", { sessionId, archived }));
+}
+
+/** Give a conversation its one tag by hand, from the rail's tag picker. */
+export function setSessionTag(sessionId: number, tag: string): Promise<void> {
+  return sessionsChanged(invoke("set_session_tag", { sessionId, tag }));
 }
 
 export function deleteSession(sessionId: number): Promise<void> {
-  return invoke("delete_session", { sessionId });
+  return sessionsChanged(invoke("delete_session", { sessionId }));
 }
 
 /** Fires when a session is archived — including by idle timeout, with no user action. */
 export function onArchived(cb: (a: Archived) => void): Promise<UnlistenFn> {
   return listen<Archived>("session:archived", (e) => cb(e.payload));
+}
+
+/** The live conversation's working title and subject, as it is being had. */
+export function onSessionAnnotation(
+  cb: (a: SessionAnnotation) => void,
+): Promise<UnlistenFn> {
+  return listen<SessionAnnotation>("session:annotation", (e) => cb(e.payload));
 }
 
 

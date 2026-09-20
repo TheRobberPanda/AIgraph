@@ -19,6 +19,9 @@ export default function Source({
 }) {
   const [view, setView] = useState<SourceView | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Only a press that started on the wash closes it; releasing a drag or a
+  // text selection out there does not.
+  const downOnWash = useRef(false);
   const markRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
@@ -39,7 +42,13 @@ export default function Source({
   }, [onClose]);
 
   return (
-    <div className="source-backdrop" onClick={onClose}>
+    <div
+      className="source-backdrop"
+      onMouseDown={(e) => { downOnWash.current = e.target === e.currentTarget; }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget && downOnWash.current) onClose();
+      }}
+    >
       <div className="source" onClick={(e) => e.stopPropagation()}>
         <header>
           <div>

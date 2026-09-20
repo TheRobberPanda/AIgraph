@@ -1,7 +1,7 @@
 import { memo } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { markNamedIdeas, markRecall, RECALL_SCHEME, withKeptMarkers } from "../lib/recall";
+import { markEchoedIdeas, markNamedIdeas, markRecall, RECALL_SCHEME, withKeptMarkers } from "../lib/recall";
 import { useIdeaTitles } from "../lib/ideaTitles";
 import RecallHighlight from "./RecallHighlight";
 
@@ -44,7 +44,7 @@ function Markdown({ children }: { children: string }) {
   return (
     <div className="md">
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={components} urlTransform={urlTransform}>
-        {markRecall(markNamedIdeas(withKeptMarkers(children), titles))}
+        {markRecall(markEchoedIdeas(markNamedIdeas(withKeptMarkers(children), titles), titles))}
       </ReactMarkdown>
     </div>
   );

@@ -20,7 +20,7 @@ import { IconPlay, IconStop } from "./Icons";
  * reasoning against output, with no words.
  */
 /** Seconds of history the strip shows. */
-const STRIP = 90;
+const STRIP = 45;
 
 /**
  * The debug log's chart stretched long and thin: what the model spent on
@@ -68,10 +68,13 @@ function WireStrip() {
 export default function Vitals({
   onChanged,
   embedded = true,
+  only,
 }: {
   onChanged?: () => void;
   /** Only the embedded model has an engine here to start and stop. */
   embedded?: boolean;
+  /** Draw just the engine switch or just the activity strip. */
+  only?: "run" | "activity";
 }) {
   const [open, setOpen] = useState(false);
   const [engine, setEngine] = useState<EmbeddedStatus | null>(null);
@@ -80,12 +83,12 @@ export default function Vitals({
   // difference between "slow" and "not running", and hunting for it in a tab
   // is the wrong moment to be navigating.
   useEffect(() => {
-    if (!embedded) return;
+    if (!embedded || only === "activity") return;
     const check = () => void embeddedStatus().then(setEngine).catch(() => {});
     check();
     const id = setInterval(check, 4000);
     return () => clearInterval(id);
-  }, [embedded]);
+  }, [embedded, only]);
 
   async function toggle() {
     setBusy(true);
@@ -101,7 +104,7 @@ export default function Vitals({
     }
   }
 
-  const run = embedded && (
+  const run = embedded && only !== "activity" && (
     <button
       className={busy ? "status-toggle busy" : engine?.running ? "status-toggle on" : "status-toggle"}
       disabled={busy || !engine?.model_ready}
@@ -119,6 +122,8 @@ export default function Vitals({
     </button>
   );
 
+  if (only === "run") return <>{run}</>;
+
   if (!open) {
     return (
       <>
@@ -128,7 +133,7 @@ export default function Vitals({
           data-tip="Show what the model is doing right now — for working out why something is slow"
           onClick={() => setOpen(true)}
         >
-          show progress
+          show activity
         </button>
       </>
     );
@@ -139,7 +144,7 @@ export default function Vitals({
       {run}
     <button
       className="status-toggle on vitals"
-      data-tip="Reasoning (gold) against output, last 90 seconds — click to hide"
+      data-tip="Reasoning (gold) against output, last 45 seconds — click to hide"
       onClick={() => setOpen(false)}
     >
       <WireStrip />

@@ -32,6 +32,15 @@ impl Ticket {
     pub fn cancelled(&self) -> bool {
         self.0 <= STOP_UP_TO.load(Ordering::SeqCst)
     }
+
+    /// Resolves once this generation is told to stop. Raced against the next
+    /// frame: checking only when a frame arrives meant a stream that had gone
+    /// quiet — answer written, connection left open — never heard Stop.
+    pub async fn stopped(&self) {
+        while !self.cancelled() {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
 }
 
 /// Take a ticket. Called at the top of every stream.

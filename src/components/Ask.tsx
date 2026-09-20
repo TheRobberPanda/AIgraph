@@ -11,7 +11,7 @@ import { useUndoable } from "../lib/undo";
 import Markdown from "./Markdown";
 import Select from "./Select";
 import { longDate } from "../lib/format";
-import { IconClose, IconPlus, IconSend, IconStop } from "./Icons";
+import { IconClose, IconFolder, IconPencil, IconPlus, IconSend, IconStop } from "./Icons";
 
 interface Turn {
   asked: string;
@@ -52,6 +52,70 @@ function storeAsked(list: Asked[]) {
   }
 }
 
+/**
+ * What the page is in the middle of, kept outside it. Leaving for another tab
+ * unmounts the page; a question still being answered carries on, and coming
+ * back shows it where it was rather than an empty page.
+ */
+const kept = new Map<string, unknown>();
+const watchers = new Map<string, Set<() => void>>();
+
+function useKept<T>(key: string, init: () => T): [T, (v: T | ((prev: T) => T)) => void] {
+  if (!kept.has(key)) kept.set(key, init());
+  const [, redraw] = useState(0);
+  useEffect(() => {
+    const again = () => redraw((n) => n + 1);
+    let set = watchers.get(key);
+    if (!set) watchers.set(key, (set = new Set()));
+    set.add(again);
+    return () => {
+      set.delete(again);
+    };
+  }, [key]);
+  const put = useCallback(
+    (v: T | ((prev: T) => T)) => {
+      const next = typeof v === "function" ? (v as (prev: T) => T)(kept.get(key) as T) : v;
+      kept.set(key, next);
+      watchers.get(key)?.forEach((f) => f());
+    },
+    [key],
+  );
+  return [kept.get(key) as T, put];
+}
+
+/** When anything last came back, for noticing a model that has gone quiet. */
+const lastChunk = { current: 0 };
+/** Whether this question has had anything back yet. A local model reading a
+ *  long folder sends nothing for minutes while it prefills, and is not stalled. */
+const firstChunk = { current: false };
+/** Bumped per question, and on giving up — a request let go of can still
+ *  settle later, and must not touch the page when it does. */
+const exchange = { current: 0 };
+/** Which folder the kept thread and material belong to. */
+const loadedFor: { current: number | null | undefined } = { current: undefined };
+
+/** Streamed text lands in the kept thread whether or not the page is shown,
+ *  so the listener is started once and never let go. */
+let listening = false;
+function listenForTokens() {
+  if (listening) return;
+  listening = true;
+  void onAskToken((text) => {
+    lastChunk.current = Date.now();
+    firstChunk.current = true;
+    const t = (kept.get("thread") as Turn[] | undefined) ?? [];
+    if (t.length === 0) return;
+    const next = [...t];
+    next[next.length - 1] = { ...next[next.length - 1], answer: next[next.length - 1].answer + text };
+    kept.set("thread", next);
+    watchers.get("thread")?.forEach((f) => f());
+  });
+  void onAskReasoning(() => {
+    lastChunk.current = Date.now();
+    firstChunk.current = true;
+  });
+}
+
 /** The folder picker's value for "every folder at once". */
 const ALL = "all";
 
@@ -64,20 +128,26 @@ const ALL = "all";
  * The folder is chosen on the page rather than taken from the one being
  * worked in, because the question is often about somewhere else.
  */
-export default function Ask({ initialFolder }: { initialFolder: number }) {
-  const [folder, setFolder] = useState<number | null>(initialFolder);
+export default function Ask({ initialFolder, local }: { initialFolder: number; local: boolean }) {
+  const [folder, setFolder] = useKept<number | null>("folder", () => initialFolder);
   const [folders, setFolders] = useState<Folder[]>([]);
-  const [packed, setPacked] = useState<Packed | null>(null);
+  const [packed, setPacked] = useKept<Packed | null>("packed", () => null);
   const [presets, setPresets] = useState<Preset[]>([]);
-  const [thread, setThread] = useState<Turn[]>([]);
+  const [thread, setThread] = useKept<Turn[]>("thread", () => []);
   const [draft, setDraft] = useRememberedText("draft.ask");
   const undoDraft = useUndoable(draft, setDraft);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useKept("busy", () => false);
+  const [error, setError] = useKept<string | null>("error", () => null);
   const failed = useRef<string | null>(null);
   /** Writing a new question to keep as a button, or removing old ones. */
   const [adding, setAdding] = useState(false);
-  const [editing, setEditing] = useState(false);
+  /** The preset being edited (its name and prompt), when one is. */
+  const [editing, setEditing] = useState<Preset | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editPrompt, setEditPrompt] = useState("");
+  /** The "Preset" dropdown: which preset questions hide behind it. */
+  const [presetOpen, setPresetOpen] = useState(false);
+  const presetRef = useRef<HTMLDivElement>(null);
   const [newName, setNewName] = useState("");
   const [newPrompt, setNewPrompt] = useRememberedText("draft.ask.newPrompt");
   const endRef = useRef<HTMLDivElement>(null);
@@ -89,11 +159,6 @@ export default function Ask({ initialFolder }: { initialFolder: number }) {
   /** The folder, as the ask callback sees it when the answer lands. */
   const folderRef = useRef(folder);
   folderRef.current = folder;
-  /** When anything last came back, for noticing a model that has gone quiet. */
-  const lastChunk = useRef(0);
-  /** Bumped per question, and on giving up — a request let go of can still
-   *  settle later, and must not touch the page when it does. */
-  const exchange = useRef(0);
 
   useEffect(() => {
     void listFolders().then(setFolders).catch(() => {});
@@ -104,9 +169,26 @@ export default function Ask({ initialFolder }: { initialFolder: number }) {
     };
   }, []);
 
+  useEffect(() => {
+    if (!presetOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (presetRef.current && !presetRef.current.contains(e.target as Node)) setPresetOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setPresetOpen(false);
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [presetOpen]);
+
   // A different folder is different material, so the answers about the last
   // one go with it.
   useEffect(() => {
+    // Back from another tab: the same folder, so what was there stays.
+    if (loadedFor.current === folder) return;
+    loadedFor.current = folder;
     setPacked(null);
     const back = restoring.current;
     restoring.current = null;
@@ -117,24 +199,7 @@ export default function Ask({ initialFolder }: { initialFolder: number }) {
       .catch((e) => setError(String(e)));
   }, [folder]);
 
-  useEffect(() => {
-    const p = onAskToken((text) => {
-      lastChunk.current = Date.now();
-      setThread((t) => {
-        if (t.length === 0) return t;
-        const next = [...t];
-        next[next.length - 1] = { ...next[next.length - 1], answer: next[next.length - 1].answer + text };
-        return next;
-      });
-    });
-    const r = onAskReasoning(() => {
-      lastChunk.current = Date.now();
-    });
-    return () => {
-      void p.then((un) => un());
-      void r.then((un) => un());
-    };
-  }, []);
+  useEffect(listenForTokens, [setThread]);
 
   // A model that has gone silent — a local server that died, a request lost
   // on the way — would otherwise leave the page waiting with the box locked.
@@ -142,6 +207,7 @@ export default function Ask({ initialFolder }: { initialFolder: number }) {
     if (!busy) return;
     const id = setInterval(() => {
       if (Date.now() - lastChunk.current < STALL_MS) return;
+      if (local && !firstChunk.current) return;
       exchange.current++;
       void stopGeneration().catch(() => {});
       setBusy(false);
@@ -149,7 +215,7 @@ export default function Ask({ initialFolder }: { initialFolder: number }) {
       setError("The model stopped answering, so the wait was called off. Ask again to retry.");
     }, 1000);
     return () => clearInterval(id);
-  }, [busy]);
+  }, [busy, local]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -160,6 +226,7 @@ export default function Ask({ initialFolder }: { initialFolder: number }) {
     if (!text) return;
     const mine = ++exchange.current;
     lastChunk.current = Date.now();
+    firstChunk.current = false;
     setError(null);
     setBusy(true);
     setDraft("");
@@ -226,6 +293,16 @@ export default function Ask({ initialFolder }: { initialFolder: number }) {
     setNewPrompt("");
   }
 
+  async function saveEditPreset() {
+    const name = editName.trim();
+    const prompt = editPrompt.trim();
+    if (!editing || !name || !prompt) return;
+    await savePresets(
+      presets.map((p) => (p.id === editing.id ? { ...p, name, prompt } : p)),
+    );
+    setEditing(null);
+  }
+
   const options = [
     { value: ALL, label: "Every folder" },
     ...folders.map((f) => ({
@@ -248,59 +325,92 @@ export default function Ask({ initialFolder }: { initialFolder: number }) {
         <Select
           value={folder === null ? ALL : String(folder)}
           options={options}
+          icon={<IconFolder />}
           tip="Which conversations the question is asked of"
           onChange={(v) => setFolder(v === ALL ? null : Number(v))}
         />
+        {/* The kept questions hide behind this until wanted, so the folder bar
+            is only the folder. Clicking one asks it straight away. */}
+        <div className="pick ask-preset-pick" ref={presetRef}>
+          <button
+            className={presetOpen ? "pick-head open" : "pick-head"}
+            onClick={() => setPresetOpen((o) => !o)}
+            aria-haspopup="listbox"
+            aria-expanded={presetOpen}
+            data-tip="A question you have kept — ask it again, whole"
+          >
+            <span className="pick-label">{presets.length === 0 ? "Presets" : `Presets (${presets.length})`}</span>
+            <span className="pick-caret" aria-hidden="true" />
+          </button>
+          {presetOpen && (
+            <ul className="pick-list ask-preset-list" role="listbox">
+              {presets.length === 0 && (
+                <li className="muted ask-preset-empty">No saved questions yet.</li>
+              )}
+              {presets.map((p) => (
+                <li key={p.id} className="ask-preset">
+                  <button
+                    className="pick-option"
+                    role="option"
+                    disabled={busy || !packed || empty}
+                    data-tip={p.prompt}
+                    onClick={() => {
+                      setPresetOpen(false);
+                      setAdding(false);
+                      void ask(p.prompt);
+                    }}
+                  >
+                    <span className="pick-label">{p.name}</span>
+                  </button>
+                  <button
+                    className="icon-btn ask-preset-remove"
+                    data-tip="Edit this question"
+                    aria-label={`Edit ${p.name}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPresetOpen(false);
+                      setAdding(false);
+                      setEditing(p);
+                      setEditName(p.name);
+                      setEditPrompt(p.prompt);
+                    }}
+                  >
+                    <IconPencil />
+                  </button>
+                  <button
+                    className="icon-btn ask-preset-remove"
+                    data-tip="Remove this question"
+                    aria-label={`Remove ${p.name}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void savePresets(presets.filter((x) => x.id !== p.id));
+                    }}
+                  >
+                    <IconClose />
+                  </button>
+                </li>
+              ))}
+              <li>
+                <button
+                  className="pick-option ask-preset-new"
+                  onClick={() => {
+                    setPresetOpen(false);
+                    setEditing(null);
+                    setAdding((v) => !v);
+                  }}
+                >
+                  <IconPlus />
+                  <span className="pick-label">Keep a new question</span>
+                </button>
+              </li>
+            </ul>
+          )}
+        </div>
         {packed && (
           <span className="row-meta">
             {packed.conversations} {packed.conversations === 1 ? "conversation" : "conversations"}
             {packed.dropped > 0 && ` · ${packed.dropped} too old to fit`}
           </span>
-        )}
-      </div>
-
-      <div className="make-presets ask-presets">
-        {presets.map((p) => (
-          <span key={p.id} className="ask-preset">
-            <button
-              className="btn"
-              disabled={busy || !packed || empty}
-              data-tip={p.prompt}
-              onClick={() => void ask(p.prompt)}
-            >
-              {p.name}
-            </button>
-            {editing && (
-              <button
-                className="icon-btn ask-preset-remove"
-                data-tip="Remove this question"
-                onClick={() => void savePresets(presets.filter((x) => x.id !== p.id))}
-              >
-                <IconClose />
-              </button>
-            )}
-          </span>
-        ))}
-        <button
-          className={adding ? "icon-btn on" : "icon-btn"}
-          data-tip={adding ? "Cancel" : "Keep a question as a button"}
-          onClick={() => {
-            setEditing(false);
-            setAdding((v) => !v);
-          }}
-        >
-          <IconPlus />
-        </button>
-        {presets.length > 0 && (
-          <button
-            className={editing ? "btn subtle on" : "btn subtle"}
-            onClick={() => {
-              setAdding(false);
-              setEditing((v) => !v);
-            }}
-          >
-            {editing ? "Done" : "Edit"}
-          </button>
         )}
       </div>
 
@@ -326,6 +436,36 @@ export default function Ask({ initialFolder }: { initialFolder: number }) {
               onClick={() => void addPreset()}
             >
               Keep it
+            </button>
+          </div>
+        </div>
+      )}
+
+      {editing && (
+        <div className="make-new">
+          <input
+            className="field"
+            placeholder="What the button says — “Who do I keep mentioning?”"
+            value={editName}
+            onChange={(e) => setEditName(e.target.value)}
+          />
+          <textarea
+            className="field preset-prompt"
+            rows={3}
+            placeholder="The question itself, in full."
+            value={editPrompt}
+            onChange={(e) => setEditPrompt(e.target.value)}
+          />
+          <div className="row">
+            <button
+              className="btn"
+              disabled={!editName.trim() || !editPrompt.trim()}
+              onClick={() => void saveEditPreset()}
+            >
+              Save
+            </button>
+            <button className="btn subtle" onClick={() => setEditing(null)}>
+              Cancel
             </button>
           </div>
         </div>

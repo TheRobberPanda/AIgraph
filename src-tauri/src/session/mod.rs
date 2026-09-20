@@ -31,12 +31,23 @@ pub struct ActiveSession {
     pub started_at: DateTime<Utc>,
     pub last_activity: DateTime<Utc>,
     pub model: String,
+    /// A working name, written from the first message so it is there while the
+    /// conversation is still being had. `None` until it has one.
+    pub title: Option<String>,
+    /// The conversation's subject, told while it is being had.
+    pub tag: Option<String>,
 }
 
 impl ActiveSession {
     pub fn new(model: impl Into<String>) -> Self {
         let now = Utc::now();
-        Self { started_at: now, last_activity: now, model: model.into() }
+        Self {
+            started_at: now,
+            last_activity: now,
+            model: model.into(),
+            title: None,
+            tag: None,
+        }
     }
 
     pub fn touch(&mut self) {

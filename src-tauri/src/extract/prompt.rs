@@ -21,7 +21,8 @@ pub fn json_schema() -> serde_json::Value {
                     "required": ["text", "kind"],
                     "properties": {
                         "text": { "type": "string" },
-                        "kind": { "type": "string", "enum": ["supports", "questions"] }
+                        "kind": { "type": "string", "enum": ["supports", "questions"] },
+                        "quote": { "type": "string" }
                     }
                 }
             }
@@ -245,11 +246,26 @@ genuinely load-bearing. It is not a critique quota.
   perhaps"), no academic throat-clearing ("one could argue that"). Say the
   problem directly.
 - Same rule as above: no "the user", no "the speaker", in a note's text either.
+- Give a "questions" note a "quote": the few words from a USER line it presses
+  on, copied exactly, never paraphrased or translated. A note is read away from
+  the conversation, and the quote is what says which words it is about.
 
 ## Other rules
 
 - Record the ideas that carry weight. A ten-minute stretch of thinking usually
   holds three to seven, not thirty. Skip pleasantries and logistics.
+- **Only what was actually asserted.** An idea is a position the USER lines
+  take — something they say is true, should be, or they believe. A bare
+  question is not a position: "What is it like to catch a shooting star?"
+  asserts nothing, so it yields no idea. Neither does a greeting, a request,
+  or a single line with no stance in it. Never read a stance into words that
+  do not state one — no "treats X as if…", no "implies that…", no guessing
+  what they meant or were hinting at.
+- **Fewer is better than invented.** Few words, few ideas: a line or two of
+  USER text holds at most one, and usually none. When in doubt, leave it out.
+  An empty list is the correct answer for a short or question-only transcript.
+- Never write about the answer, the reply, or what has or has not been
+  explained yet. Only the USER lines' own thinking counts.
 - Merge restatements of one idea into a single entry.
 - Where a view was revised mid-conversation, record the idea as it was LEFT, and
   quote the revision rather than the first version.
@@ -460,11 +476,15 @@ fn lenient(v: &serde_json::Value) -> Option<Extracted> {
 fn notes_from(v: Option<&serde_json::Value>) -> Vec<Note> {
     use serde_json::Value;
     let one = |n: &Value| -> Option<Note> {
-        let (text, kind) = match n {
-            Value::String(s) => (s.trim().to_string(), None),
+        let (text, kind, quote) = match n {
+            Value::String(s) => (s.trim().to_string(), None, None),
             Value::Object(o) => (
                 o.get("text").and_then(|t| t.as_str()).unwrap_or("").trim().to_string(),
                 o.get("kind").cloned(),
+                o.get("quote")
+                    .and_then(|q| q.as_str())
+                    .map(|q| q.trim().to_string())
+                    .filter(|q| !q.is_empty()),
             ),
             _ => return None,
         };
@@ -472,7 +492,7 @@ fn notes_from(v: Option<&serde_json::Value>) -> Vec<Note> {
             return None;
         }
         let kind = kind.and_then(|k| serde_json::from_value(k).ok()).unwrap_or_default();
-        Some(Note { text, kind })
+        Some(Note { text, kind, quote })
     };
     match v {
         Some(Value::Array(a)) => a.iter().filter_map(one).collect(),

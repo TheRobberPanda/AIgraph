@@ -40,7 +40,10 @@ export function useIdeaTitles(text: string): Map<string, number> {
   }, []);
   useEffect(() => {
     const bold = [...text.matchAll(/\*\*([^*\n]+)\*\*/g)];
-    if (bold.length && (loadedAt === 0 || bold.some((b) => !titles.has(titleKey(b[1]))))) refresh();
+    // A paraphrased idea has no bold to go by, so a reply that points back
+    // at all is reason enough to load them the first time.
+    if (loadedAt === 0 && /\b(?:earlier|before|previously|you recorded|you wrote|you said)\b/i.test(text)) refresh();
+    else if (bold.length && (loadedAt === 0 || bold.some((b) => !titles.has(titleKey(b[1]))))) refresh();
   }, [text]);
   return titles;
 }

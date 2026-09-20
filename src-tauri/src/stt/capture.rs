@@ -55,7 +55,28 @@ impl Dictation {
             // session. Reporting at the end would block `start` for the whole
             // timeout on the success path.
             let reporter = ready_tx.clone();
-            if let Err(e) = run(paths, stop_rx, on_event.clone(), ready_tx) {
+            // The audio backend is other people's C: cpal's WASAPI path panics
+            // on a device Windows will not hand over — an input the user has
+            // denied the app, or one unplugged mid-session — and a panic that
+            // escapes this thread takes the window with it. Caught here it is
+            // an error message in the composer instead.
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run(paths, stop_rx, on_event.clone(), ready_tx)
+            }));
+            let failed = match outcome {
+                Ok(Ok(())) => None,
+                Ok(Err(e)) => Some(e),
+                Err(panic) => {
+                    let what = panic
+                        .downcast_ref::<&str>()
+                        .map(|s| (*s).to_string())
+                        .or_else(|| panic.downcast_ref::<String>().cloned())
+                        .unwrap_or_else(|| "the audio backend stopped unexpectedly".into());
+                    tracing::error!(%what, "dictation thread panicked");
+                    Some(SttError::Audio(what))
+                }
+            };
+            if let Some(e) = failed {
                 let msg = e.to_string();
                 // If nobody is waiting any more, the UI still needs to know.
                 if reporter.send(Err(e)).is_err() {
@@ -100,6 +121,12 @@ fn run(
     on_event: Arc<dyn Fn(Event) + Send + Sync>,
     ready: Sender<Result<(), SttError>>,
 ) -> Result<(), SttError> {
+    // sherpa-onnx does not return an error for a model file it cannot read: it
+    // logs and calls `exit`, which no amount of catching on this side can turn
+    // back into a message. So check the files ourselves first. A download that
+    // was interrupted, or one file of five deleted, leaves exactly this.
+    check_readable(&paths)?;
+
     let mut recognizer = Parakeet::load(&paths)?;
 
     let mut vad = SileroVad::new(
@@ -225,6 +252,36 @@ fn run(
     }
 
     drop(stream);
+    Ok(())
+}
+
+/// Every model file present and non-empty.
+///
+/// Emptiness matters as much as absence: a download that ran out of disk leaves
+/// a file of the right name and zero bytes, which passes an `exists` check and
+/// then takes the process down inside the recognizer.
+fn check_readable(paths: &ModelPaths) -> Result<(), SttError> {
+    for (file, what) in [
+        (&paths.encoder, "encoder"),
+        (&paths.decoder, "decoder"),
+        (&paths.joiner, "joiner"),
+        (&paths.tokens, "tokens"),
+        (&paths.vad, "voice detector"),
+    ] {
+        match std::fs::metadata(file) {
+            Ok(m) if m.len() > 0 => {}
+            Ok(_) => {
+                return Err(SttError::Recognizer(format!(
+                    "the speech model's {what} is empty — download it again"
+                )))
+            }
+            Err(e) => {
+                return Err(SttError::Recognizer(format!(
+                    "the speech model's {what} could not be read: {e}"
+                )))
+            }
+        }
+    }
     Ok(())
 }
 

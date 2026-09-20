@@ -57,7 +57,15 @@ export function switchVariant(turns: Turn[], at: number, pick: number): Turn[] {
   ];
 }
 
-/** Every branch not on screen, flattened for the backend. Parents come first. */
+/**
+ * Every branch not on screen, flattened for the backend. Parents come first.
+ *
+ * `from` counts messages, not turns: the backend's copy (and `graftForks`)
+ * has no empty answers, so a screen index past one pointed at the wrong turn
+ * and the fork was lost. A fork's own first turn is kept even when empty —
+ * without it the fork had no messages, was dropped, and every later fork's
+ * `parent` pointed one off.
+ */
 export function collectForks(turns: Turn[]): Fork[] {
   const out: Fork[] = [];
   const walk = (branch: Turn[], start: number, parent: number | null) => {
@@ -67,7 +75,12 @@ export function collectForks(turns: Turn[]): Fork[] {
       t.variants.forEach((_, k) => {
         if (k === (t.variant ?? 0)) return;
         const other = switchVariant(branch, i, k);
-        out.push({ parent, from: i, messages: pathMessages(other.slice(i)) });
+        const head = other[i];
+        out.push({
+          parent,
+          from: pathMessages(other.slice(0, i)).length,
+          messages: [{ role: head.role, content: head.content }, ...pathMessages(other.slice(i + 1))],
+        });
         walk(other, i + 1, out.length - 1);
       });
     }
@@ -80,12 +93,22 @@ export function collectForks(turns: Turn[]): Fork[] {
 export function graftForks(main: Turn[], forks: Fork[]): Turn[] {
   const root = main.map((t) => ({ ...t }));
   const branches: Turn[][] = [];
+  // Each branch's own turns, as its variant holds them.
+  const tails: Turn[][] = [];
   for (const f of forks) {
     const parent = f.parent === null ? root : branches[f.parent];
-    const host = parent?.[f.from];
     const [head, ...rest] = f.messages;
+    // An empty answer was never kept, so its forks have nothing to hang on:
+    // it comes back empty rather than taking them with it.
+    if (parent && head && parent[f.from]?.role !== head.role && f.from <= parent.length) {
+      const empty: Turn = { role: head.role, content: "" };
+      parent.splice(f.from, 0, empty);
+      if (f.parent !== null) tails[f.parent]?.splice(f.from - forks[f.parent].from - 1, 0, empty);
+    }
+    const host = parent?.[f.from];
     if (!host || !head) {
       branches.push([]);
+      tails.push([]);
       continue;
     }
     const tail: Turn[] = rest.map((m) => ({ role: m.role, content: m.content }));
@@ -101,6 +124,7 @@ export function graftForks(main: Turn[], forks: Fork[]): Turn[] {
       variant: host.variants.length - 1,
     };
     branches.push([...parent.slice(0, f.from), turn, ...tail]);
+    tails.push(tail);
   }
   return root;
 }

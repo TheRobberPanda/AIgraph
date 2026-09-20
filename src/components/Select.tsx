@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 export interface Option {
   value: string;
@@ -23,12 +23,15 @@ export default function Select({
   onChange,
   placeholder,
   tip,
+  icon,
 }: {
   value: string;
   options: Option[];
   onChange: (value: string) => void;
   placeholder?: string;
   tip?: string;
+  /** A leading icon, drawn before the chosen label (e.g. a folder). */
+  icon?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -64,6 +67,7 @@ export default function Select({
             aria-hidden="true"
           />
         )}
+        {icon && <span className="pick-icon" aria-hidden="true">{icon}</span>}
         <span className="pick-label">{chosen?.label ?? placeholder ?? "Choose"}</span>
         <span className="pick-caret" aria-hidden="true" />
       </button>

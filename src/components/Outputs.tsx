@@ -1,5 +1,6 @@
 import { useRememberedText } from "../lib/remembered";
 import {
+  memo,
   useCallback,
   useEffect,
   useRef,
@@ -51,7 +52,7 @@ import { IconClose, IconMaximize, IconSend, IconStop } from "./Icons";
  * opening page; the same parse the file writers use, so the thumbnail and the
  * file cannot disagree.
  */
-export function DocThumb({
+export const DocThumb = memo(function DocThumb({
   content,
   format,
   title,
@@ -91,7 +92,7 @@ export function DocThumb({
       )}
     </span>
   );
-}
+});
 
 /** One file a model's export command wrote, named and openable. */
 export function ExportFiles({ files }: { files: ExportedFile[] }) {

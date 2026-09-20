@@ -104,12 +104,34 @@ export function IconChats(props: SVGProps<SVGSVGElement>) {
   );
 }
 
+/** Lines with bullets down the left — a list of conversations. */
+export function IconList(props: SVGProps<SVGSVGElement>) {
+  return (
+    <Base {...props}>
+      <path d="M8 6h12M8 12h12M8 18h12" />
+      <path d="M4 6v.01M4 12v.01M4 18v.01" />
+    </Base>
+  );
+}
+
 /** A small chip — Models. */
 export function IconModels(props: SVGProps<SVGSVGElement>) {
   return (
     <Base {...props}>
       <rect x="6" y="6" width="12" height="12" rx="1.5" />
       <path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3" />
+    </Base>
+  );
+}
+
+/** A brain — the model picker. */
+export function IconBrain(props: SVGProps<SVGSVGElement>) {
+  return (
+    <Base {...props}>
+      <path d="M12 5a2.5 2.5 0 0 0-2.5 2.5v9A2.5 2.5 0 0 0 12 19a2.5 2.5 0 0 0 2.5-2.5v-9A2.5 2.5 0 0 0 12 5z" />
+      <path d="M9.5 7.5H9a3 3 0 0 0-3 3c0 1.1.6 2.1 1.5 2.6M7.5 13.1A3 3 0 0 0 9 18.5h.5" />
+      <path d="M14.5 7.5h.5a3 3 0 0 1 3 3c0 1.1-.6 2.1-1.5 2.6M16.5 13.1A3 3 0 0 1 15 18.5h-.5" />
+      <path d="M12 5v14" />
     </Base>
   );
 }
@@ -129,6 +151,15 @@ export function IconCloud(props: SVGProps<SVGSVGElement>) {
   return (
     <Base {...props}>
       <path d="M7 18h10.5a4 4 0 0 0 .6-7.95A6 6 0 0 0 6.4 9.2 4.5 4.5 0 0 0 7 18Z" />
+    </Base>
+  );
+}
+
+/** A plug — agents connected over MCP. */
+export function IconPlug(props: SVGProps<SVGSVGElement>) {
+  return (
+    <Base {...props}>
+      <path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0V8ZM12 17v4" />
     </Base>
   );
 }
@@ -273,15 +304,14 @@ export function IconChevron(props: SVGProps<SVGSVGElement>) {
   );
 }
 
-/** An arrow — pick this conversation back up and carry on in it.
- *
- * It used to be the rewind icon, which says the opposite of what the action
- * does: continuing only ever appends, and nothing goes backwards. */
-export function IconArrowRight(props: SVGProps<SVGSVGElement>) {
+/** An arrow pointing up — opening a conversation to read it on its own, lifted
+ *  out of the rail. Up rather than right because nothing moves forward here:
+ *  the conversation is being raised to look at, not continued. */
+export function IconArrowUp(props: SVGProps<SVGSVGElement>) {
   return (
     <Base width="14" height="14" {...props}>
-      <path d="M4 12h15" />
-      <path d="M13 6l6 6-6 6" />
+      <path d="M12 19V4" />
+      <path d="M6 10l6-6 6 6" />
     </Base>
   );
 }
@@ -443,5 +473,78 @@ export function IconUpload(props: SVGProps<SVGSVGElement>) {
       <path d="M4.5 6.5 8 3l3.5 3.5" />
       <path d="M2.5 13.5h11" />
     </svg>
+  );
+}
+
+/** A dollar sign — what the credit has gone on. */
+export function IconDollar(props: SVGProps<SVGSVGElement>) {
+  return (
+    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor"
+         strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <path d="M8 1.5v13" />
+      <path d="M11 4.5c-.5-1-1.6-1.5-3-1.5-1.7 0-3 .8-3 2.2 0 3 6 1.6 6 4.6 0 1.4-1.3 2.2-3 2.2-1.5 0-2.6-.6-3.1-1.6" />
+    </svg>
+  );
+}
+
+/** A magnifying glass — narrowing a long list down to what you are after. */
+export function IconSearch(props: SVGProps<SVGSVGElement>) {
+  return (
+    <Base {...props}>
+      <circle cx="11" cy="11" r="6" />
+      <path d="M15.5 15.5L20 20" />
+    </Base>
+  );
+}
+
+/** A folder — filing something somewhere else. */
+export function IconFolder(props: SVGProps<SVGSVGElement>) {
+  return (
+    <Base width="15" height="15" {...props}>
+      <path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z" />
+    </Base>
+  );
+}
+
+/** Two sheets — copying. */
+export function IconCopy(props: SVGProps<SVGSVGElement>) {
+  return (
+    <Base width="15" height="15" {...props}>
+      <rect x="8" y="8" width="12" height="12" rx="2" />
+      <path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3" />
+    </Base>
+  );
+}
+
+/** A label — a conversation's tag. */
+export function IconTag(props: SVGProps<SVGSVGElement>) {
+  return (
+    <Base width="15" height="15" {...props}>
+      <path d="M3 12V4a1 1 0 0 1 1-1h8l9 9-9 9z" />
+      <circle cx="8" cy="8" r="1.4" />
+    </Base>
+  );
+}
+
+/** Arrows pointing outward — expand on something. */
+export function IconExpand(props: SVGProps<SVGSVGElement>) {
+  return (
+    <Base width="15" height="15" {...props}>
+      <path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7" />
+    </Base>
+  );
+}
+
+/** Three arrows chasing round a circle — something said again. */
+export function IconRepeat(props: SVGProps<SVGSVGElement>) {
+  return (
+    <Base width="13" height="13" {...props}>
+      <path d="M12 4a8 8 0 0 1 6.93 4" />
+      <path d="M19.9 5.3l-1 2.7-2.8-.5" />
+      <path d="M18.93 16A8 8 0 0 1 12 20" />
+      <path d="M13.9 22.2 12 20l1.8-2.2" />
+      <path d="M5.07 16A8 8 0 0 1 5.07 8" />
+      <path d="M3 9.5l2.07-1.5L6.9 9.7" />
+    </Base>
   );
 }

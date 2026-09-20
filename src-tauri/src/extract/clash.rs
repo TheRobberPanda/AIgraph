@@ -35,15 +35,11 @@ SECOND IDEA:
 {noted}
 Return JSON: {{"reasoning": "..."}}
 
-- `reasoning` is a short paragraph of three to five sentences, written to the
-  person ("you said…").
-- Say what each idea asserts, then name exactly where they collide: the claim,
-  word or assumption one asserts and the other denies. Say why that makes both
-  unable to hold as stated — what would have to be true for each.
-- Where the words they were said in show a narrower meaning than the claim,
-  point that out.
+- `reasoning` is one or two short, plain sentences, written to the person
+  ("you said…"). No preamble, no restating both ideas in full.
+- Name only the exact point where they collide: what one says and the other
+  denies.
 - Do not say which one is right, and do not suggest how both could hold.
-  The person decides that.
 - If they do not actually conflict, say so plainly, and why.
 
 {style}
@@ -67,6 +63,59 @@ pub async fn run(
         "properties": { "reasoning": { "type": "string" } }
     });
     let raw = model.judge(&build(a, b, noted), schema).await?;
+    Ok(parse(&raw))
+}
+
+/// The account asked again, from the one already kept: the same collision,
+/// walked through a little more fully, but still plain and still no verdict.
+pub fn build_deep(a: &Side, b: &Side, current: &str) -> String {
+    let style =
+        format!("{}{}", crate::extract::style::RULES, crate::settings::language_instruction());
+    let side = |s: &Side| match s.said {
+        Some(said) => format!("  {}\n  Said as: {said}", s.claim),
+        None => format!("  {}", s.claim),
+    };
+    format!(
+        r#"Two ideas someone recorded were judged unable to both be true. This is what was said about it so far:
+
+CURRENT EXPLANATION:
+  {current}
+
+FIRST IDEA:
+{first}
+
+SECOND IDEA:
+{second}
+
+Explain the same collision again, a little more fully: walk through the exact point where one says what the other denies, in plain words, as three or four short sentences addressed to the person ("you said…").
+
+- Still no preamble, no restating both ideas in full.
+- Do not say which one is right, and do not suggest how both could hold.
+- If they do not actually conflict, say so plainly, and why.
+
+Return JSON: {{"reasoning": "..."}}
+
+{style}
+
+Return only the JSON object."#,
+        first = side(a),
+        second = side(b),
+    )
+}
+
+/// Ask for the deeper account. Same model, same shape.
+pub async fn run_deep(
+    model: &dyn IdeaExtractor,
+    a: &Side<'_>,
+    b: &Side<'_>,
+    current: &str,
+) -> Result<String, LlmError> {
+    let schema = serde_json::json!({
+        "type": "object",
+        "required": ["reasoning"],
+        "properties": { "reasoning": { "type": "string" } }
+    });
+    let raw = model.judge(&build_deep(a, b, current), schema).await?;
     Ok(parse(&raw))
 }
 

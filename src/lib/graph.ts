@@ -30,6 +30,8 @@ export interface GraphNode {
   /** Carried on the node so hover can animate immediately, with no round trip. */
   strong: string[];
   weak: string[];
+  /** The words each doubt presses on, by the doubt's text. */
+  weak_quotes?: Record<string, string>;
   /** Conversations only: brought in from outside rather than lived here. */
   imported?: boolean;
 }

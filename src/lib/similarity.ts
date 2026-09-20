@@ -31,17 +31,23 @@ function tokens(text: string): Set<string> {
 
 /** How alike two pieces of text are, from 0 to 1. */
 export function textSimilarity(a: string, b: string): number {
-  const ta = tokens(a);
-  const tb = tokens(b);
+  return tokenSimilarity(tokens(a), tokens(b));
+}
+
+function tokenSimilarity(ta: Set<string>, tb: Set<string>): number {
   // Too few words to say anything: two untitled imports ("New chat") share
   // their one word completely, and containment scored that as a repeat.
   if (Math.min(ta.size, tb.size) < 4) return 0;
   let shared = 0;
-  for (const t of ta) if (tb.has(t)) shared++;
+  const [small, large] = ta.size <= tb.size ? [ta, tb] : [tb, ta];
+  for (const t of small) if (large.has(t)) shared++;
   const jaccard = shared / (ta.size + tb.size - shared);
   // Containment, so a short idea fully said inside a longer one still counts.
-  const contain = shared / Math.min(ta.size, tb.size);
-  return Math.max(jaccard, contain * 0.88);
+  // Damped when one side is far longer: a one-line note's few common words
+  // ("people", "system") all turn up somewhere in a long talk by chance.
+  const contain = shared / small.size;
+  const lopsided = Math.min(1, Math.sqrt((3 * small.size) / large.size));
+  return Math.max(jaccard, contain * 0.88 * lopsided);
 }
 
 /**
@@ -59,20 +65,64 @@ export function repeatedAmong<T>(
   /** Items in the same group are never each other's repeat — two ideas from
    *  one conversation are that conversation, not something said again. */
   groupOf?: (item: T) => number | null,
+  /** When given, only `a` of a pair where `flags(a, b)` is true is marked —
+   *  the newer of two conversations is the repeat, not the one before it. */
+  flags?: (a: T, b: T) => boolean,
 ): Map<number, number> {
   const matches = new Map<number, number>();
+  // Split each text once, not once per pair: every pair re-tokenising both
+  // sides froze the window for seconds on a few hundred ideas.
+  const toks = items.map((item) => tokens(textOf(item)));
+  const groups = items.map((item) => (groupOf ? groupOf(item) : null));
+  const ids = items.map(idOf);
   for (let i = 0; i < items.length; i++) {
+    if (toks[i].size < 4) continue;
     for (let j = i + 1; j < items.length; j++) {
-      if (groupOf) {
-        const g = groupOf(items[i]);
-        if (g !== null && g === groupOf(items[j])) continue;
-      }
-      if (textSimilarity(textOf(items[i]), textOf(items[j])) < floor) continue;
-      const a = idOf(items[i]);
-      const b = idOf(items[j]);
-      if (!matches.has(a)) matches.set(a, b);
-      if (!matches.has(b)) matches.set(b, a);
+      const g = groups[i];
+      if (g !== null && g === groups[j]) continue;
+      if (tokenSimilarity(toks[i], toks[j]) < floor) continue;
+      const a = ids[i];
+      const b = ids[j];
+      if (!matches.has(a) && (!flags || flags(items[i], items[j]))) matches.set(a, b);
+      if (!matches.has(b) && (!flags || flags(items[j], items[i]))) matches.set(b, a);
     }
   }
   return matches;
+}
+
+/**
+ * A text cut into sentences, each marked when it is said again in `other` —
+ * a sentence close to one of the other's, or whose words mostly sit there.
+ */
+export function repeatedSentences(text: string, other: string): { text: string; repeated: boolean }[] {
+  const split = (t: string) => t.match(/[^.!?\n]+[.!?\n]*\s*|\s+/g) ?? [];
+  const theirs = split(other).map(tokens).filter((t) => t.size >= 4);
+  const whole = tokens(other);
+  return split(text).map((sentence) => {
+    const mine = tokens(sentence);
+    const repeated =
+      mine.size >= 4 &&
+      (theirs.some((t) => tokenSimilarity(mine, t) >= 0.5) || containedIn(mine, whole) >= 0.8);
+    return { text: sentence, repeated };
+  });
+}
+
+function containedIn(small: Set<string>, large: Set<string>): number {
+  let shared = 0;
+  for (const t of small) if (large.has(t)) shared++;
+  return shared / small.size;
+}
+
+/** Why two texts were matched: the meaning-carrying words they share. */
+export function sharedWords(a: string, b: string): string[] {
+  const tb = tokens(b);
+  return [...tokens(a)].filter((t) => tb.has(t));
+}
+
+/** A piece of text cut into words, each marked when it is one of `words`. */
+export function markWords(text: string, words: Set<string>): { text: string; hit: boolean }[] {
+  return (text.match(/[A-Za-z0-9']+|[^A-Za-z0-9']+/g) ?? []).map((part) => ({
+    text: part,
+    hit: words.has(part.toLowerCase().replace(/^'+|'+$/g, "")),
+  }));
 }
