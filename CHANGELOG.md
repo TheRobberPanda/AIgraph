@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.8.0
+
+- **An MCP server, so any agent can read and add to the map.** Run `aigraph
+  --mcp` and an outside agent — Claude Desktop, Claude Code, Cursor, VS Code —
+  talks to the same notes you do, over stdin/stdout with no window and no
+  model loaded. Anything an agent adds lands the way an import does: waiting
+  for you to read it. What becomes an idea is still your call.
+- **Export the whole app as an Obsidian vault.** One markdown note per
+  conversation and per idea, plus an index, linked with `[[wikilinks]]` and
+  named so Logseq, Joplin and the rest read it too.
+- **Bubik's talks live in their own place.** What you say to the helper is no
+  longer filed with your real work — it keeps a section in the rail under his
+  name, and nothing reads it for ideas.
+- **Remembered without asking.** A conversation's subject shows before its
+  ideas do, recent sessions come back under their own heading, and a repeated
+  passage is caught and pointed out instead of being filed twice.
+- **First-run gets a guide.** A walkthrough on first launch, a mascot, and an
+  empty state that says what to do when the map has no ideas yet.
+- **Faster at the same job.** Database indexes on the tables the list and the
+  map read every time mean conversation-scoped lookups stop scanning
+  everything, and the embedded model and detection work leaner.
+
 ## 0.7.0
 
 - **Drop anything on the window to import it.** A note, a folder, an Obsidian
