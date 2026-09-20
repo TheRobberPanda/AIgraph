@@ -33,6 +33,9 @@ import {
   IconTrash,
   IconDownload,
   IconUpload,
+  IconComputer,
+  IconCloud,
+  IconPlug,
 } from "./components/Icons";
 import DropImport from "./components/DropImport";
 import ImportNote from "./components/ImportNote";
@@ -82,7 +85,7 @@ import { categoryColor } from "./lib/categories";
 import Make from "./components/Make";
 import Ask from "./components/Ask";
 import Ideas from "./components/Ideas";
-import Models, { MODEL_PICKED, picksPending } from "./components/Models";
+import Models, { MODEL_PICKED, picksPending, sideOf } from "./components/Models";
 import WireLog from "./components/WireLog";
 import Credits, { dollars } from "./components/Credits";
 import ClassicTour from "./components/ClassicTour";
@@ -2990,7 +2993,17 @@ export default function App() {
               data-tip={provider ? "Which model is answering" : "Nothing to talk to yet — pick a model"}
               onClick={() => setShowModels((v) => !v)}
             >
-              <IconModels className="nav-icon" />
+              {provider ? (
+                sideOf(provider.kind) === "mcp" ? (
+                  <IconPlug className="nav-icon" />
+                ) : sideOf(provider.kind) === "cloud" ? (
+                  <IconCloud className="nav-icon" />
+                ) : (
+                  <IconComputer className="nav-icon" />
+                )
+              ) : (
+                <IconModels className="nav-icon" />
+              )}
               <span>{provider
                   ? modelName(provider.model)
                   : waitingMcp
@@ -3394,7 +3407,7 @@ export default function App() {
           worked in, and should not displace the conversation. */}
 
       {showCredits && credits && <Credits credits={credits} onClose={() => setShowCredits(false)} />}
-      {layout === "classic" && <ClassicTour sides={sides} />}
+      {layout === "classic" && provider && <ClassicTour sides={sides} />}
 
       {showWire && (
         <Sheet onClose={() => setShowWire(false)}>

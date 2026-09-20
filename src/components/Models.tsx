@@ -55,7 +55,7 @@ import {
 type Source = "local" | "cloud" | "mcp";
 /** Agents' own CLIs: the MCP side, not the cloud one. */
 const isAgent = (kind: string) => kind === "claudecli" || kind === "codex" || kind === "geminicli";
-const sideOf = (kind: string): Source => (isAgent(kind) ? "mcp" : isRemote(kind) ? "cloud" : "local");
+export const sideOf = (kind: string): Source => (isAgent(kind) ? "mcp" : isRemote(kind) ? "cloud" : "local");
 const SOURCE_KEY = "models.source";
 /** The model last chosen on each side, so switching tabs switches back to it. */
 const lastKey = (side: Source) => `models.last.${side}`;
@@ -328,6 +328,8 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
     const k = keyInput.trim();
     if (k.startsWith("sk-ant-")) {
       return {
+        kind: "anthropic" as const,
+        host: "https://api.anthropic.com",
         label: "Anthropic",
         blurb: "Anthropic key — checked against their API, then stored in the system keychain.",
         save: () => setAnthropicKey(k, rememberKey),
@@ -335,6 +337,8 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
     }
     if (k.startsWith("sk-or-")) {
       return {
+        kind: "openrouter" as const,
+        host: "https://openrouter.ai/api/v1",
         label: "OpenRouter",
         blurb:
           "OpenRouter key — one key for Claude, GPT, Gemini, Llama and the rest. Checked, then stored in the system keychain.",
@@ -662,9 +666,23 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
     setKeyBusy(true);
     setError(null);
     try {
-      await detectedProvider.save();
+      const models = await detectedProvider.save();
       setKeyInput("");
       setAddingKey(false);
+      // Seed the picker with what the save just fetched, so the list is up the
+      // moment the key is saved. The later re-probe is a fallback, not the only
+      // way in: it can time out to an empty list, which used to drop the whole
+      // provider behind "No cloud model connected".
+      const kind = detectedProvider.kind;
+      const host = servers.find((s) => s.kind === kind)?.host ?? detectedProvider.host;
+      const entry: Detected = {
+        kind,
+        host,
+        models: models.map((id) => ({ id, loaded: null, kind: "chat" as const })),
+      };
+      if (chatModels(entry).length > 0) {
+        setServers((prev) => [...prev.filter((s) => s.kind !== kind), entry]);
+      }
       await refresh();
     } catch (e) {
       setError(String(e));

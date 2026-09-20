@@ -126,6 +126,23 @@ const REMOTE_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 /// The most any one probe may take, whatever it is waiting on.
 const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6);
 
+/// The models an OpenRouter key most recently reached, so a probe that times
+/// out or hiccups does not empty a picker it has already filled — the same
+/// kindness Anthropic gets from its hardcoded fallback list.
+static ROUTER_MODELS: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+/// Remember the models an OpenRouter key can reach.
+pub fn remember_router_models(models: &[String]) {
+    if let Ok(mut m) = ROUTER_MODELS.write() {
+        *m = models.to_vec();
+    }
+}
+
+/// The last models an OpenRouter key reached, if any.
+fn cached_router_models() -> Vec<String> {
+    ROUTER_MODELS.read().ok().map(|r| (*r).to_vec()).unwrap_or_default()
+}
+
 pub async fn probe_local() -> Vec<Detected> {
     let embedded = async {
         let e = OpenAiCompat::new(EMBEDDED_HOST, "", None, "embedded");
@@ -223,11 +240,19 @@ pub async fn probe_local() -> Vec<Detected> {
     let openrouter = async {
         let key = crate::secrets::get(crate::secrets::OPENROUTER)?;
         let list = OpenAiCompat::new(OPENROUTER_HOST, "", Some(key), "openrouter");
-        let models = tokio::time::timeout(REMOTE_LIST_TIMEOUT, list.list_models())
+        let fetched = tokio::time::timeout(REMOTE_LIST_TIMEOUT, list.list_models())
             .await
             .ok()
-            .and_then(|r| r.ok())
-            .unwrap_or_default();
+            .and_then(|r| r.ok());
+        // A probe that timed out keeps the last list a key reached, so the
+        // picker does not go from full to empty on one slow answer.
+        let models = match fetched {
+            Some(ids) => {
+                remember_router_models(&ids);
+                ids
+            }
+            None => cached_router_models(),
+        };
         Some(Detected {
             kind: LocalKind::OpenRouter,
             host: OPENROUTER_HOST.to_string(),

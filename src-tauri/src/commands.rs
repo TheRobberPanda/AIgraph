@@ -4815,6 +4815,8 @@ pub async fn set_openrouter_key(
     .await
     .map_err(|e| format!("OpenRouter would not answer with that key: {e}"))?;
 
+    // So the picker has the list even if the very next probe times out.
+    crate::llm::detect::remember_router_models(&models);
     crate::secrets::set(crate::secrets::OPENROUTER, &key, remember.unwrap_or(false))
         .map_err(|e| e.to_string())?;
     Ok(models)
