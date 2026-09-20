@@ -840,7 +840,7 @@ async fn annotate_live(
         model: model.clone(),
         messages: vec![Message { role: Role::User, content: text }],
         reasoning: false,
-        system: Some(instruction.into()),
+        system: Some(instruction),
     };
     let Ok(reply) = provider.chat_stream(&req, &|_kind, _text| {}).await else {
         return None;

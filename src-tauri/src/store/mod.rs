@@ -578,6 +578,9 @@ pub type NudgesById = std::collections::HashMap<i64, (Vec<String>, Vec<String>)>
 /// A note's text to the quote it presses on.
 pub type NoteQuotes = std::collections::HashMap<String, String>;
 
+/// Title, claim and quotes for a set of ideas, batched.
+pub type IdeaMaterials = std::collections::HashMap<i64, (String, String, Vec<String>)>;
+
 /// The honesty metric, as shown in Diagnostics.
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct Diagnostics {
@@ -1822,10 +1825,7 @@ impl Store {
 
     /// Title, claim and quotes for a set of ideas, batched. Mirrors
     /// `idea_material` without three queries per idea.
-    pub fn idea_materials(
-        &self,
-        ids: &[i64],
-    ) -> Result<std::collections::HashMap<i64, (String, String, Vec<String>)>> {
+    pub fn idea_materials(&self, ids: &[i64]) -> Result<IdeaMaterials> {
         if ids.is_empty() {
             return Ok(std::collections::HashMap::new());
         }
