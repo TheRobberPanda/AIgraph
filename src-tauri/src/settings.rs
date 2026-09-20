@@ -44,6 +44,14 @@ pub struct Settings {
     /// a root font-size multiplier, so it scales text, spacing and controls
     /// together rather than just the type.
     pub ui_scale: u32,
+    /// Whether `ui_scale` is on the current scale, where 100 means what 125
+    /// used to mean. Settings written before the default grew lack it, and are
+    /// rescaled once on load so nobody's interface jumps a quarter bigger.
+    ///
+    /// The field default rather than the struct's: the struct's is `true`, for
+    /// new settings, and would mark an old file migrated before it was.
+    #[serde(default)]
+    pub ui_scale_rebased: bool,
     /// File a conversation by itself once it has gone quiet.
     ///
     /// Off. Walking away from a half-finished thought and coming back to find
@@ -162,6 +170,9 @@ pub struct Settings {
     pub quick_tune: bool,
     /// Bubik, the helper tree: his icon, his bubble, and his pop-ups. On.
     pub helper: bool,
+    /// Whether the digest also reads the talks with Bubik. Off: they are
+    /// off the leash, not work, so they stay out unless asked in.
+    pub digest_talks: bool,
     /// The folder the app was in when it last closed.
     ///
     /// Everything on screen — the ideas, the map, the Make tab, the digest —
@@ -699,6 +710,7 @@ impl Default for Settings {
         Self {
             theme: Theme::Auto,
             ui_scale: 100,
+            ui_scale_rebased: true,
             auto_file: false,
             idle_minutes: 10,
             transcripts_dir: String::new(),
@@ -731,6 +743,7 @@ impl Default for Settings {
             show_timing: false,
             quick_tune: true,
             helper: true,
+            digest_talks: false,
             current_folder: crate::store::ROOT_FOLDER,
             accent: String::new(),
             presets: default_presets(),
@@ -750,10 +763,16 @@ impl Settings {
     /// A corrupt or half-written file yields defaults rather than an error: it
     /// is a preferences file, and refusing to start over it would be absurd.
     pub fn load(dir: &Path) -> Self {
-        let loaded: Self = std::fs::read_to_string(Self::path(dir))
+        let mut loaded: Self = std::fs::read_to_string(Self::path(dir))
             .ok()
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default();
+        if !loaded.ui_scale_rebased {
+            // The old percentage of the old reference is the new percentage of
+            // a reference a quarter larger, so the interface keeps its size.
+            loaded.ui_scale = (loaded.ui_scale * 4 / 5).clamp(70, 130);
+            loaded.ui_scale_rebased = true;
+        }
         // Pin here rather than at the call site: every way into the app reads
         // settings, and only one of them would remember to do this.
         pin_language(loaded.language);

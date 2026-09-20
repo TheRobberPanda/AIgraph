@@ -20,6 +20,22 @@ export default function WireLog() {
   const [error, setError] = useState<string | null>(null);
   /** What a right-click just copied, said briefly beside the heading. */
   const [copied, setCopied] = useState<string | null>(null);
+  /** The log reads oldest first and opens at its end: the last action is what is wanted. */
+  const events = useRef<HTMLUListElement>(null);
+  const pinned = useRef(true);
+  const opened = useRef(false);
+  const count = log?.events.length ?? 0;
+
+  useLayoutEffect(() => {
+    const el = events.current;
+    if (!el) return;
+    if (pinned.current) el.scrollTop = el.scrollHeight;
+    if (!opened.current) {
+      opened.current = true;
+      const sheet = el.closest(".wire-sheet");
+      if (sheet) sheet.scrollTop = sheet.scrollHeight;
+    }
+  }, [count]);
 
   const copy = (text: string, what: string) => {
     void navigator.clipboard.writeText(text);
@@ -97,7 +113,12 @@ export default function WireLog() {
         {/* Right-click copies: a line on its own, or the whole log from
             anywhere else in it — it is mostly wanted pasted into a bug report. */}
         <ul
+          ref={events}
           className="wire-events"
+          onScroll={(ev) => {
+            const el = ev.currentTarget;
+            pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+          }}
           onContextMenu={(ev) => {
             ev.preventDefault();
             const line = (ev.target as HTMLElement).closest("li");
@@ -105,7 +126,7 @@ export default function WireLog() {
             else copy(logText(log), "the whole log");
           }}
         >
-          {[...log.events].reverse().map((e, i) => (
+          {log.events.map((e, i) => (
             <li key={`${e.at_ms}-${i}`}>
               <span className="wire-time">{new Date(e.at_ms).toLocaleTimeString()}</span> {e.text}
             </li>

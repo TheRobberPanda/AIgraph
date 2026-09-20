@@ -126,7 +126,113 @@ Known problems to watch for rather than solve up front:
   honest result than one, and forcing a single root would hide that. Let the
   chains converge where they converge and draw however many roots come out.
 
+## T2. Learning mode, which is T1 pointed the other way
+
+Same machinery as the deductive mode above, run forwards instead of backwards.
+There the chains are built out of what someone already said and climb towards a
+root. Here you start with a topic you know nothing about, and the chains are
+what gets drawn *for* you: the root claim first, then what has to be true
+underneath it, down to the leaves you actually asked about.
+
+Not the parked mode in section 3. That one was a document in, ideas out — a
+reading pipeline. This is a window you sit in to learn something, and it should
+take the name, which means section 3's leftovers get deleted rather than
+revived.
+
+How it goes:
+
+1. Pick a topic. One line, typed.
+2. The model researches it — this is section 4's web search, and the first
+   place it earns its keep.
+3. What comes back is laid out as the same tree the deductive map draws: the
+   claim at the centre, what it rests on radiating out.
+4. You choose what you want to learn — a node, or a few — rather than reading
+   top to bottom.
+5. **Bubik explains it.** Not a wall of text: he talks, in his own voice, the
+   way he does everywhere else, and you can interrupt and ask again. He is the
+   protagonist of the window, not a panel in the corner of it.
+
+What that means for him: he already has six faces and a refusal to talk down,
+and both matter more here than anywhere. The failure mode is a teacher voice.
+The other failure mode is him inventing the tree — the provenance rule from T1
+applies with the sources standing in for the transcripts, and a claim with
+nothing behind it should say so instead of being explained confidently.
+
+Open: whether what you learn ends up on the map at all. It is not something the
+person said, so it must not be extracted as an idea — but a folder of things
+you have been taught, sitting beside the folders of things you have thought, is
+the obvious shape and worth trying once the rest works.
+
 ---
+
+## W. From the Windows test run
+
+Raw feedback from someone using the Windows build for the first time. Most of
+it is done; what is left is here because it needs something that does not
+exist yet, not because it was forgotten.
+
+### Still open
+
+- **The GPU install on Windows.** The install itself is now staged and swapped
+  in rather than unpacked over the top, and a directory that cannot be cleared
+  is reported instead of swallowed — which is the failure that leaves two
+  builds mixed together. Whether that was *the* failure is unconfirmed: it
+  needs a Windows machine with an Nvidia card to say.
+- **Bubik sending pictures from the web.** He has no way to reach the web at
+  all — no search, no fetch, no key for either. This is section 4 above
+  wearing a different hat, and it should be built once, for the model and for
+  him, rather than twice.
+- **Translation past the first screens.** The rail, the composer, the digest
+  window and the opening questions are translated. Settings, the map, Make,
+  the Book writer, the import flows and every confirmation dialog are not.
+  Roughly fifty strings go through `t()` and there are several hundred in the
+  app. This stays a grind rather than a task, and the note at the top of
+  `lib/i18n.ts` still applies: add them as they come up.
+
+### Done, and what to watch for
+
+- **Animations at 1000mph** was the refresh rate, not Windows. The map ticked
+  once per animation frame; a 165Hz display therefore settled it 2.75× faster
+  than the 60Hz machine it was written on. The simulation now steps on the
+  wall clock at a fixed 60 a second, driven from the render loop rather than
+  by d3's own timer. Worth watching: the map's feel at 60Hz should be
+  unchanged, and reheating on a drag should still respond instantly.
+- **The chat locking after one message** was a watchdog that deliberately
+  never fired for a local model that had not produced a first token — so an
+  embedded server that failed to start left Send disabled forever with nothing
+  on screen. It now has a ten minute bound.
+- **Dictation crashing** had two holes plugged: a panic escaping the audio
+  thread (Windows refusing the microphone) now becomes a message, and the
+  model files are checked before they reach sherpa-onnx, which calls `exit`
+  rather than returning an error for a file it cannot read. Whether either was
+  the actual crash is unconfirmed — but a crash now leaves a log line where it
+  left nothing before.
+- **Speak automatically** is out of the composer; Settings already had it.
+- **The conversation rail's two targets** are swapped: the row picks the
+  conversation back up, the arrow — now pointing up — opens it on its own.
+- **The conversation being digested** has its own static box above the queue
+  rather than being the first row in it.
+- **Tab suggestions in the chat**, reusing Bubik's guess with a prompt that
+  asks for the person's next *thought* rather than their next instruction.
+- **The opening questions**: cloud or local, and the voice downloads. Shown
+  once, only with no model set, and skippable at every step.
+- **Bubik** never says he is an AI, does not talk down, gives as good as he
+  gets, has six faces he sets himself, offers to keep an exchange as a
+  conversation (or as ideas on the map), and walks out — closing the app —
+  if someone will not let up.
+
+## M. Forest and sunflower maps, hidden until reworked
+
+Both arrangements are out of the pickers (`hidden` in `MAP_STYLES`,
+`src/lib/settings.ts`); anyone who already had one chosen still gets it.
+
+- **They break on large folders.** With many conversations and ideas the layout
+  stops working — trees and flowers pile up and the map becomes unusable.
+- **They are badly designed in general.** Hard to read, and the decoration
+  gets in the way of seeing what connects to what.
+
+Fix both before unhiding: a layout that holds up at hundreds of ideas, and a
+design that earns its place next to Galaxy and Simplified — or drop them.
 
 ## Decided against, so they stop coming back
 

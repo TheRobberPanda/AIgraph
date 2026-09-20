@@ -68,6 +68,7 @@ export default function Call({
     // snapping between two shapes on every pause between words.
     let level = 0;
     const start = performance.now();
+    let last = start;
 
     const loop = () => {
       const dpr = window.devicePixelRatio || 1;
@@ -88,9 +89,16 @@ export default function Call({
       ctx.clearRect(0, 0, w, h);
 
       const target = speakingRef.current ? 1 : thinkingRef.current ? 0.45 : 0.08;
-      level += (target - level) * 0.08;
+      // On the clock rather than per frame. `level += d * 0.08` every frame
+      // settles two and a half times faster on a 165Hz display than on a
+      // 60Hz one, which is the difference between a wave that grows and one
+      // that snaps.
+      const now = performance.now();
+      const dt = Math.min(0.1, (now - last) / 1000);
+      last = now;
+      level += (target - level) * (1 - Math.pow(1 - 0.08, dt * 60));
 
-      const t = (performance.now() - start) / 1000;
+      const t = (now - start) / 1000;
       const style = getComputedStyle(document.documentElement);
       const accent = style.getPropertyValue("--accent").trim() || "#e08659";
       const mid = h / 2;

@@ -11,7 +11,7 @@ import { useUndoable } from "../lib/undo";
 import Markdown from "./Markdown";
 import Select from "./Select";
 import { longDate } from "../lib/format";
-import { IconClose, IconPlus, IconSend, IconStop } from "./Icons";
+import { IconClose, IconFolder, IconPencil, IconPlus, IconSend, IconStop } from "./Icons";
 
 interface Turn {
   asked: string;
@@ -141,7 +141,13 @@ export default function Ask({ initialFolder, local }: { initialFolder: number; l
   const failed = useRef<string | null>(null);
   /** Writing a new question to keep as a button, or removing old ones. */
   const [adding, setAdding] = useState(false);
-  const [editing, setEditing] = useState(false);
+  /** The preset being edited (its name and prompt), when one is. */
+  const [editing, setEditing] = useState<Preset | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editPrompt, setEditPrompt] = useState("");
+  /** The "Preset" dropdown: which preset questions hide behind it. */
+  const [presetOpen, setPresetOpen] = useState(false);
+  const presetRef = useRef<HTMLDivElement>(null);
   const [newName, setNewName] = useState("");
   const [newPrompt, setNewPrompt] = useRememberedText("draft.ask.newPrompt");
   const endRef = useRef<HTMLDivElement>(null);
@@ -162,6 +168,20 @@ export default function Ask({ initialFolder, local }: { initialFolder: number; l
       void p.then((un) => un());
     };
   }, []);
+
+  useEffect(() => {
+    if (!presetOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (presetRef.current && !presetRef.current.contains(e.target as Node)) setPresetOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setPresetOpen(false);
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [presetOpen]);
 
   // A different folder is different material, so the answers about the last
   // one go with it.
@@ -273,6 +293,16 @@ export default function Ask({ initialFolder, local }: { initialFolder: number; l
     setNewPrompt("");
   }
 
+  async function saveEditPreset() {
+    const name = editName.trim();
+    const prompt = editPrompt.trim();
+    if (!editing || !name || !prompt) return;
+    await savePresets(
+      presets.map((p) => (p.id === editing.id ? { ...p, name, prompt } : p)),
+    );
+    setEditing(null);
+  }
+
   const options = [
     { value: ALL, label: "Every folder" },
     ...folders.map((f) => ({
@@ -295,59 +325,92 @@ export default function Ask({ initialFolder, local }: { initialFolder: number; l
         <Select
           value={folder === null ? ALL : String(folder)}
           options={options}
+          icon={<IconFolder />}
           tip="Which conversations the question is asked of"
           onChange={(v) => setFolder(v === ALL ? null : Number(v))}
         />
+        {/* The kept questions hide behind this until wanted, so the folder bar
+            is only the folder. Clicking one asks it straight away. */}
+        <div className="pick ask-preset-pick" ref={presetRef}>
+          <button
+            className={presetOpen ? "pick-head open" : "pick-head"}
+            onClick={() => setPresetOpen((o) => !o)}
+            aria-haspopup="listbox"
+            aria-expanded={presetOpen}
+            data-tip="A question you have kept — ask it again, whole"
+          >
+            <span className="pick-label">{presets.length === 0 ? "Presets" : `Presets (${presets.length})`}</span>
+            <span className="pick-caret" aria-hidden="true" />
+          </button>
+          {presetOpen && (
+            <ul className="pick-list ask-preset-list" role="listbox">
+              {presets.length === 0 && (
+                <li className="muted ask-preset-empty">No saved questions yet.</li>
+              )}
+              {presets.map((p) => (
+                <li key={p.id} className="ask-preset">
+                  <button
+                    className="pick-option"
+                    role="option"
+                    disabled={busy || !packed || empty}
+                    data-tip={p.prompt}
+                    onClick={() => {
+                      setPresetOpen(false);
+                      setAdding(false);
+                      void ask(p.prompt);
+                    }}
+                  >
+                    <span className="pick-label">{p.name}</span>
+                  </button>
+                  <button
+                    className="icon-btn ask-preset-remove"
+                    data-tip="Edit this question"
+                    aria-label={`Edit ${p.name}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPresetOpen(false);
+                      setAdding(false);
+                      setEditing(p);
+                      setEditName(p.name);
+                      setEditPrompt(p.prompt);
+                    }}
+                  >
+                    <IconPencil />
+                  </button>
+                  <button
+                    className="icon-btn ask-preset-remove"
+                    data-tip="Remove this question"
+                    aria-label={`Remove ${p.name}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void savePresets(presets.filter((x) => x.id !== p.id));
+                    }}
+                  >
+                    <IconClose />
+                  </button>
+                </li>
+              ))}
+              <li>
+                <button
+                  className="pick-option ask-preset-new"
+                  onClick={() => {
+                    setPresetOpen(false);
+                    setEditing(null);
+                    setAdding((v) => !v);
+                  }}
+                >
+                  <IconPlus />
+                  <span className="pick-label">Keep a new question</span>
+                </button>
+              </li>
+            </ul>
+          )}
+        </div>
         {packed && (
           <span className="row-meta">
             {packed.conversations} {packed.conversations === 1 ? "conversation" : "conversations"}
             {packed.dropped > 0 && ` · ${packed.dropped} too old to fit`}
           </span>
-        )}
-      </div>
-
-      <div className="make-presets ask-presets">
-        {presets.map((p) => (
-          <span key={p.id} className="ask-preset">
-            <button
-              className="btn"
-              disabled={busy || !packed || empty}
-              data-tip={p.prompt}
-              onClick={() => void ask(p.prompt)}
-            >
-              {p.name}
-            </button>
-            {editing && (
-              <button
-                className="icon-btn ask-preset-remove"
-                data-tip="Remove this question"
-                onClick={() => void savePresets(presets.filter((x) => x.id !== p.id))}
-              >
-                <IconClose />
-              </button>
-            )}
-          </span>
-        ))}
-        <button
-          className={adding ? "icon-btn on" : "icon-btn"}
-          data-tip={adding ? "Cancel" : "Keep a question as a button"}
-          onClick={() => {
-            setEditing(false);
-            setAdding((v) => !v);
-          }}
-        >
-          <IconPlus />
-        </button>
-        {presets.length > 0 && (
-          <button
-            className={editing ? "btn subtle on" : "btn subtle"}
-            onClick={() => {
-              setAdding(false);
-              setEditing((v) => !v);
-            }}
-          >
-            {editing ? "Done" : "Edit"}
-          </button>
         )}
       </div>
 
@@ -373,6 +436,36 @@ export default function Ask({ initialFolder, local }: { initialFolder: number; l
               onClick={() => void addPreset()}
             >
               Keep it
+            </button>
+          </div>
+        </div>
+      )}
+
+      {editing && (
+        <div className="make-new">
+          <input
+            className="field"
+            placeholder="What the button says — “Who do I keep mentioning?”"
+            value={editName}
+            onChange={(e) => setEditName(e.target.value)}
+          />
+          <textarea
+            className="field preset-prompt"
+            rows={3}
+            placeholder="The question itself, in full."
+            value={editPrompt}
+            onChange={(e) => setEditPrompt(e.target.value)}
+          />
+          <div className="row">
+            <button
+              className="btn"
+              disabled={!editName.trim() || !editPrompt.trim()}
+              onClick={() => void saveEditPreset()}
+            >
+              Save
+            </button>
+            <button className="btn subtle" onClick={() => setEditing(null)}>
+              Cancel
             </button>
           </div>
         </div>

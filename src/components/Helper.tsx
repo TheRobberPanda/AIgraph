@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
+  clearProvocation,
   describeAction,
   findPointable,
   hasPersonalMemories,
@@ -10,24 +11,54 @@ import {
   helperWarm,
   isDangerous,
   isSilent,
+  noteProvocation,
   nudge,
   onHelperToken,
   onNudge,
+  onPeep,
+  type Peep,
   onPoint,
+  LEAVE_EVENT,
+  MOOD_EVENT,
+  STORM_OFF_MS,
+  type Mood,
   parseReply,
   runAction,
   type HelperAction,
   type HelperMessage,
 } from "../lib/helper";
+import { keepTalk, migrateTalks, transcriptOf, unweighed, weighTalk, type Talk } from "../lib/talks";
 import { onEscapeLayer } from "../lib/escape";
-import { onExtractionProgress } from "../lib/ideas";
+import { extractionProgress, onExtractionProgress } from "../lib/ideas";
 import { getSettings, onSettingsChanged } from "../lib/settings";
 import Markdown from "./Markdown";
+import ContextMenu from "./ContextMenu";
+
+/**
+ * What his face does, apart from what he is doing with it right now.
+ *
+ * The brows are the whole trick: the eyes and mouth carry a little, but two
+ * short strokes above them are what separate hurt from furious from curious.
+ * Kept as paths rather than as separate components so the whole face is one
+ * thing to read in one place.
+ */
+const FACES: Record<Mood, { brows?: string[]; mouth: string; eyeR?: number }> = {
+  flat: { mouth: "M17.5 31 Q20 33.4 22.5 31" },
+  happy: { brows: ["M14 22.6 Q16 21.4 18 22.4", "M22 22.4 Q24 21.4 26 22.6"], mouth: "M16.6 30.4 Q20 34.6 23.4 30.4" },
+  // Brows up and uneven, and the mouth a small open O: listening, not knowing.
+  curious: { brows: ["M14 22.8 Q16 21.2 18 22.2", "M22 22.8 Q24 22.4 26 23"], mouth: "M18.4 31.4 Q20 33.6 21.6 31.4 Q20 32.6 18.4 31.4", eyeR: 1.9 },
+  // Outer ends of the brows down; the mouth turned over. Not angry — stung.
+  hurt: { brows: ["M14 21.8 Q16 23 18 23.4", "M22 23.4 Q24 23 26 21.8"], mouth: "M17.5 32.8 Q20 30.4 22.5 32.8", eyeR: 1.9 },
+  // Inner ends down, one lower than the other, and a flat line for a mouth.
+  annoyed: { brows: ["M14 22 Q16 23 18 23.6", "M22 22.6 Q24 22 26 21.6"], mouth: "M17.4 31.8 H22.6", eyeR: 1.5 },
+  furious: { brows: ["M13.6 21.4 L18.4 24.2", "M26.4 21.4 L21.6 24.2"], mouth: "M16.8 33 Q20 29.8 23.2 33", eyeR: 1.4 },
+};
 
 /** The app's own fir, with a face. Eyes shut in concentration while it thinks. */
-function Tree({ mood }: { mood: "idle" | "thinking" | "talking" }) {
+export function Tree({ mood, feeling = "flat" }: { mood: "idle" | "thinking" | "talking"; feeling?: Mood }) {
+  const face = FACES[feeling] ?? FACES.flat;
   return (
-    <svg className="helper-tree-svg" viewBox="0 0 40 52" aria-hidden="true">
+    <svg className={`helper-tree-svg feeling-${feeling}`} viewBox="0 0 40 52" aria-hidden="true">
       <rect x="18" y="40" width="4" height="10" rx="1.2" fill="#b98a5e" />
       <path d="M20 2 L33 20 H26 L36 33 H27 L38 43 H2 L13 33 H4 L14 20 H7 Z" fill="#7ead6f" />
       <path d="M20 2 L33 20 H26 L36 33 H27 L38 43 H20 Z" fill="#000" opacity="0.08" />
@@ -41,13 +72,20 @@ function Tree({ mood }: { mood: "idle" | "thinking" | "talking" }) {
         </g>
       ) : (
         <>
+          {face.brows && (
+            <g stroke="#1d1d1b" strokeWidth="1.2" fill="none" strokeLinecap="round">
+              {face.brows.map((d, i) => (
+                <path key={i} d={d} />
+              ))}
+            </g>
+          )}
           <g className="helper-eyes">
-            <circle cx="16" cy="26" r="1.7" fill="#1d1d1b" />
-            <circle cx="24" cy="26" r="1.7" fill="#1d1d1b" />
+            <circle cx="16" cy="26" r={face.eyeR ?? 1.7} fill="#1d1d1b" />
+            <circle cx="24" cy="26" r={face.eyeR ?? 1.7} fill="#1d1d1b" />
           </g>
           <path
             className={mood === "talking" ? "helper-mouth talking" : "helper-mouth"}
-            d="M17.5 31 Q20 33.4 22.5 31"
+            d={face.mouth}
             stroke="#1d1d1b"
             strokeWidth="1.3"
             fill="none"
@@ -73,6 +111,12 @@ const hidden = (m: HelperMessage) => m.role === "user" && m.content.startsWith("
 
 /** How long a built system prompt is worth reusing. */
 const FRESH_MS = 45_000;
+
+/** A talk left standing this long is filed where it is. */
+const STILL_MS = 60_000;
+
+/** Nothing touched for this long and the app counts as free. */
+const QUIET_MS = 90_000;
 
 /** Said for him when he is opened knowing nothing personal yet: he starts. */
 const OPENER =
@@ -117,13 +161,16 @@ function aimAt(el: HTMLElement): Aim {
   return { x, y, angle, hole: r };
 }
 
+/** How long a small bubble stays when nobody looks at it. */
+const PEEP_MS = 15_000;
+
 const actionBlock = (a: HelperAction) => "```action\n" + JSON.stringify(a) + "\n```";
 
 /**
  * Bubik, the helper: the app's icon at the top left. Click him and he talks
  * in a speech bubble; he also pops out by himself after big moments.
  */
-export default function Helper() {
+function Helper() {
   const [enabled, setEnabled] = useState(true);
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState<HelperMessage[]>([]);
@@ -133,7 +180,13 @@ export default function Helper() {
   const [draft, setDraft] = useState("");
   /** Ghost text for the next message; Tab takes it. */
   const [suggestion, setSuggestion] = useState("");
+  /** His face. Set by a mood action, cleared when the bubble closes. */
+  const [feeling, setFeeling] = useState<Mood>("flat");
+  /** His parting line, while the window is on its way out. */
+  const [leaving, setLeaving] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** A line he said by himself in a small bubble, not yet opened. */
+  const [peeped, setPeeped] = useState<Peep | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
   /** The ghost line, so a guess too long for the box can rock into view. */
   const ghostBox = useRef<HTMLSpanElement>(null);
@@ -146,9 +199,124 @@ export default function Helper() {
   const anchor = useRef<HTMLSpanElement>(null);
   /** Whether he already spoke first this session. */
   const opened = useRef(false);
+  /** The talk as it was last filed, so carrying it on replaces that copy. */
+  const kept = useRef<Talk | null>(null);
+  /** The messages as they stand, for the paths that file without a render. */
+  const latest = useRef<HelperMessage[]>([]);
+  /** Right-click menu on one of his messages, opened under it. */
+  const [sayMenu, setSayMenu] = useState<{ x: number; y: number; above: number; text: string } | null>(null);
   const writing = live !== null;
-  // Thinking until the first word arrives; only then does he bounce.
-  const mood = live === null ? "idle" : live === "" ? "thinking" : "talking";
+  latest.current = messages;
+  /** Collecting tokens right now — the last one still under a second ago.
+   *  Tying the mouth to arrivals, not to `live`, stops the talk from carrying
+   *  on through a reply that is done or a stream that has gone quiet. */
+  const [talking, setTalking] = useState(false);
+  const quietStall = useRef<number | null>(null);
+  // Thinking until the first word arrives; only then does he bounce, and only
+  // while words are still arriving — a stale talk reads as playback, not life.
+  const mood = live === null ? "idle" : live === "" || !talking ? "thinking" : "talking";
+
+  useEffect(() => {
+    const face = (e: Event) => setFeeling((e as CustomEvent<Mood>).detail ?? "flat");
+    const off = (e: Event) => {
+      setFeeling("furious");
+      setLeaving((e as CustomEvent<string>).detail || "Right. I'm done.");
+    };
+    window.addEventListener(MOOD_EVENT, face);
+    window.addEventListener(LEAVE_EVENT, off);
+    return () => {
+      window.removeEventListener(MOOD_EVENT, face);
+      window.removeEventListener(LEAVE_EVENT, off);
+    };
+  }, []);
+
+  /**
+   * File the talk as it stands, quietly.
+   *
+   * Held in a ref rather than passed around: the paths that call it — the
+   * bubble closing, the window going, a talk standing still for a minute —
+   * all fire from effects that must not be rebuilt on every message.
+   */
+  const file = useRef(() => {});
+  file.current = () => {
+    if (writing || !latest.current.length) return;
+    void keepTalk(latest.current, kept.current)
+      .then((t) => {
+        if (t) kept.current = t;
+      })
+      .catch(() => {});
+  };
+
+  // Closing the bubble ends the talk: it is filed, his face goes back to
+  // neutral, and nothing is held against anyone next time he is opened.
+  useEffect(() => {
+    if (open) return;
+    file.current();
+    setFeeling("flat");
+    clearProvocation();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  // A talk that has stood still for a while is filed where it is, so closing
+  // the window or losing power does not take it with them.
+  useEffect(() => {
+    if (!messages.length || writing) return;
+    const t = setTimeout(() => file.current(), STILL_MS);
+    return () => clearTimeout(t);
+  }, [messages, writing]);
+
+  // The window going, by any route.
+  useEffect(() => {
+    const go = () => file.current();
+    window.addEventListener("pagehide", go);
+    return () => {
+      window.removeEventListener("pagehide", go);
+      go();
+    };
+  }, []);
+
+  /**
+   * Going back over the kept talks when nothing else wants the model.
+   *
+   * His tokens arrive on the same event the bubble reads, so this only runs
+   * with the bubble shut; and it waits for the extraction queue to be idle and
+   * for the app itself to have been still, because one talk weighed a minute
+   * later costs nobody anything and a stuttering app costs plenty.
+   */
+  useEffect(() => {
+    if (!enabled) return;
+    let touched = Date.now();
+    let busy = false;
+    const touch = () => (touched = Date.now());
+    window.addEventListener("pointerdown", touch, true);
+    window.addEventListener("keydown", touch, true);
+    const tick = async () => {
+      if (busy || open || writing || Date.now() - touched < QUIET_MS) return;
+      const next = unweighed()[0];
+      if (!next) return;
+      busy = true;
+      try {
+        const p = await extractionProgress().catch(() => null);
+        if (p?.running) return;
+        await weighTalk(next);
+      } catch {
+        // It stays unweighed and comes round again.
+      } finally {
+        busy = false;
+      }
+    };
+    const timer = setInterval(() => void tick(), 20_000);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("pointerdown", touch, true);
+      window.removeEventListener("keydown", touch, true);
+    };
+  }, [enabled, open, writing]);
+
+  // Talks that were filed as archived conversations move in here, once.
+  useEffect(() => {
+    void migrateTalks().catch(() => {});
+  }, []);
 
   useEffect(() => {
     void getSettings()
@@ -253,6 +421,32 @@ export default function Helper() {
     });
   }, []);
 
+  // A word on the side: a small bubble, gone after a while if ignored.
+  useEffect(() => onPeep((p) => setPeeped(p)), []);
+  useEffect(() => {
+    if (!peeped) return;
+    const t = setTimeout(() => setPeeped(null), PEEP_MS);
+    return () => clearTimeout(t);
+  }, [peeped]);
+
+  /** Open on what he said in the small bubble, with the answer already guessed. */
+  function openPeep(p: Peep) {
+    setPeeped(null);
+    stuck.current = true;
+    opened.current = true;
+    setMessages((m) => {
+      const at = m.length;
+      if (p.actions.length) {
+        setCards((c) => ({ ...c, [at]: p.actions.map((action) => ({ action, state: "idle" })) }));
+      }
+      return [...m, { role: "assistant", content: [p.text, ...p.actions.map(actionBlock)].join("\n\n") }];
+    });
+    setDraft("");
+    setSuggestion(p.reply);
+    void prepare(true);
+    setOpen(true);
+  }
+
   // A big read finishing is worth a word.
   useEffect(() => {
     let most = 0;
@@ -286,7 +480,12 @@ export default function Helper() {
     setMessages(history);
     setLive("");
     stuck.current = true;
-    const un = await onHelperToken((t) => setLive((l) => (l ?? "") + t));
+    const un = await onHelperToken((t) => {
+      setLive((l) => (l ?? "") + t);
+      setTalking(true);
+      if (quietStall.current) window.clearTimeout(quietStall.current);
+      quietStall.current = window.setTimeout(() => setTalking(false), 1000);
+    });
     try {
       const text = await prepare(false);
       system.current = null; // Whatever happens next may change the state.
@@ -317,6 +516,9 @@ export default function Helper() {
     } finally {
       un();
       setLive(null);
+      setTalking(false);
+      if (quietStall.current) window.clearTimeout(quietStall.current);
+      quietStall.current = null;
     }
     if (more) return reply([...next, { role: "user", content: more }], { depth: (opts.depth ?? 0) + 1 });
     return true;
@@ -340,6 +542,8 @@ export default function Helper() {
     setSuggestion("");
     // His opening question gets one answer, then he asks what they need.
     const answeringOpener = messages[0]?.content === OPENER && !messages.some((m) => m.role === "user" && !hidden(m));
+    // Read how he is being treated before he can pull a face about it.
+    noteProvocation([...messages, { role: "user", content: q }]);
     const ok = await reply([...messages, { role: "user", content: q }], answeringOpener ? { note: AFTER_OPENER } : {});
     if (!ok) {
       setMessages(messages);
@@ -356,7 +560,11 @@ export default function Helper() {
     if (!card || card.state === "running" || card.state === "done") return;
     patch(at, i, { state: "running" });
     try {
-      const r = await runAction(card.action, { key: card.input });
+      // `keep_this` saves what was said in this bubble, and only this
+      // component knows what that was — the model is never asked to write the
+      // conversation back out to itself.
+      const transcript = card.action.do === "keep_this" ? transcriptOf(messages) : undefined;
+      const r = await runAction(card.action, { key: card.input, transcript });
       // The key is gone from the screen once used.
       patch(at, i, { state: "done", note: r.note, undoId: r.undoId, input: undefined });
       system.current = null;
@@ -413,6 +621,27 @@ export default function Helper() {
       ref={anchor}
       className={`helper-anchor top${open && !pointing ? " open" : ""}${mood !== "idle" ? ` ${mood}` : ""}${pointing ? " away" : ""}`}
     >
+      {/* He has had enough and is on his way out, taking the app with him.
+          Over everything, because in a few seconds there is no everything —
+          and unmissable, so it never looks like the app fell over on its own.
+          Nothing is lost: the draft and the conversation are already on disk. */}
+      {leaving !== null &&
+        createPortal(
+          <div
+            className="bubik-leaving"
+            role="alertdialog"
+            aria-live="assertive"
+            style={{ "--leave-ms": `${STORM_OFF_MS}ms` } as React.CSSProperties}
+          >
+            <div className="bubik-leaving-tree">
+              <Tree mood="idle" feeling="furious" />
+            </div>
+            <p className="bubik-leaving-say">{leaving}</p>
+            <p className="bubik-leaving-note">Closing. Nothing you wrote is lost.</p>
+            <span className="bubik-leaving-bar" aria-hidden="true" />
+          </div>,
+          document.body,
+        )}
       {pointing &&
         aim &&
         createPortal(
@@ -461,13 +690,28 @@ export default function Helper() {
         aria-label="Open Bubik"
         onPointerEnter={() => void prepare(false)}
         onClick={() => {
+          if (!open && peeped) return openPeep(peeped);
           if (!open) void prepare(true);
           setOpen((o) => !o);
         }}
       >
-        <Tree mood={mood} />
+        <Tree mood={mood} feeling={feeling} />
       </button>
+      {peeped && !open && !pointing && (
+        <button type="button" className="helper-peep" aria-live="polite" onClick={() => openPeep(peeped)}>
+          {peeped.text}
+        </button>
+      )}
 
+      {sayMenu && (
+        <ContextMenu
+          x={sayMenu.x}
+          y={sayMenu.y}
+          above={sayMenu.above}
+          onClose={() => setSayMenu(null)}
+          items={[{ label: "Copy", onSelect: () => void navigator.clipboard.writeText(sayMenu.text) }]}
+        />
+      )}
       {open && !pointing && (
         <div className="helper-bubble" role="dialog" aria-label="Bubik">
           <div className="helper-name">Bubik</div>
@@ -488,7 +732,20 @@ export default function Helper() {
                   </p>
                 )
               ) : (
-                <div key={at} className="helper-say">
+                <div
+                  key={at}
+                  className="helper-say"
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    const box = e.currentTarget.getBoundingClientRect();
+                    setSayMenu({
+                      x: box.left,
+                      y: box.bottom + 4,
+                      above: box.top,
+                      text: parseReply(m.content).prose,
+                    });
+                  }}
+                >
                   <Markdown>{parseReply(m.content).prose || "Here:"}</Markdown>
                   {cards[at]?.map((c, i) => (
                     <div key={i} className={`helper-card ${c.state}`}>
@@ -544,7 +801,7 @@ export default function Helper() {
             {error && <p className="error">{error}</p>}
           </div>
           <div className="helper-big" aria-hidden="true">
-            <Tree mood={mood} />
+            <Tree mood={mood} feeling={feeling} />
           </div>
           <form
             className="helper-input"
@@ -586,3 +843,7 @@ export default function Helper() {
     </span>
   );
 }
+
+// Memoised: it takes no props, so it should not re-render when App state
+// changes for reasons that have nothing to do with it.
+export default memo(Helper);

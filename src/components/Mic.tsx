@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { IconChevron } from "./Icons";
+import { IconChevron, IconMic } from "./Icons";
 import {
   downloadSpeechModel,
   onDictation,
@@ -209,16 +209,6 @@ export default function Mic({
     );
   }
 
-  // The button says what the app is doing; the dot says what it is hearing
-  // right now. Saying "Paused" during a silence read as "the mic stopped",
-  // when dictation was still very much on and still recording.
-  const label = {
-    idle: "Speak",
-    starting: "Starting…",
-    stopping: "Stopping…",
-    listening: "Listening",
-  }[phase];
-
   return (
     <>
       {error && <span className="mic-status error">{error}</span>}
@@ -232,17 +222,22 @@ export default function Mic({
               ? speaking
                 ? "Hearing you — click to stop"
                 : "Listening. Speak, or click to stop"
-              : "Dictate"
+              : phase === "starting"
+                ? "Loading the speech model…"
+                : phase === "stopping"
+                  ? "Stopping…"
+                  : "Dictate"
           }
+          aria-label={active ? "Stop dictating" : "Dictate"}
           aria-pressed={active}
           aria-busy={busy}
         >
           {busy ? (
             <span className="spinner" aria-hidden="true" />
           ) : (
-            <span className={speaking ? "mic-dot live" : "mic-dot"} aria-hidden="true" />
+            <span className={`mic-dot${active ? " rec" : ""}${speaking ? " live" : ""}`} aria-hidden="true" />
           )}
-          {label}
+          <IconMic />
         </button>
         {/* How long a silent mic stays open. Its own small control, off the
             side of the button that does the listening, so choosing "never"

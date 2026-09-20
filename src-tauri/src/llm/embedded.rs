@@ -306,13 +306,24 @@ impl Embedded {
         let asset = server_asset(&tag, flavour).ok_or(
             "no prebuilt llama-server for this platform — build llama.cpp and put llama-server on PATH",
         )?;
-        // Wiped and rebuilt rather than unpacked over: a CPU build laid on top
-        // of a Vulkan one leaves both sets of libraries side by side, and the
-        // binary loads whichever the linker finds first.
+        // Built beside the live one and swapped in at the end, rather than
+        // unpacked over the top.
+        //
+        // Two reasons, both learned on Windows. A CPU build laid on top of a
+        // Vulkan one leaves both sets of libraries side by side and the binary
+        // loads whichever the loader finds first — which is what "the GPU
+        // install did nothing" looks like. And clearing the old directory in
+        // place is exactly the operation Windows refuses when a DLL from the
+        // server that just exited is still held open: the failure was
+        // swallowed, so the new archive landed on top of the old one and the
+        // install "succeeded" into a mixture of two builds.
+        //
+        // Staged, a failure anywhere leaves the working install untouched.
         let dir = self.engine_dir();
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let archive = dir.join(&asset);
+        let staging = dir.with_extension("new");
+        wipe(&staging)?;
+        std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+        let archive = staging.join(&asset);
         crate::stt::model::download_to(
             &format!("https://github.com/ggml-org/llama.cpp/releases/download/{tag}/{asset}"),
             &archive,
@@ -321,21 +332,21 @@ impl Embedded {
             on_progress,
         )
         .map_err(|e| e.to_string())?;
-        let out = unpack(&archive, &dir);
+        let out = unpack(&archive, &staging);
         let _ = std::fs::remove_file(&archive);
         out?;
         // The archives nest everything under a build directory. The binary
         // loads its libraries from beside itself, so the whole directory it
         // came in moves up together — picking out files by extension missed
         // `libllama-common.so.0`, and the server would not start.
-        flatten(&dir)?;
+        flatten(&staging)?;
 
         // CUDA on Windows needs its runtime DLLs, which ship as their own
         // archive. Unpacked into the same directory, beside the binary that
         // loads them.
         if flavour == "cuda" {
             if let Some(runtime) = cuda_runtime_asset() {
-                let rt = dir.join(&runtime);
+                let rt = staging.join(&runtime);
                 crate::stt::model::download_to(
                     &format!(
                         "https://github.com/ggml-org/llama.cpp/releases/download/{tag}/{runtime}"
@@ -346,15 +357,16 @@ impl Embedded {
                     on_progress,
                 )
                 .map_err(|e| e.to_string())?;
-                let out = unpack(&rt, &dir);
+                let out = unpack(&rt, &staging);
                 let _ = std::fs::remove_file(&rt);
                 out?;
-                flatten(&dir)?;
+                flatten(&staging)?;
             }
         }
 
-        let bin = dir.join(server_name());
+        let bin = staging.join(server_name());
         if !bin.is_file() {
+            let _ = std::fs::remove_dir_all(&staging);
             return Err("the archive did not contain a llama-server".into());
         }
         #[cfg(unix)]
@@ -362,8 +374,15 @@ impl Embedded {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755));
         }
-        std::fs::write(dir.join("build.txt"), format!("{tag} · {flavour}"))
+        std::fs::write(staging.join("build.txt"), format!("{tag} · {flavour}"))
             .map_err(|e| e.to_string())?;
+
+        // The swap. Everything above can fail without costing the install that
+        // is already working; from here on it is two filesystem operations.
+        wipe(&dir)?;
+        std::fs::rename(&staging, &dir).map_err(|e| {
+            format!("the new engine could not be moved into place: {e} — try again in a moment")
+        })?;
         Ok(())
     }
 
@@ -1043,6 +1062,37 @@ fn flatten(root: &Path) -> Result<(), String> {
         let _ = std::fs::rename(entry.path(), &dest);
     }
     let _ = std::fs::remove_dir_all(&home);
+    Ok(())
+}
+
+/// Remove a directory and everything in it, with patience.
+///
+/// Patience because of Windows. A process that has just exited can keep its
+/// binary and DLLs locked for a moment afterwards, and Defender takes its own
+/// look at every freshly written DLL while holding it open — so the first
+/// `remove_dir_all` after stopping the server fails with "access is denied"
+/// far more often than it has any right to. A few seconds of retries turns
+/// that from a failed install into a slightly slow one. What it must never do
+/// is fail quietly: an engine directory that was not cleared is how two builds
+/// end up on top of each other.
+fn wipe(dir: &Path) -> Result<(), String> {
+    const TRIES: u32 = 6;
+    for attempt in 0..TRIES {
+        match std::fs::remove_dir_all(dir) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if attempt + 1 == TRIES => {
+                return Err(format!(
+                    "could not clear {}: {e}. Something still has a file in there open — \
+                     close the app, wait a moment, and try again.",
+                    dir.display()
+                ));
+            }
+            Err(_) => {
+                std::thread::sleep(std::time::Duration::from_millis(250 * u64::from(attempt + 1)));
+            }
+        }
+    }
     Ok(())
 }
 

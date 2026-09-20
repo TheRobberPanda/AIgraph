@@ -1,16 +1,18 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { onEscapeLayer } from "../lib/escape";
 import {
   createFolder,
   deleteFolder,
   folderColor,
   listFolders,
+  folderMerges,
   mergeFolders,
   ROOT_FOLDER,
   type Folder,
 } from "../lib/folders";
 import FolderMark from "./FolderMark";
 import { reextractAll } from "../lib/settings";
+import { peep } from "../lib/helper";
 
 /**
  * Choose where this stretch of thinking gets filed, or start a new folder.
@@ -22,14 +24,21 @@ export default function FolderPicker({
   current,
   onPick,
   onClose,
+  anchor,
 }: {
   current: number;
   onPick: (id: number) => void;
   onClose: () => void;
+  /** When set, opens upward from the folder button instead of as a window over
+   *  everything. Used from the chat's folder button. */
+  anchor?: { x: number; y: number; w: number } | null;
 }) {
   const [folders, setFolders] = useState<Folder[]>([]);
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
+  // Only a press that started on the wash closes it; releasing a drag or a
+  // text selection out there does not.
+  const downOnWash = useRef(false);
   /** Deleting takes two clicks: the first arms it, the second does it. A
    *  folder is easy to hit by accident and there is no undo. */
   const [arming, setArming] = useState<number | null>(null);
@@ -47,6 +56,8 @@ export default function FolderPicker({
   const [note, setNote] = useState<string | null>(null);
 
   const refresh = () => listFolders().then(setFolders).catch((e) => setError(String(e)));
+  /** The popup's own element, to tell a click inside it from one outside. */
+  const popRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     void refresh();
@@ -54,11 +65,24 @@ export default function FolderPicker({
 
   useEffect(() => onEscapeLayer(onClose), [onClose]);
 
+  // Popped up from the chat's folder button: a tap anywhere else lets it go.
+  useEffect(() => {
+    if (!anchor) return;
+    const onDown = (e: MouseEvent) => {
+      const root = popRef.current;
+      if (root && !root.contains(e.target as Node)) onClose();
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [anchor, onClose]);
+
   async function doMerge(from: number, into: number) {
     setMerging(null);
     try {
       await mergeFolders(from, into);
       await refresh();
+      const last = (await folderMerges().catch(() => []))[0];
+      if (last) peep("Need to undo that merge?", [{ do: "unmerge_folders", merge_id: last.id, name: last.from_name }]);
       // Standing in the folder that just went away: follow its contents.
       if (current === from) onPick(into);
     } catch (err) {
@@ -80,22 +104,40 @@ export default function FolderPicker({
     }
   }
 
-  return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className="modal folder-modal" onClick={(e) => e.stopPropagation()}>
-        <h2 className="section">File this conversation in</h2>
+  const body = (
+    <>
+      <h2 className="section">File this conversation in</h2>
 
-        {error && <p className="error">{error}</p>}
+      {error && <p className="error">{error}</p>}
 
         <ul className="folder-list">
           {folders.map((f) => (
             <li key={f.id}>
               <button
-                className={
-                  f.id === current ? "folder-row on" : "folder-row"
-                }
+                className={[
+                  "folder-row",
+                  f.id === current && "on",
+                  merging === f.id && "merge-source",
+                  merging !== null && merging !== f.id && "merge-target",
+                ]
+                  .filter(Boolean)
+                  .join(" ")}
                 style={{ "--folder-color": folderColor(f.name) } as React.CSSProperties}
+                data-tip={
+                  merging === f.id
+                    ? "Click another folder to merge into it — or here to cancel"
+                    : merging !== null
+                      ? `Merge into ${f.name}`
+                      : undefined
+                }
                 onClick={() => {
+                  // Mid-merge, rows are targets: the next click says where
+                  // the picked-up folder goes, and itself puts it back.
+                  if (merging !== null) {
+                    if (merging === f.id) setMerging(null);
+                    else void doMerge(merging, f.id);
+                    return;
+                  }
                   onPick(f.id);
                   onClose();
                 }}
@@ -105,6 +147,11 @@ export default function FolderPicker({
                 <span className="row-meta">
                   {f.session_count} {f.session_count === 1 ? "conversation" : "conversations"}
                 </span>
+                {merging === f.id && (
+                  <span className="merge-arrow" aria-hidden>
+                    ↓
+                  </span>
+                )}
               </button>
               {rereading === f.id ? (
                 <button
@@ -160,25 +207,6 @@ export default function FolderPicker({
                     ×
                   </button>
                 ))}
-              {merging === f.id && (
-                <div className="merge-targets">
-                  <span className="row-meta">Merge {f.name} into</span>
-                  {folders
-                    .filter((t) => t.id !== f.id)
-                    .map((t) => (
-                      <button
-                        key={t.id}
-                        className="btn"
-                        onClick={() => void doMerge(f.id, t.id)}
-                      >
-                        {t.name}
-                      </button>
-                    ))}
-                  <button className="btn subtle" onClick={() => setMerging(null)}>
-                    Cancel
-                  </button>
-                </div>
-              )}
             </li>
           ))}
         </ul>
@@ -202,6 +230,34 @@ export default function FolderPicker({
             Done
           </button>
         </div>
+      </>
+  );
+
+  if (anchor) {
+    // Attached to the folder button, growing upward so it never covers the
+    // button it came from.
+    return (
+      <div
+        ref={popRef}
+        className="folder-pop"
+        style={{ left: anchor.x, bottom: `calc(100vh - ${anchor.y}px + 6px)`, minWidth: "17rem" }}
+      >
+        <div className="folder-pop-tip" aria-hidden="true" />
+        {body}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="modal-overlay"
+      onMouseDown={(e) => { downOnWash.current = e.target === e.currentTarget; }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget && downOnWash.current) onClose();
+      }}
+    >
+      <div className="modal folder-modal" onClick={(e) => e.stopPropagation()}>
+        {body}
       </div>
     </div>
   );

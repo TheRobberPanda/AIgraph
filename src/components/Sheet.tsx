@@ -17,10 +17,13 @@ export default function Sheet({
   onClose,
   depth = 0,
   size = "full",
+  className,
   children,
 }: {
   onClose: () => void;
   depth?: number;
+  /** An extra class on the sheet itself, for one that needs its own size. */
+  className?: string;
   /** "full" is a file you read against the thing behind it; "mid" is a
    *  control panel — models, mostly — that only needs its own height. */
   size?: "full" | "mid";
@@ -32,6 +35,12 @@ export default function Sheet({
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
   useEffect(() => onEscapeLayer(() => closeRef.current()), []);
+
+  // Only a press that starts on the wash may close it. A click ends wherever
+  // the button comes up, and the browser fires it at the press's and the
+  // release's common ancestor — so selecting text that slipped past the
+  // sheet's edge, or dragging out of it, closed the sheet on release.
+  const downOnWash = useRef(false);
 
   // Rendered at the top of the document rather than where it was written.
   //
@@ -48,7 +57,10 @@ export default function Sheet({
       // darkened the last and the whole window silted up.
       className={depth > 0 ? "sheet-overlay stacked" : "sheet-overlay"}
       style={{ zIndex: 70 + depth * 2 }}
-      onClick={onClose}
+      onMouseDown={(e) => { downOnWash.current = e.target === e.currentTarget; }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget && downOnWash.current) onClose();
+      }}
     >
       {/* A stacked sheet is inset on every side rather than pushed down. The
           offset was a top margin, so an idea opened from a conversation sat
@@ -56,7 +68,7 @@ export default function Sheet({
           the lower it sat. Inset keeps it centred and still shows there is
           something behind it. */}
       <div
-        className={`sheet${size === "mid" ? " sheet-mid" : ""}`}
+        className={`sheet${size === "mid" ? " sheet-mid" : ""}${className ? ` ${className}` : ""}`}
         style={depth > 0 ? { width: `calc(min(72rem, 92vw) - ${depth * 3}rem)` } : undefined}
         onClick={(e) => e.stopPropagation()}
       >

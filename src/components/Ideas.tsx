@@ -8,6 +8,7 @@ import {
   type SessionSummary,
 } from "../lib/chat";
 import Addenda from "./Addenda";
+import Confirm from "./Confirm";
 import ContextMenu from "./ContextMenu";
 import MoveTo from "./MoveTo";
 import Sheet from "./Sheet";
@@ -20,10 +21,12 @@ import { categoryColor } from "../lib/categories";
 import { ROOT_FOLDER } from "../lib/folders";
 import { longDate } from "../lib/format";
 import { repeatedAmong } from "../lib/similarity";
+import { dismissedRepeats, laterRepeats, onRepeatsChanged } from "../lib/repeats";
 import {
   extractionProgress,
   listIdeas,
   reextractSession,
+  keepProgress,
   onExtractionProgress,
   onIdeasChanged,
   type ExtractionProgress,
@@ -31,6 +34,9 @@ import {
   type Idea,
   type Phase,
 } from "../lib/ideas";
+
+/** How many subjects the filter shows before it collapses the rest. */
+const TAGS_SHOWN = 8;
 
 /** A glanceable label; the full text is still there on hover. */
 function shortTitle(text: string, max = 56): string {
@@ -73,12 +79,11 @@ function sessionsFor(idea: Idea): number {
  */
 export default function Ideas({
   folder,
-  onContinue,
+  current = null,
 }: {
   folder: number | null;
-  /** Picking a conversation back up makes it the live one, which the app has
-   *  to switch to — so it is handled above rather than here. */
-  onContinue?: (sessionId: number) => void;
+  /** The conversation open in the chat: listed first. */
+  current?: number | null;
 }) {
   const [ideas, setIdeas] = useState<Idea[]>([]);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
@@ -93,12 +98,13 @@ export default function Ideas({
     flash?: number;
   } | null>(null);
   const [progress, setProgress] = useState<ExtractionProgress | null>(null);
-  const [menu, setMenu] = useState<{ x: number; y: number; session: SessionSummary } | null>(null);
+  const [menu, setMenu] = useState<{ box: DOMRect; session: SessionSummary } | null>(null);
   const [moving, setMoving] = useState<number | null>(null);
   const [renaming, setRenaming] = useState<{ id: number; value: string } | null>(null);
   /** Subjects being shown. Empty means all of them — the same toggle the map's
    *  legend uses, so a subject is picked out the same way in both places. */
   const [subjects, setSubjects] = useState<Set<string>>(new Set());
+  const [allTags, setAllTags] = useState(false);
   /** Carried over from the conversations list, which this replaced. */
   const [query, setQuery] = useState("");
   const [showArchived, setShowArchived] = useState(false);
@@ -106,6 +112,8 @@ export default function Ideas({
   /** Conversations that were read and yielded nothing are kept out of the way
    *  rather than gone — this is the drawer they wait in. */
   const [showEmpty, setShowEmpty] = useState(false);
+  /** A conversation with no ideas, asked about before it is deleted. */
+  const [dropping, setDropping] = useState<SessionSummary | null>(null);
   // Re-renders once a second purely so the elapsed counter advances between
   // phase events — which can be minutes apart on a local model.
   const [, tick] = useState(0);
@@ -134,6 +142,16 @@ export default function Ideas({
     return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   }, [ideas]);
 
+  /** Collapsed, the filter keeps a row or two; the rest wait behind "+N more".
+   *  A subject that is currently filtering on always stays visible, so
+   *  collapsing never hides why the list is short. */
+  const shownTags = useMemo(() => {
+    if (allTags || tags.length <= TAGS_SHOWN) return tags;
+    const head = tags.slice(0, TAGS_SHOWN);
+    const kept = tags.slice(TAGS_SHOWN).filter(([name]) => subjects.has(name));
+    return [...head, ...kept];
+  }, [tags, allTags, subjects]);
+
   const shown = useMemo(
     () => (subjects.size === 0 ? ideas : ideas.filter((i) => subjects.has(i.category))),
     [ideas, subjects],
@@ -158,15 +176,12 @@ export default function Ideas({
     },
     [shown, sessions],
   );
+  const [dismissed, setDismissed] = useState(dismissedRepeats);
+  useEffect(() => onRepeatsChanged(() => setDismissed(dismissedRepeats())), []);
   const sessionRepeats = useMemo(
     () =>
-      repeatedAmong(
-        sessions.filter((s) => !isImportConversation(s.model)),
-        (s) => s.id,
-        (s) => `${s.title} ${s.opening}`,
-        0.6,
-      ),
-    [sessions],
+laterRepeats(sessions, dismissed),
+    [sessions, dismissed],
   );
 
   const groups = useMemo(() => {
@@ -238,8 +253,11 @@ export default function Ideas({
             tags: [],
             opening: "",
             title: "",
+            tag: "",
             archived: false,
             folder_id: ROOT_FOLDER,
+            digested_turns: 0,
+            text_chars: 0,
           },
           ideas: list,
         });
@@ -249,13 +267,27 @@ export default function Ideas({
     // current view only — the archive is the conversations themselves, so
     // there they are already listed — and only ones the filter keeps, so the
     // drawer narrows with the list above it.
-    const empty = visible.filter((s) => !bySession.has(s.id));
+    let empty = visible.filter((s) => !bySession.has(s.id));
+
+    // The conversation in the chat goes first, listed even before anything
+    // has been read out of it.
+    if (!showArchived && current !== null) {
+      const at = rows.findIndex((r) => r.session.id === current);
+      if (at > 0) rows.unshift(...rows.splice(at, 1));
+      else if (at < 0) {
+        const s = sessions.find((x) => x.id === current && !x.archived);
+        if (s) {
+          rows.unshift({ session: s, ideas: [] });
+          empty = empty.filter((x) => x.id !== current);
+        }
+      }
+    }
 
     // One folder is shown at a time, so the list is flat: no folder headings,
     // and no group for a conversation filed elsewhere. This tab is the folder
     // it is scoped to, and nothing outside it belongs on the page.
     return { rows, orphaned, empty };
-  }, [shown, sessions, query, showArchived]);
+  }, [shown, sessions, query, showArchived, current]);
 
   function toggle(sessionId: number) {
     setOpened((prev) => {
@@ -284,7 +316,10 @@ export default function Ideas({
   useEffect(() => {
     refresh();
     void extractionProgress().then(setProgress);
-    const subs = [onIdeasChanged(refresh), onExtractionProgress(setProgress)];
+    // Only what this screen shows. A read re-emits twice a second so a hung
+    // one can be told from a working one, and every one of those rebuilt the
+    // whole tree of ideas — and restarted the seconds counter's timer with it.
+    const subs = [onIdeasChanged(refresh), onExtractionProgress(keepProgress(setProgress))];
     return () => {
       subs.forEach((p) => void p.then((un) => un()));
     };
@@ -301,23 +336,16 @@ export default function Ideas({
     <div className="split">
     <div className="split-main">
     <div className="pane-inner">
-      {(running || progress?.last?.error) && (
+      {/* A read that failed is said once, on the status bar, with the debug
+          button flashing until it is looked at — not here, where it sat
+          under the list long after it mattered. */}
+      {running && (
       <div className="diag">
-        {running ? (
-          <div className="row">
-            <span className="spinner" aria-hidden="true" />
-            <span>{PHASE_LABELS[running.phase]}</span>
-            <span className="muted">{elapsed(running.started_at)}</span>
-          </div>
-        ) : (
-          progress?.last?.error && (
-            <p className="blurb">
-              <span className="error">
-                Session {progress.last.session_id} failed: {progress.last.error}
-              </span>
-            </p>
-          )
-        )}
+        <div className="row">
+          <span className="spinner" aria-hidden="true" />
+          <span>{PHASE_LABELS[running.phase]}</span>
+          <span className="muted">{elapsed(running.started_at)}</span>
+        </div>
       </div>
       )}
 
@@ -375,7 +403,7 @@ export default function Ideas({
 
       {tags.length > 1 && (
         <div className="tag-filter">
-          {tags.map(([name, n]) => (
+          {shownTags.map(([name, n]) => (
             <button
               type="button"
               key={name}
@@ -393,6 +421,11 @@ export default function Ideas({
               <span className="row-meta">{n}</span>
             </button>
           ))}
+          {tags.length > TAGS_SHOWN && (
+            <button type="button" className="tag-filter-more" onClick={() => setAllTags((v) => !v)}>
+              {allTags ? "Fewer subjects" : `+${tags.length - TAGS_SHOWN} more`}
+            </button>
+          )}
           {subjects.size > 0 && (
             <button type="button" className="tag-filter-clear" onClick={() => setSubjects(new Set())}>
               Show all
@@ -409,11 +442,84 @@ export default function Ideas({
         <p className="empty">{showArchived ? "Nothing archived here." : "Nothing here yet."}</p>
       ) : (
         <div className="tree">
-          {groups.rows.map(({ session, ideas: sessionIdeas }) => {
+          {/* The conversation open in the chat: set apart from the rest, marked
+              "selected", and never collapsed — it is the one being talked to. */}
+          {!showArchived && current !== null && (
+            (() => {
+              const selected = groups.rows.find((r) => r.session.id === current);
+              if (!selected) return null;
+              const { session, ideas: sessionIdeas } = selected;
+              const label = session.title || session.opening || `Conversation ${session.id}`;
+              return (
+                <div className="tree-group current">
+                  <div className="tree-head selected" onContextMenu={(e) => { e.preventDefault(); setMenu({ box: e.currentTarget.getBoundingClientRect(), session }); }}>
+                    <span className="selected-mark" aria-hidden="true">Selected</span>
+                    <button className="tree-title" onClick={() => openConversation(session.id)}>
+                      {isImportConversation(session.model) && <ImportNote />}
+                      {label}
+                      {session.tags.length > 0 && (
+                        <span className="chat-tags">
+                          {session.tags.map((t) => (
+                            <i key={t} className="tag-swatch" style={{ "--tag-color": categoryColor(t) } as React.CSSProperties} data-tip={t} />
+                          ))}
+                        </span>
+                      )}
+                    </button>
+                    <span className="tree-meta" data-tip={`${session.started_at ? longDate(session.started_at) + " · " : ""}${session.turn_count} turns · ${sessionIdeas.length} idea${sessionIdeas.length === 1 ? "" : "s"}`}>
+                      {sessionIdeas.length}
+                    </span>
+                    {sessionRepeats.has(session.id) && (
+                      <button type="button" className="repeat-mark" data-tip="You likely repeated this conversation somewhere — click to go there" aria-label="Likely repeated elsewhere" onClick={() => openConversation(sessionRepeats.get(session.id)!)}>!</button>
+                    )}
+                  </div>
+                  {sessionIdeas.length === 0 ? (
+                    <div className="tree-undigested">
+                      {session.digested_turns < session.turn_count || session.extract_state !== "done" ? (
+                        <>
+                          Not digested yet.
+                          <button className="btn" onClick={() => void reextractSession(session.id).then(refresh).catch(() => {})}>Digest now</button>
+                        </>
+                      ) : (
+                        "No ideas came out of it."
+                      )}
+                    </div>
+                  ) : (
+                    <ul className="list tree-children">
+                      {sessionIdeas.map((idea) => {
+                        const isOpen = panel?.kind === "idea" && panel.id === idea.id;
+                        const returned = sessionsFor(idea) > 1;
+                        return (
+                          <li key={idea.id} className={isOpen ? "idea open" : "idea"}>
+                            <button className="row-btn" onClick={() => openIdea(idea.id)} aria-expanded={isOpen}>
+                              <span className={returned ? "dot returned" : "dot"} style={{ "--dot-color": categoryColor(idea.category) } as React.CSSProperties} aria-hidden="true" />
+                              <span className="row-main">
+                                {idea.title && idea.title !== idea.claim ? idea.title : shortTitle(idea.claim)}
+                                <Addenda addenda={idea.addenda} />
+                              </span>
+                              {(returned || idea.evidence.length > 1) && (
+                                <span className="row-meta">
+                                  {returned ? `also in ${sessionsFor(idea) - 1} more` : `${idea.evidence.length} quotes`}
+                                </span>
+                              )}
+                            </button>
+                            {ideaRepeats.has(idea.id) && (
+                              <button type="button" className="repeat-mark" data-tip="You likely repeated this idea somewhere — click to go there" aria-label="Likely repeated elsewhere" onClick={() => openIdea(ideaRepeats.get(idea.id)!)}>!</button>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
+              );
+            })()
+          )}
+
+          {groups.rows.filter((r) => !(!showArchived && current !== null && r.session.id === current)).map(({ session, ideas: sessionIdeas }) => {
             const isCollapsed = !opened.has(session.id);
             const label = session.title || session.opening || `Conversation ${session.id}`;
             return (
-              <div key={session.id} className="tree-group">
+              <div key={session.id} className={session.id === current ? "tree-group current" : "tree-group"}>
                 {renaming?.id === session.id ? (
                   <form
                     className="tree-head"
@@ -439,7 +545,7 @@ export default function Ideas({
                     className="tree-head"
                     onContextMenu={(e) => {
                       e.preventDefault();
-                      setMenu({ x: e.clientX, y: e.clientY, session });
+                      setMenu({ box: e.currentTarget.getBoundingClientRect(), session });
                     }}
                   >
                     {/* The caret opens the ideas under it; the title opens the
@@ -493,34 +599,26 @@ export default function Ideas({
                         !
                       </button>
                     )}
-                    <span className="chat-actions">
-                      <button
-                        className="icon-btn"
-                        data-tip="Re-read this conversation for ideas"
-                        onClick={() => void reextractSession(session.id).then(refresh)}
-                      >
-                        <IconRewind />
-                      </button>
-                      <ArmedButton
-                        tip={session.archived ? "Unarchive" : "Archive"}
-                        once={session.archived}
-                        onFire={() =>
-                          void setSessionArchived(session.id, !session.archived).then(refresh)
-                        }
-                      >
-                        <IconArchive />
-                      </ArmedButton>
-                      <ArmedButton
-                        tip="Delete"
-                        danger
-                        onFire={() => void deleteSession(session.id).then(refresh).catch(() => {})}
-                      >
-                        <IconTrash />
-                      </ArmedButton>
-                    </span>
                   </div>
                 )}
 
+                {!isCollapsed && sessionIdeas.length === 0 && (
+                  <div className="tree-undigested">
+                    {session.digested_turns < session.turn_count || session.extract_state !== "done" ? (
+                      <>
+                        Not digested yet.
+                        <button
+                          className="btn"
+                          onClick={() => void reextractSession(session.id).then(refresh).catch(() => {})}
+                        >
+                          Digest now
+                        </button>
+                      </>
+                    ) : (
+                      "No ideas came out of it."
+                    )}
+                  </div>
+                )}
                 {!isCollapsed && (
                   <ul className="list tree-children">
                     {sessionIdeas.map((idea) => {
@@ -631,13 +729,17 @@ export default function Ideas({
                           >
                             <IconArchive />
                           </ArmedButton>
-                          <ArmedButton
-                            tip="Delete"
-                            danger
-                            onFire={() => void deleteSession(session.id).then(refresh).catch(() => {})}
+                          {/* Asked in a window, not armed in place. These
+                              rows are a drawer of conversations nothing came
+                              of — the easiest place in the app to delete
+                              something you meant only to glance at. */}
+                          <button
+                            className="icon-btn danger"
+                            data-tip="Delete"
+                            onClick={() => setDropping(session)}
                           >
                             <IconTrash />
-                          </ArmedButton>
+                          </button>
                         </span>
                       </li>
                     );
@@ -676,21 +778,15 @@ export default function Ideas({
 
       {menu && (
         <ContextMenu
-          x={menu.x}
-          y={menu.y}
+          over={menu.box}
+          x={menu.box.left}
+          y={menu.box.top}
           onClose={() => setMenu(null)}
           items={[
             {
               label: "Rename",
               onSelect: () =>
                 setRenaming({ id: menu.session.id, value: menu.session.title || menu.session.opening }),
-            },
-            {
-              // Only ever appends, which is why it is safe: the bytes before
-              // the join do not move, so every quote already recorded still
-              // points at the words it was taken from.
-              label: "Continue this conversation",
-              onSelect: () => onContinue?.(menu.session.id),
             },
             {
               label: menu.session.archived ? "Unarchive" : "Archive",
@@ -705,12 +801,30 @@ export default function Ideas({
               onSelect: () => setMoving(menu.session.id),
             },
             {
+              label: "Re-read for ideas",
+              icon: <IconRewind />,
+              onSelect: () => void reextractSession(menu.session.id).then(refresh).catch(() => {}),
+            },
+            {
               label: "Delete",
               danger: true,
               confirm: "Yes, delete it",
               onSelect: () => void deleteSession(menu.session.id).then(refresh).catch(() => {}),
             },
           ]}
+        />
+      )}
+
+      {dropping && (
+        <Confirm
+          title={`Delete "${shortTitle(dropping.title || dropping.opening || `Conversation ${dropping.id}`)}"? The conversation goes, and nothing came of it to keep.`}
+          danger
+          onCancel={() => setDropping(null)}
+          onConfirm={() => {
+            const id = dropping.id;
+            setDropping(null);
+            void deleteSession(id).then(refresh).catch(() => {});
+          }}
         />
       )}
 

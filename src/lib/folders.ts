@@ -55,6 +55,30 @@ export function mergeFolders(from: number, into: number): Promise<void> {
   return invoke("merge_folders", { from, into });
 }
 
+/** One folder folded into another, remembered for good so it can be undone. */
+export interface FolderMerge {
+  id: number;
+  from_id: number;
+  from_name: string;
+  into_id: number;
+  into_name: string;
+  session_ids: number[];
+  output_ids: number[];
+  merged_at: string;
+  undone_at: string | null;
+}
+
+/** Every folder merge ever made, newest first. */
+export function folderMerges(): Promise<FolderMerge[]> {
+  return invoke<FolderMerge[]>("folder_merges");
+}
+
+/** Take a merge apart: the folder comes back with what came across in it.
+ *  Resolves with the restored folder's id. */
+export function unmergeFolders(mergeId: number): Promise<number> {
+  return invoke<number>("unmerge_folders", { mergeId });
+}
+
 /** Which folder the conversation being had now will be filed into. */
 export function currentFolder(): Promise<number> {
   return invoke<number>("current_folder");

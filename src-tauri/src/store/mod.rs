@@ -30,12 +30,28 @@ pub enum StoreError {
     Provenance { evidence_id: i64, quote: String, found: String },
     #[error("trash: {0}")]
     Bin(String),
+    #[error("{0}")]
+    Other(String),
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
 
 pub struct Store {
     conn: Connection,
+}
+
+/// One folder folded into another, remembered so it can be taken apart.
+#[derive(Debug, Clone, Serialize)]
+pub struct FolderMerge {
+    pub id: i64,
+    pub from_id: i64,
+    pub from_name: String,
+    pub into_id: i64,
+    pub into_name: String,
+    pub session_ids: Vec<i64>,
+    pub output_ids: Vec<i64>,
+    pub merged_at: String,
+    pub undone_at: Option<String>,
 }
 
 /// A place to keep one line of thinking apart from another.
@@ -81,8 +97,17 @@ pub struct SessionSummary {
     /// Short AI-generated title, e.g. "American Economic Empire". Empty until
     /// extraction has run once, or set by hand.
     pub title: String,
+    /// The conversation's subject, set while it is being had and re-told when
+    /// it is digested. It is the whole of what a lived-in title shows up top.
+    pub tag: String,
     pub archived: bool,
     pub folder_id: i64,
+    /// How many turns the last read covered. Fewer than `turn_count` on a
+    /// conversation continued after it was read: the rest wait to be read.
+    pub digested_turns: i64,
+    /// Characters said across every turn, so "short" can mean little was
+    /// said rather than few turns: one pasted essay is one turn.
+    pub text_chars: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -756,30 +781,64 @@ impl Store {
             None => None,
         };
 
+        // The turns that did not change keep their rows. Evidence points at a
+        // turn by id and is deleted with it, so rewriting every turn threw
+        // away everything the earlier read had found.
+        let before = self.turns(session_id)?;
+        let role_of = |r: &Role| match r {
+            Role::User => "user",
+            Role::Assistant => "assistant",
+        };
+        let kept = rendered
+            .spans
+            .iter()
+            .zip(&before)
+            .take_while(|(span, old)| {
+                old.ord == span.ord as i64
+                    && old.role == role_of(&span.role)
+                    && old.text == rendered.text[span.start..span.end]
+            })
+            .count();
+
         let tx = self.conn.transaction()?;
+        // Filing again with nothing new said must not send the conversation
+        // back to the unread pile: picking a read conversation up and filing
+        // it — which is what clicking its row in the recents does — used to
+        // mark it `pending` every time, and it waited to be read all over
+        // again as if nobody had read it.
+        let unchanged = kept == rendered.spans.len() && before.len() == rendered.spans.len();
         tx.execute(
             "UPDATE sessions
-                SET ended_at = ?2, transcript = ?3, extract_state = 'pending',
-                    md_path = COALESCE(?4, md_path)
+                SET ended_at = ?2, transcript = ?3,
+                    extract_state = CASE WHEN ?6 = 1 THEN extract_state ELSE 'pending' END,
+                    md_path = COALESCE(?4, md_path),
+                    digested_turns = MIN(digested_turns, ?5)
               WHERE id = ?1",
             params![
                 session_id,
                 ended_at.to_rfc3339(),
                 rendered.text,
                 md_path.as_ref().map(|p| p.to_string_lossy().to_string()),
+                kept as i64,
+                unchanged as i64,
             ],
         )?;
-        tx.execute("DELETE FROM turns WHERE session_id = ?1", [session_id])?;
+        for (span, old) in rendered.spans.iter().zip(&before).take(kept) {
+            tx.execute(
+                "UPDATE turns SET start_byte = ?2, end_byte = ?3 WHERE id = ?1",
+                params![old.id, span.start as i64, span.end as i64],
+            )?;
+        }
+        for old in before.iter().skip(kept) {
+            tx.execute("DELETE FROM turns WHERE id = ?1", [old.id])?;
+        }
         {
             let mut stmt = tx.prepare(
                 "INSERT INTO turns (session_id, ord, role, text, start_byte, end_byte)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             )?;
-            for span in &rendered.spans {
-                let role = match span.role {
-                    Role::User => "user",
-                    Role::Assistant => "assistant",
-                };
+            for span in rendered.spans.iter().skip(kept) {
+                let role = role_of(&span.role);
                 stmt.execute(params![
                     session_id,
                     span.ord as i64,
@@ -800,6 +859,19 @@ impl Store {
     /// apart from another, so when one is chosen everything derived from a
     /// conversation outside it is out of view as well — otherwise the folders
     /// are labels rather than separations.
+    /// Every unarchived conversation, optionally in one folder — no cap, unlike
+    /// `list_sessions`, so a re-read reaches all of them.
+    pub fn unarchived_session_ids(&self, folder: Option<i64>) -> Result<Vec<i64>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id FROM sessions
+             WHERE archived = 0 AND (?1 IS NULL OR folder_id = ?1)
+             ORDER BY started_at DESC",
+        )?;
+        let ids =
+            stmt.query_map(params![folder], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    }
+
     pub fn list_sessions(&self, limit: i64, folder: Option<i64>) -> Result<Vec<SessionSummary>> {
         let mut stmt = self.conn.prepare(
             "SELECT s.id, s.started_at, s.ended_at, s.md_path, s.model, s.extract_state,
@@ -809,7 +881,9 @@ impl Store {
                     COALESCE((SELECT t.text FROM turns t
                               WHERE t.session_id = s.id AND t.role = 'user'
                               ORDER BY t.ord LIMIT 1), ''),
-                    s.title, s.archived, s.folder_id
+                    s.title, s.archived, s.folder_id, s.digested_turns,
+                    (SELECT COALESCE(SUM(LENGTH(t.text)), 0) FROM turns t WHERE t.session_id = s.id),
+                    s.tag
              FROM sessions s
              WHERE (?2 IS NULL OR s.folder_id = ?2)
              ORDER BY s.started_at DESC
@@ -830,22 +904,37 @@ impl Store {
                 title: r.get(9)?,
                 archived: r.get::<_, i64>(10)? != 0,
                 folder_id: r.get(11)?,
+                digested_turns: r.get(12)?,
+                text_chars: r.get(13)?,
+                tag: r.get(14)?,
             })
         })?;
 
         let mut summaries: Vec<SessionSummary> = rows.collect::<rusqlite::Result<_>>()?;
 
-        // One query for every session's subjects rather than one per session.
-        let mut tag_stmt = self.conn.prepare(
-            "SELECT DISTINCT e.session_id, i.category
-             FROM evidence e JOIN ideas i ON i.id = e.idea_id
-             WHERE i.category <> ''
-             ORDER BY i.category",
-        )?;
+        // One query for the returned sessions' subjects rather than one per
+        // session — and scoped to those sessions, so a limited page does not
+        // scan the subjects of the whole table. Most-common first: a
+        // conversation's subject is what most of its ideas are about, and
+        // that is the one tag it is shown wearing.
         let mut by_session: std::collections::HashMap<i64, Vec<String>> = Default::default();
-        for row in tag_stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
-            let (id, tag) = row?;
-            by_session.entry(id).or_default().push(tag);
+        if !summaries.is_empty() {
+            let placeholders =
+                std::iter::repeat("?").take(summaries.len()).collect::<Vec<_>>().join(",");
+            let mut tag_stmt = self.conn.prepare(&format!(
+                "SELECT e.session_id, i.category, COUNT(*) AS n
+                 FROM evidence e JOIN ideas i ON i.id = e.idea_id
+                 WHERE i.category <> '' AND e.session_id IN ({placeholders})
+                 GROUP BY e.session_id, i.category
+                 ORDER BY n DESC, i.category"
+            ))?;
+            let ids = summaries.iter().map(|s| s.id);
+            for row in tag_stmt.query_map(rusqlite::params_from_iter(ids), |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })? {
+                let (id, tag) = row?;
+                by_session.entry(id).or_default().push(tag);
+            }
         }
         for s in &mut summaries {
             s.tags = by_session.remove(&s.id).unwrap_or_default();
@@ -1040,12 +1129,20 @@ impl Store {
             .query_map([folder], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<rusqlite::Result<_>>()?;
 
+        // Prepared once and reused; preparing the same SQL per idea was the
+        // bulk of this call's cost on the Ideas tab.
+        let mut ev = self.conn.prepare(
+            "SELECT id, session_id, turn_id, quote, start_byte, end_byte, normalized, ambiguous
+             FROM evidence WHERE idea_id = ?1 ORDER BY created_at",
+        )?;
+        let mut nudge = self.conn.prepare("SELECT kind, text FROM nudges WHERE idea_id = ?1")?;
+
+        // Addenda for all of them in one query rather than one per idea.
+        let ids: Vec<i64> = rows.iter().map(|r| r.0).collect();
+        let mut addenda = self.addenda_for_ideas(&ids)?;
+
         let mut out = Vec::with_capacity(rows.len());
         for (id, claim, title, category) in rows {
-            let mut ev = self.conn.prepare(
-                "SELECT id, session_id, turn_id, quote, start_byte, end_byte, normalized, ambiguous
-                 FROM evidence WHERE idea_id = ?1 ORDER BY created_at",
-            )?;
             let evidence = ev
                 .query_map([id], |r| {
                     Ok(StoredEvidence {
@@ -1061,8 +1158,6 @@ impl Store {
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
 
-            let mut nudge =
-                self.conn.prepare("SELECT kind, text FROM nudges WHERE idea_id = ?1")?;
             let nudges = nudge
                 .query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1079,7 +1174,7 @@ impl Store {
                     .map(|(_, t)| t.clone())
                     .collect(),
                 weak: nudges.iter().filter(|(k, _)| k == "weak").map(|(_, t)| t.clone()).collect(),
-                addenda: self.addenda_for(id)?,
+                addenda: addenda.remove(&id).unwrap_or_default(),
             });
         }
         Ok(out)
@@ -1112,28 +1207,25 @@ impl Store {
     }
 
     pub fn diagnostics(&self) -> Result<Diagnostics> {
-        let ideas: i64 =
-            self.conn
-                .query_row("SELECT COUNT(*) FROM ideas WHERE archived = 0", [], |r| r.get(0))?;
-        let rejected: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM rejected_ideas WHERE archived = 0",
+        // One round trip rather than five: this runs on every progress emit.
+        let (ideas, rejected, normalized, done, pending) = self.conn.query_row(
+            "SELECT
+               (SELECT COUNT(*) FROM ideas WHERE archived = 0),
+               (SELECT COUNT(*) FROM rejected_ideas WHERE archived = 0),
+               (SELECT COUNT(*) FROM evidence WHERE normalized = 1),
+               (SELECT COUNT(*) FROM sessions WHERE extract_state = 'done'),
+               (SELECT COUNT(*) FROM sessions
+                  WHERE extract_state IN ('pending','extracting') AND archived = 0)",
             [],
-            |r| r.get(0),
-        )?;
-        let normalized: i64 =
-            self.conn.query_row("SELECT COUNT(*) FROM evidence WHERE normalized = 1", [], |r| {
-                r.get(0)
-            })?;
-        let done: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM sessions WHERE extract_state = 'done'",
-            [],
-            |r| r.get(0),
-        )?;
-        let pending: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM sessions
-              WHERE extract_state IN ('pending','extracting') AND archived = 0",
-            [],
-            |r| r.get(0),
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?,
+                ))
+            },
         )?;
 
         let mut stmt = self.conn.prepare(
@@ -1246,8 +1338,44 @@ impl Store {
             })?
             .collect::<rusqlite::Result<_>>()?;
 
+        // Paragraph breaks and reply digests are each read in one batched
+        // query rather than two per turn: opening an archived conversation
+        // otherwise runs 2·N queries.
+        let all_turns = self.turns(session_id)?;
+        let turn_ids: Vec<i64> = all_turns.iter().map(|t| t.id).collect();
+        let mut paragraph_map: std::collections::HashMap<i64, Vec<usize>> =
+            std::collections::HashMap::new();
+        let mut digest_map: std::collections::HashMap<i64, String> =
+            std::collections::HashMap::new();
+        if !turn_ids.is_empty() {
+            let placeholders =
+                std::iter::repeat("?").take(turn_ids.len()).collect::<Vec<_>>().join(",");
+            let mut para_stmt = self.conn.prepare(&format!(
+                "SELECT turn_id, offsets FROM turn_paragraphs WHERE turn_id IN ({placeholders})"
+            ))?;
+            let rows = para_stmt.query_map(rusqlite::params_from_iter(turn_ids.iter()), |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (id, raw) = row?;
+                paragraph_map
+                    .insert(id, serde_json::from_str::<Vec<usize>>(&raw).unwrap_or_default());
+            }
+
+            let mut digest_stmt = self.conn.prepare(&format!(
+                "SELECT turn_id, content FROM reply_digests WHERE turn_id IN ({placeholders})"
+            ))?;
+            let rows = digest_stmt.query_map(rusqlite::params_from_iter(turn_ids.iter()), |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (id, content) = row?;
+                digest_map.insert(id, content);
+            }
+        }
+
         let mut turns = Vec::new();
-        for turn in self.turns(session_id)? {
+        for turn in all_turns {
             let text = &turn.text;
 
             // Two independent sets of positions over the same string: where an
@@ -1271,7 +1399,7 @@ impl Store {
                 cursor = end;
             }
 
-            let breaks = self.paragraphs_for(turn.id)?;
+            let breaks = paragraph_map.remove(&turn.id).unwrap_or_default();
 
             // Every position where the run has to end: a highlight starting or
             // ending, or a paragraph beginning.
@@ -1329,12 +1457,7 @@ impl Store {
                 }
             }
 
-            let digest = self
-                .conn
-                .query_row("SELECT content FROM reply_digests WHERE turn_id = ?1", [turn.id], |r| {
-                    r.get::<_, String>(0)
-                })
-                .optional()?;
+            let digest = digest_map.remove(&turn.id);
             turns.push(ViewTurn { id: turn.id, role: turn.role, segments, digest });
         }
 
@@ -1672,6 +1795,65 @@ impl Store {
             stmt.query_map([idea_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         let label = if title.trim().is_empty() { claim.clone() } else { title };
         Ok(Some((label, claim, quotes)))
+    }
+
+    /// The conversation each idea's earliest piece of evidence came from,
+    /// batched. Same choice as `idea_session` — the row with the lowest id.
+    pub fn idea_sessions(&self, ids: &[i64]) -> Result<std::collections::HashMap<i64, i64>> {
+        if ids.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+        let placeholders = std::iter::repeat("?").take(ids.len()).collect::<Vec<_>>().join(",");
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT idea_id, session_id FROM evidence
+             WHERE id IN (
+               SELECT MIN(id) FROM evidence WHERE idea_id IN ({placeholders}) GROUP BY idea_id
+             )"
+        ))?;
+        let mut out = std::collections::HashMap::with_capacity(ids.len());
+        for row in stmt.query_map(rusqlite::params_from_iter(ids.iter()), |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        })? {
+            let (id, session) = row?;
+            out.insert(id, session);
+        }
+        Ok(out)
+    }
+
+    /// Title, claim and quotes for a set of ideas, batched. Mirrors
+    /// `idea_material` without three queries per idea.
+    pub fn idea_materials(
+        &self,
+        ids: &[i64],
+    ) -> Result<std::collections::HashMap<i64, (String, String, Vec<String>)>> {
+        if ids.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+        let placeholders = std::iter::repeat("?").take(ids.len()).collect::<Vec<_>>().join(",");
+        let mut out = std::collections::HashMap::with_capacity(ids.len());
+        let mut head = self
+            .conn
+            .prepare(&format!("SELECT id, title, claim FROM ideas WHERE id IN ({placeholders})"))?;
+        for row in head.query_map(rusqlite::params_from_iter(ids.iter()), |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+        })? {
+            let (id, title, claim) = row?;
+            let label = if title.trim().is_empty() { claim.clone() } else { title };
+            out.insert(id, (label, claim, Vec::new()));
+        }
+        let mut quotes = self.conn.prepare(&format!(
+            "SELECT idea_id, quote FROM evidence
+             WHERE idea_id IN ({placeholders}) ORDER BY idea_id, id"
+        ))?;
+        for row in quotes.query_map(rusqlite::params_from_iter(ids.iter()), |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })? {
+            let (id, quote) = row?;
+            if let Some((_, _, q)) = out.get_mut(&id) {
+                q.push(quote);
+            }
+        }
+        Ok(out)
     }
 
     /// Every turn of every conversation in one folder, in order.
@@ -2137,13 +2319,23 @@ impl Store {
     ///
     /// Split from `apply_decision` because reconciliation decides each idea
     /// individually, while rejections are a property of the session as a whole.
-    pub fn save_rejections(&mut self, session_id: i64, extraction: &Extraction) -> Result<()> {
+    ///
+    /// `partial` is a read of only the turns added since the last one: the
+    /// notes that read left stay, and these join them.
+    pub fn save_rejections(
+        &mut self,
+        session_id: i64,
+        extraction: &Extraction,
+        partial: bool,
+    ) -> Result<()> {
         let now = Utc::now().to_rfc3339();
         let tx = self.conn.transaction()?;
 
         // Re-extraction of the same session should replace its notes, not
         // accumulate a second set.
-        tx.execute("DELETE FROM session_nudges WHERE session_id = ?1", [session_id])?;
+        if !partial {
+            tx.execute("DELETE FROM session_nudges WHERE session_id = ?1", [session_id])?;
+        }
         for note in &extraction.conversation.notes {
             tx.execute(
                 "INSERT INTO session_nudges (session_id, kind, text, quote) VALUES (?1, ?2, ?3, ?4)",
@@ -2164,7 +2356,9 @@ impl Store {
             )?;
         }
         tx.execute(
-            "UPDATE sessions SET extract_state = 'done', extract_error = NULL WHERE id = ?1",
+            "UPDATE sessions SET extract_state = 'done', extract_error = NULL,
+                    digested_turns = (SELECT COUNT(*) FROM turns t WHERE t.session_id = ?1)
+              WHERE id = ?1",
             [session_id],
         )?;
         tx.commit()?;
@@ -2309,6 +2503,23 @@ impl Store {
         rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
     }
 
+    /// The conversation tags already in use in one folder, or in all of them.
+    ///
+    /// The same list the rail's tag picker offers, so a tag assigned to a new
+    /// conversation reuses a subject a conversation already wears rather than
+    /// coining a near-synonym pulled from the ideas' vocabulary.
+    pub fn session_tags_in(&self, folder: Option<i64>) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT tag, COUNT(*) c FROM sessions
+             WHERE tag <> ''
+               AND (?1 IS NULL OR folder_id = ?1)
+             GROUP BY tag ORDER BY c DESC, tag
+             LIMIT 40",
+        )?;
+        let rows = stmt.query_map([folder], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
+    }
+
     /// Every idea with its stored vector, for shortlisting.
     ///
     /// Vectors from a different embedding model are skipped rather than
@@ -2337,6 +2548,38 @@ impl Store {
         )?;
         let rows = stmt.query_map([embed::MODEL_ID], |r| Ok((r.get(0)?, r.get(1)?)))?;
         rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
+    }
+
+    /// Vectors for a chosen set of ideas, for the recall shortlist.
+    ///
+    /// Reading only these rather than every stored vector keeps a chat message
+    /// from unpacking the whole embedding table; the shortlist only ever needs
+    /// the recent ideas it was handed. Unknown or other-model ids are absent.
+    pub fn embeddings_for(&self, ids: &[i64]) -> Result<std::collections::HashMap<i64, Vec<f32>>> {
+        if ids.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+        let placeholders = std::iter::repeat("?").take(ids.len()).collect::<Vec<_>>().join(",");
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT idea_id, vec FROM embeddings
+             WHERE model = ?1 AND idea_id IN ({placeholders})"
+        ))?;
+        let model = embed::MODEL_ID.to_string();
+        let mut binds: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(ids.len() + 1);
+        binds.push(&model);
+        for id in ids {
+            binds.push(id);
+        }
+        let rows = stmt.query_map(rusqlite::params_from_iter(binds), |r| {
+            let blob: Vec<u8> = r.get(1)?;
+            Ok((r.get::<_, i64>(0)?, embed::unpack(&blob)))
+        })?;
+        let mut out = std::collections::HashMap::with_capacity(ids.len());
+        for row in rows {
+            let (id, vec) = row?;
+            out.insert(id, vec);
+        }
+        Ok(out)
     }
 
     pub fn set_embedding(&self, idea_id: i64, vec: &[f32]) -> Result<()> {
@@ -2551,6 +2794,44 @@ impl Store {
         Ok(rows)
     }
 
+    /// Addenda for a set of ideas, batched. Mirrors `addenda_for` without one
+    /// query per idea.
+    pub fn addenda_for_ideas(
+        &self,
+        ids: &[i64],
+    ) -> Result<std::collections::HashMap<i64, Vec<Addendum>>> {
+        if ids.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+        let placeholders = std::iter::repeat("?").take(ids.len()).collect::<Vec<_>>().join(",");
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT d.idea_id, d.id, d.text, d.kind, o.claim
+             FROM addenda d
+             LEFT JOIN relations r ON r.id = d.relation_id
+             LEFT JOIN ideas o ON o.id = CASE WHEN r.idea_a = d.idea_id
+                                              THEN r.idea_b ELSE r.idea_a END
+             WHERE d.idea_id IN ({placeholders})
+             ORDER BY d.idea_id, d.created_at, d.id"
+        ))?;
+        let mut out: std::collections::HashMap<i64, Vec<Addendum>> =
+            std::collections::HashMap::new();
+        for row in stmt.query_map(rusqlite::params_from_iter(ids.iter()), |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                Addendum {
+                    id: r.get(1)?,
+                    text: r.get(2)?,
+                    kind: r.get(3)?,
+                    other_claim: r.get(4)?,
+                },
+            ))
+        })? {
+            let (idea_id, a) = row?;
+            out.entry(idea_id).or_default().push(a);
+        }
+        Ok(out)
+    }
+
     /// The longer account of a clash, once one has been written.
     pub fn contradiction_explanation(&self, relation_id: i64) -> Result<Option<String>> {
         Ok(self.conn.query_row(
@@ -2723,7 +3004,9 @@ impl Store {
         )?;
 
         tx.execute(
-            "UPDATE sessions SET extract_state = 'pending', extract_error = NULL WHERE id = ?1",
+            "UPDATE sessions SET extract_state = 'pending', extract_error = NULL,
+                    digested_turns = 0
+              WHERE id = ?1",
             [session_id],
         )?;
         tx.commit()?;
@@ -3518,6 +3801,28 @@ impl Store {
         Ok(())
     }
 
+    /// Write the subject and a working title a live conversation was given onto
+    /// its filed session. The title respects the person's own rename; the tag
+    /// is theirs to set again by reading it again.
+    pub fn set_session_annotation(&mut self, session_id: i64, title: &str, tag: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE sessions SET tag = ?2,
+                    title = CASE WHEN title_locked = 0 THEN ?3 ELSE title END
+              WHERE id = ?1",
+            params![session_id, tag, title],
+        )?;
+        Ok(())
+    }
+
+    /// Give a session its subject alone, as a digest decides what it was about.
+    pub fn set_session_tag(&mut self, session_id: i64, tag: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE sessions SET tag = ?2 WHERE id = ?1",
+            params![session_id, tag],
+        )?;
+        Ok(())
+    }
+
     /// Replace one session's definitions with what a read just found.
     ///
     /// One taken off the list stays off, and one the person rewrote stays as
@@ -3527,13 +3832,17 @@ impl Store {
         &mut self,
         session_id: i64,
         found: &[crate::extract::VerifiedDefinition],
+        partial: bool,
     ) -> Result<()> {
         let tx = self.conn.transaction()?;
-        tx.execute(
-            "DELETE FROM definitions
-              WHERE session_id = ?1 AND archived = 0 AND edited = 0 AND binned_at IS NULL",
-            [session_id],
-        )?;
+        // A read of only the new turns adds to what the earlier read found.
+        if !partial {
+            tx.execute(
+                "DELETE FROM definitions
+                  WHERE session_id = ?1 AND archived = 0 AND edited = 0 AND binned_at IS NULL",
+                [session_id],
+            )?;
+        }
         let now = Utc::now().to_rfc3339();
         for d in found {
             let term = d.raw.term.trim();
@@ -3738,7 +4047,38 @@ impl Store {
         } else {
             ROOT_FOLDER
         };
+        let name_of = |id: i64| -> Result<String> {
+            Ok(self
+                .conn
+                .query_row("SELECT name FROM folders WHERE id = ?1", [id], |r| r.get(0))
+                .optional()?
+                .unwrap_or_default())
+        };
+        let (from_name, into_name) = (name_of(from)?, name_of(into)?);
+        let ids_in = |sql: &str| -> Result<Vec<i64>> {
+            Ok(self
+                .conn
+                .prepare(sql)?
+                .query_map([from], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?)
+        };
+        let sessions = ids_in("SELECT id FROM sessions WHERE folder_id = ?1")?;
+        let outputs = ids_in("SELECT id FROM make_outputs WHERE folder_id = ?1")?;
         let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO folder_merges
+                 (from_id, from_name, into_id, into_name, session_ids, output_ids, merged_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                from,
+                from_name,
+                into,
+                into_name,
+                serde_json::to_string(&sessions).unwrap_or_default(),
+                serde_json::to_string(&outputs).unwrap_or_default(),
+                Utc::now().to_rfc3339()
+            ],
+        )?;
         tx.execute("UPDATE sessions SET folder_id = ?2 WHERE folder_id = ?1", params![from, into])?;
         tx.execute(
             "UPDATE make_outputs SET folder_id = ?2 WHERE folder_id = ?1",
@@ -3749,7 +4089,78 @@ impl Store {
         Ok(())
     }
 
+    /// Every folder merge ever made, newest first.
+    pub fn folder_merges(&self) -> Result<Vec<FolderMerge>> {
+        let mut st = self.conn.prepare(
+            "SELECT id, from_id, from_name, into_id, into_name, session_ids, output_ids,
+                    merged_at, undone_at
+             FROM folder_merges ORDER BY id DESC",
+        )?;
+        let rows = st
+            .query_map([], |r| {
+                let ids = |s: String| serde_json::from_str::<Vec<i64>>(&s).unwrap_or_default();
+                Ok(FolderMerge {
+                    id: r.get(0)?,
+                    from_id: r.get(1)?,
+                    from_name: r.get(2)?,
+                    into_id: r.get(3)?,
+                    into_name: r.get(4)?,
+                    session_ids: ids(r.get(5)?),
+                    output_ids: ids(r.get(6)?),
+                    merged_at: r.get(7)?,
+                    undone_at: r.get(8)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    /// Take a merge apart: the folder comes back under its old name and what
+    /// came across with it goes back in — only what still sits where the merge
+    /// left it, so anything moved since stays where the person put it.
+    /// Returns the restored folder's id.
+    pub fn unmerge_folders(&mut self, merge_id: i64) -> Result<i64> {
+        let m = self
+            .folder_merges()?
+            .into_iter()
+            .find(|m| m.id == merge_id)
+            .ok_or_else(|| StoreError::Other(format!("no merge {merge_id}")))?;
+        if m.undone_at.is_some() {
+            return Err(StoreError::Other("that merge was already undone".into()));
+        }
+        let name = if m.from_name.trim().is_empty() { "Unmerged" } else { m.from_name.as_str() };
+        let folder = self.create_folder(name)?;
+        let tx = self.conn.transaction()?;
+        for id in &m.session_ids {
+            tx.execute(
+                "UPDATE sessions SET folder_id = ?2 WHERE id = ?1 AND folder_id = ?3",
+                params![id, folder, m.into_id],
+            )?;
+        }
+        for id in &m.output_ids {
+            tx.execute(
+                "UPDATE make_outputs SET folder_id = ?2 WHERE id = ?1 AND folder_id = ?3",
+                params![id, folder, m.into_id],
+            )?;
+        }
+        tx.execute(
+            "UPDATE folder_merges SET undone_at = ?2, restored_id = ?3 WHERE id = ?1",
+            params![merge_id, Utc::now().to_rfc3339(), folder],
+        )?;
+        tx.commit()?;
+        Ok(folder)
+    }
+
     /// Which folder a conversation is filed in.
+    /// How many turns the last read of this conversation covered.
+    pub fn digested_turns(&self, session_id: i64) -> Result<i64> {
+        Ok(self.conn.query_row(
+            "SELECT digested_turns FROM sessions WHERE id = ?1",
+            [session_id],
+            |r| r.get(0),
+        )?)
+    }
+
     pub fn session_folder(&self, session_id: i64) -> Result<i64> {
         Ok(self.conn.query_row(
             "SELECT COALESCE(folder_id, 1) FROM sessions WHERE id = ?1",
@@ -3916,8 +4327,63 @@ impl Store {
     }
 
     /// One output, by id.
+    ///
+    /// A direct lookup rather than listing every output (with the full text of
+    /// each) and finding the one. Opening a document is the common path.
     pub fn get_make_output(&self, id: i64) -> Result<Option<MakeOutputRow>> {
-        Ok(self.list_make_outputs(None)?.into_iter().find(|o| o.id == id))
+        let row = self
+            .conn
+            .query_row(
+                "SELECT id, folder_id, title, summary, content, format, prompt, sessions,
+                        archived, created_at, updated_at
+                 FROM make_outputs WHERE id = ?1",
+                [id],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, String>(7)?,
+                        r.get::<_, i64>(8)?,
+                        r.get::<_, String>(9)?,
+                        r.get::<_, String>(10)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((
+            id,
+            folder_id,
+            title,
+            summary,
+            content,
+            format,
+            prompt,
+            sessions,
+            archived,
+            created_at,
+            updated_at,
+        )) = row
+        else {
+            return Ok(None);
+        };
+        Ok(Some(MakeOutputRow {
+            id,
+            folder_id,
+            title,
+            summary,
+            content,
+            format,
+            prompt,
+            sessions: self.output_sources(&sessions)?,
+            archived: archived != 0,
+            created_at,
+            updated_at,
+        }))
     }
 
     /// Replace an output's text — by hand, or after the model revised it.
@@ -5062,6 +5528,34 @@ mod tests {
     }
 
     #[test]
+    fn a_merge_is_remembered_and_can_be_taken_apart() {
+        let mut store = Store::open_in_memory().unwrap();
+        let (a, _) = session_with(&mut store, "one");
+        let (b, _) = session_with(&mut store, "two");
+        let (c, _) = session_with(&mut store, "three");
+        let work = store.create_folder("Work").unwrap();
+        let play = store.create_folder("Play").unwrap();
+        store.set_session_folder(a, work).unwrap();
+        store.set_session_folder(b, play).unwrap();
+        store.set_session_folder(c, play).unwrap();
+
+        store.merge_folders(play, work).unwrap();
+        let merges = store.folder_merges().unwrap();
+        assert_eq!(merges.len(), 1);
+        assert_eq!(merges[0].from_name, "Play");
+        assert_eq!(merges[0].session_ids.len(), 2);
+
+        // Moved on by hand since: it stays where it was put.
+        store.set_session_folder(c, ROOT_FOLDER).unwrap();
+        let back = store.unmerge_folders(merges[0].id).unwrap();
+        assert_eq!(store.session_folder(a).unwrap(), work);
+        assert_eq!(store.session_folder(b).unwrap(), back);
+        assert_eq!(store.session_folder(c).unwrap(), ROOT_FOLDER);
+        assert!(store.folder_merges().unwrap()[0].undone_at.is_some());
+        assert!(store.unmerge_folders(merges[0].id).is_err(), "only once");
+    }
+
+    #[test]
     fn a_folder_hides_everything_outside_it() {
         let mut store = Store::open_in_memory().unwrap();
         let (kept, turns_a) = session_with(&mut store, "latency is the real problem");
@@ -5591,5 +6085,52 @@ mod tests {
         assert_eq!(output.sessions[0].status, "trashed");
         assert!(output.sessions[0].trash_id.is_some());
         assert_eq!(output.sessions[0].title, "A talk");
+    }
+
+    /// A conversation's own subject is stored on it and read back, and a
+    /// working title given while it was live sticks unless the person renamed
+    /// it by hand.
+    #[test]
+    fn a_live_annotation_is_stored_and_read_back() {
+        let mut store = Store::open_in_memory().unwrap();
+        let (s, _) = session_with(&mut store, "Debt binds the future");
+        store.set_session_annotation(s, "Debt Binds the Future", "money").unwrap();
+
+        let listed = store.list_sessions(-1, None).unwrap();
+        assert_eq!(listed[0].tag, "money");
+        assert_eq!(listed[0].title, "Debt Binds the Future");
+
+        // A person's own name wins forever; the working one cannot overwrite it.
+        store.rename_session(s, "My Name").unwrap();
+        store.set_session_annotation(s, "Should Not Stick", "debt").unwrap();
+        let listed = store.list_sessions(-1, None).unwrap();
+        assert_eq!(listed[0].title, "My Name", "a hand rename is never overwritten");
+        assert_eq!(listed[0].tag, "debt", "the tag is still retold");
+    }
+
+    #[test]
+    fn the_digest_reassigns_the_tag() {
+        let mut store = Store::open_in_memory().unwrap();
+        let (s, _) = session_with(&mut store, "Debt binds the future");
+        store.set_session_tag(s, "money").unwrap();
+        store.set_session_tag(s, "debt").unwrap();
+        let listed = store.list_sessions(-1, None).unwrap();
+        assert_eq!(listed[0].tag, "debt", "the later read's subject wins");
+    }
+
+    /// The list the rail's tag picker and the annotation are told to reuse:
+    /// the tags conversations already wear, most used first, not the ideas'.
+    #[test]
+    fn session_tags_come_most_used_first() {
+        let mut store = Store::open_in_memory().unwrap();
+        let (a, _) = session_with(&mut store, "One");
+        let (b, _) = session_with(&mut store, "Two");
+        let (c, _) = session_with(&mut store, "Three");
+        store.set_session_tag(a, "money").unwrap();
+        store.set_session_tag(b, "debt").unwrap();
+        store.set_session_tag(c, "money").unwrap();
+
+        let listed = store.session_tags_in(None).unwrap();
+        assert_eq!(listed, ["money", "debt"], "most worn first, then the rest");
     }
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import {
   forceCenter,
   forceCollide,
@@ -29,6 +29,7 @@ import { ConversationFile, IdeaFile } from "./Deep";
 import FilePanel from "./FilePanel";
 import Resolve from "./Resolve";
 import { IconFit, IconZoomIn, IconZoomOut } from "./Icons";
+import { onTagsChanged, tags as allTags } from "../lib/tags";
 
 /**
  * The map, drawn on a 2D canvas over a live force simulation.
@@ -91,6 +92,9 @@ interface Palette {
   contradicts: string;
   /** A tie between two ideas in the simplified map. */
   ideaLink: string;
+  /** The wood a branch starts as: its own colour, not the conversation's, so
+   *  the lines do not read as more of the conversation node. */
+  branch: string;
   category: string;
   labelConversation: string;
   labelIdea: string;
@@ -106,14 +110,6 @@ interface Palette {
   /** The simplified map wears Obsidian's graph colours, light or dark to
    *  match the theme. */
   obsidian: { bg: string; line: string; text: string };
-}
-
-/** Whether a hex colour is closer to black than to white. */
-function isDark(hex: string): boolean {
-  const m = /^#?([0-9a-f]{6})$/i.exec(hex);
-  if (!m) return true;
-  const v = parseInt(m[1], 16);
-  return ((v >> 16) & 255) * 0.299 + ((v >> 8) & 255) * 0.587 + (v & 255) * 0.114 < 128;
 }
 
 function token(style: CSSStyleDeclaration, name: string, fallback: string): string {
@@ -143,6 +139,9 @@ function readPalette(): Palette {
     related: `color-mix(in srgb, ${verdant} 70%, transparent)`,
     contradicts: `color-mix(in srgb, ${danger} 70%, transparent)`,
     ideaLink: `color-mix(in srgb, ${violet} 85%, transparent)`,
+    // A quiet, muted wood: never the accent a conversation node wears, so a
+    // branch is read as a connection rather than as a second conversation.
+    branch: `color-mix(in srgb, ${muted} 62%, ${line})`,
     category: `color-mix(in srgb, ${muted} 30%, transparent)`,
     labelConversation: accent,
     labelIdea: `color-mix(in srgb, ${muted} 85%, transparent)`,
@@ -156,9 +155,13 @@ function readPalette(): Palette {
     stem: verdant,
     petal: gold,
     pollen: gold,
-    obsidian: isDark(token(st, "--bg", "#201d1b"))
-      ? { bg: "#1e1e1e", line: "#4d4d4d", text: "#dadada" }
-      : { bg: "#ffffff", line: "#c8c8c8", text: "#222222" },
+    // The theme's own ground, so the map is not a grey slab in a warm or
+    // light theme. Lines and names are mixed from it rather than fixed.
+    obsidian: {
+      bg: token(st, "--bg", "#201d1b"),
+      line: `color-mix(in srgb, ${muted} 45%, ${token(st, "--bg", "#201d1b")})`,
+      text: `color-mix(in srgb, ${fg} 85%, ${muted})`,
+    },
   };
 }
 
@@ -331,6 +334,9 @@ type Extent = { x0: number; y0: number; x1: number; y1: number };
 interface Placed {
   /** Rings to draw, as hub and radius. Galaxy only. */
   rings: { hub: Node; radius: number }[];
+  /** Each galaxy's own ellipse about the galactic centre: where it starts and
+   *  how far its two axes reach. Galaxy only. */
+  hubOrbits: Map<Node, { a: number; b: number; phase: number }>;
   orbits: Orbiting[];
   roots: ForestRoot[];
   limbs: ForestLimb[];
@@ -350,6 +356,7 @@ interface Placed {
 function emptyPlaced(): Placed {
   return {
     rings: [],
+    hubOrbits: new Map(),
     orbits: [],
     roots: [],
     limbs: [],
@@ -582,54 +589,43 @@ function arrangeGalaxy(
     ringsByHub.set(hub, rings);
     size.set(hub, (rings.length ? ringRadius(rings.length - 1, inner) : 0) + hub.r + 24);
   }
-  const gap = 90 * SPREAD_GAP[spread];
-  const widest = Math.max(1, ...size.values());
 
-  // A golden-angle spiral: galaxies do not sit on a grid, and this spaces
-  // them without any two landing at the same distance and angle. The first
-  // sits at the centre, so a folder with one or two conversations is not
-  // framed around an empty middle.
-  const pos = hubs.map((_, i) => {
-    const away = i === 0 ? 0 : (widest * 2 + gap) * Math.sqrt(i) * 0.62;
-    return { x: Math.cos(i * 2.399963) * away, y: Math.sin(i * 2.399963) * away * flat };
-  });
-  // The spiral is flattened to the pane and the rings are not, so two
-  // systems can still overlap. Push apart whatever is closer than its two
-  // sizes and the gap; the flattening survives wherever it fits.
-  for (let pass = 0; pass < 80; pass++) {
-    let moved = false;
-    for (let i = 0; i < hubs.length; i++) {
-      for (let j = i + 1; j < hubs.length; j++) {
-        const need = size.get(hubs[i])! + size.get(hubs[j])! + gap;
-        let dx = pos[j].x - pos[i].x;
-        let dy = pos[j].y - pos[i].y;
-        let d = Math.hypot(dx, dy);
-        if (d >= need) continue;
-        if (d < 1e-3) {
-          dx = 1;
-          dy = 0;
-          d = 1;
-        }
-        const push = (need - d) / 2 / d;
-        pos[i].x -= dx * push;
-        pos[i].y -= dy * push;
-        pos[j].x += dx * push;
-        pos[j].y += dy * push;
-        moved = true;
-      }
-    }
-    if (!moved) break;
+  // Nested elliptical orbits. Every conversation orbits the centre on its own
+  // ellipse; they all share the same centre and the same squish, so no two
+  // paths ever cross. The radii are spaced so one system's idea ring cannot
+  // reach its neighbour's, and since they all turn at the same angular speed
+  // they never lap each other — nothing clashes while the galaxy rotates.
+  const ell = 0.25;
+  const sorted = [...hubs].sort((a, b) => (size.get(a) ?? 0) - (size.get(b) ?? 0));
+  const orbitA = new Map<Node, number>();
+  let curA = 320;
+  let prev = 0;
+  for (const hub of sorted) {
+    const s = size.get(hub) ?? 30;
+    curA += prev + s;
+    orbitA.set(hub, curA);
+    prev = s;
   }
 
   let outer = 0;
   hubs.forEach((hub, i) => {
-    hub.x = pos[i].x;
-    hub.y = pos[i].y;
-    hub.fx = hub.x;
-    hub.fy = hub.y;
+    const a = orbitA.get(hub)!;
+    const b = a * ell;
+    const phase = i * 2.399963;
+    const px = Math.cos(phase) * a;
+    const py = Math.sin(phase) * b;
+    hub.x = px;
+    hub.y = py;
+    hub.fx = px;
+    hub.fy = py;
     const s = size.get(hub)!;
-    outer = Math.max(outer, Math.hypot(hub.x, hub.y) + s);
-    placed.extent = grow(placed.extent, hub.x - s, hub.y - s, hub.x + s, hub.y + s);
+    outer = Math.max(outer, a + s);
+    placed.extent = grow(placed.extent, -a - s, -b - s, a + s, b + s);
+    // An empty conversation is not a galaxy, so its orbit is not turned and
+    // gets no line; it simply stands where it was placed, clear of the rest.
+    if ((ringsByHub.get(hub) ?? []).length) {
+      placed.hubOrbits.set(hub, { a, b, phase });
+    }
     (ringsByHub.get(hub) ?? []).forEach((ring, r) => {
       const radius = ringRadius(r, inner);
       placed.rings.push({ hub, radius });
@@ -901,6 +897,11 @@ function isForce(style: MapStyle): boolean {
  * room is held for labels — Obsidian fades them out instead.
  */
 const OBSIDIAN = { link: 110, linkStrength: 0.5, charge: -320, center: 0.06, collide: 3 };
+
+/** The neuron map is the same Obsidian look, but ideas pull together further
+ *  and more loosely, so a conversation's ideas spread instead of kinking up in
+ *  a knot at their source. */
+const NEURON = { link: 200, linkStrength: 0.28 };
 
 function chargeOf(n: Node, width: number, style: MapStyle): number {
   if (tethered(n)) return 0;
@@ -1787,8 +1788,9 @@ function forestCluster(hover: Node | null, links: Link[], style: MapStyle): Set<
 const SUNFLOWER_HEIGHT = 210;
 /** Pollen streams and bees in the meadow. Off: links draw as plain lines. */
 const POLLEN = false;
-/** The pull toward the origin in the neuron layout. Off by default. */
-const GRAVITY = false;
+/** The pull toward the origin in the neuron layout. On: without it the ideas
+ *  the charge pushes drift out to the edge of the frame and scatter. */
+const GRAVITY = true;
 
 /** How many ideas one ring of petals holds before a second opens behind it. */
 const PETALS_PER_RING = 16;
@@ -1891,6 +1893,12 @@ function arrangeSunflowers(nodes: Node[], links: Link[], spread: MapSpread = "ba
  * itself is the answer to it.
  */
 const MIN_ZOOM = 0.15;
+
+/** How far out the view may go: the usual floor, or further when the whole
+ *  map only fits below it — a narrow side panel needs a lot less than 0.15. */
+function minZoom(fit: number): number {
+  return Math.min(MIN_ZOOM, fit * 0.6);
+}
 const MAX_ZOOM = 4;
 const READABLE_ZOOM = 0.55;
 
@@ -1907,6 +1915,25 @@ const MOON_RADIUS = 3.2;
 
 /** Run a simulation toward rest for at most `budget` milliseconds. Whatever
  *  is left it finishes live, a tick per frame, instead of in one blocking go. */
+const SIM_STEP_MS = 1000 / 60;
+
+/** Seconds since the last drawn frame, capped so a stalled or hidden window
+ *  does not come back and jump every eased value straight to its target. */
+let lastFrameAt: number | null = null;
+function frameDelta(): number {
+  const now = performance.now();
+  const dt = lastFrameAt === null ? SIM_STEP_MS : now - lastFrameAt;
+  lastFrameAt = now;
+  return Math.min(0.1, dt / 1000);
+}
+
+/** The per-frame factor `x += d * k` written as a rate per second, so the same
+ *  easing takes the same time at 60Hz and at 165Hz. `k` is read as "what one
+ *  sixtieth of a second used to do". */
+function ease(k: number, dt: number): number {
+  return 1 - Math.pow(1 - k, dt * 60);
+}
+
 function settleFor(sim: Simulation<Node, Link>, budget: number) {
   const t0 = performance.now();
   while (sim.alpha() > sim.alphaMin() && performance.now() - t0 < budget) sim.tick();
@@ -1940,6 +1967,29 @@ function clusterGroups(links: Link[]): Node[][] {
     byHub.set(hub, list);
   }
   return [...byHub.values()];
+}
+
+/** Pull conversations that share a tag toward each other, ideas in tow via their springs. */
+function forceTags(tagOf: Map<Node, string>) {
+  return (alpha: number) => {
+    const groups = new Map<string, Node[]>();
+    for (const [n, t] of tagOf) groups.set(t, [...(groups.get(t) ?? []), n]);
+    for (const g of groups.values()) {
+      if (g.length < 2) continue;
+      let cx = 0;
+      let cy = 0;
+      for (const n of g) {
+        cx += n.x ?? 0;
+        cy += n.y ?? 0;
+      }
+      cx /= g.length;
+      cy /= g.length;
+      for (const n of g) {
+        n.vx = (n.vx ?? 0) + (cx - (n.x ?? 0)) * alpha * 0.08;
+        n.vy = (n.vy ?? 0) + (cy - (n.y ?? 0)) * alpha * 0.08;
+      }
+    }
+  };
 }
 
 /**
@@ -2007,7 +2057,7 @@ const SPREAD_INNER: Record<MapSpread, number> = {
   tight: 0.8,
 };
 
-export default function Graph({
+function Graph({
   folder,
   onOpenFile,
 }: {
@@ -2022,7 +2072,10 @@ export default function Graph({
   onOpenFile?: (kind: "idea" | "conversation", id: number) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const paletteRef = useRef<Palette>(readPalette());
+  // Lazily: `useRef(readPalette())` would re-read the stylesheet on every
+  // render (the argument is evaluated each time) and throw the result away.
+  const paletteRef = useRef<Palette | null>(null);
+  if (paletteRef.current === null) paletteRef.current = readPalette();
   const nodesRef = useRef<Node[]>([]);
   const linksRef = useRef<Link[]>([]);
   /** The sunflower each idea petal grew from, so a petal can lie along the
@@ -2032,7 +2085,18 @@ export default function Graph({
     *  than on the node, because it is animation state and not part of the map. */
   const petalPopRef = useRef(new Map<Node, number>());
   const simRef = useRef<Simulation<Node, Link> | null>(null);
+  // The simulation is stepped from the render loop at a fixed rate rather than
+  // by d3's own timer, which ticks once per animation frame. On a 144Hz or
+  // 165Hz display that timer advanced the map almost three times as fast as it
+  // does at 60Hz: the layout snapped into place, and every drag sprang back
+  // faster than the hand that made it. These three carry that clock.
+  const simAccRef = useRef(0);
+  const simFrameRef = useRef<number | null>(null);
+  const simEndRef = useRef<(() => void) | null>(null);
+  const simEndedRef = useRef(true);
   const viewRef = useRef({ x: 0, y: 0, scale: 1 });
+  /** The scale the last fit landed on, so zooming out can always get back to it. */
+  const fitScaleRef = useRef(MIN_ZOOM);
   /** The view the force layout was last framed at while it settles, or null
    *  once the person has moved it. */
   const framedRef = useRef<{ x: number; y: number; scale: number } | null>(null);
@@ -2046,6 +2110,28 @@ export default function Graph({
    *  while nothing is pointed at or dragged — see the draw loop. */
   const galaxyClockRef = useRef(0);
   const galaxyFrameRef = useRef<number | null>(null);
+  /** The mascot, hidden at the core of the galaxy. Bubik is the app's helper:
+   *  a little fir tree with a face. His face is here, cropped to centre on the
+   *  eyes and mouth, so the easter egg reads as him rather than the app's
+   *  squared-off launcher icon. Loaded late, so it never delays first paint,
+   *  and drawn faint, so it only surfaces as the map zooms in on the centre. */
+  const mascotRef = useRef<HTMLImageElement | null>(null);
+  useEffect(() => {
+    const face =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 26">' +
+      '<circle cx="16" cy="13" r="2" fill="#1d1d1b"/>' +
+      '<circle cx="24" cy="13" r="2" fill="#1d1d1b"/>' +
+      '<path d="M17.5 18 Q20 20.4 22.5 18" stroke="#1d1d1b" stroke-width="1.5" fill="none" stroke-linecap="round"/>' +
+      "</svg>";
+    const img = new Image();
+    img.onload = () => {
+      mascotRef.current = img;
+    };
+    img.src = "data:image/svg+xml;utf8," + encodeURIComponent(face);
+    return () => {
+      mascotRef.current = null;
+    };
+  }, []);
   /** Bees drifting through the sunflower meadow's pollen streams. Kept in a
    *  ref because they are spawned, moved and retired inside the draw loop. */
   const beeRef = useRef<{ link: Link; t: number; speed: number; phase: number }[]>([]);
@@ -2063,8 +2149,12 @@ export default function Graph({
     changed: boolean;
     cursor: number;
     sweeps: number;
+    /** When the routing setup was last rebuilt. A galaxy turns every frame,
+     *  so its position signature is never still — without this the setup
+     *  (grid, discs, shapes, the order sort) was rebuilt every frame. */
+    prepAt: number;
     prep?: RoutePrep;
-  }>({ sig: "", settled: false, changed: false, cursor: 0, sweeps: 0 });
+  }>({ sig: "", settled: false, changed: false, cursor: 0, sweeps: 0, prepAt: 0 });
   /** When the view last moved, so routing waits for it to come to rest. */
   const viewMoveRef = useRef({ sig: "", at: 0 });
   /** A subject picked out of the legend. Clicking pins it — that is what
@@ -2125,6 +2215,15 @@ export default function Graph({
   const secretRef = useRef(false);
   /** The forest's hidden species. A rebuild, not paint: see `arrangeForest`. */
   const secretTreesRef = useRef(false);
+  /** Conversations that share a tag gathered side by side. Remembered here. */
+  const [byTag, setByTag] = useState(() => {
+    try {
+      return localStorage.getItem("map.groupByTag") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const byTagRef = useRef(byTag);
   /** What an arranged style worked out: rings to draw, orbits to turn,
    *  trunks to stand. Empty under `nodes`, which is laid out by force. */
   const placedRef = useRef<Placed>(NOTHING_PLACED);
@@ -2156,6 +2255,10 @@ export default function Graph({
   const sagRef = useRef(new Map<Link, number>());
   const sagKeyRef = useRef<{ key: string; placed: unknown }>({ key: "", placed: null });
   const [showArrange, setShowArrange] = useState(false);
+  /** Pause the galaxy's turning. A still map is easier to read and to hold on
+   *  to; the button sits top right, next to the zoom. */
+  const [galaxyPaused, setGalaxyPaused] = useState(false);
+  const galaxyPausedRef = useRef(false);
   const buildRef = useRef<() => void>(() => {});
   useEffect(() => {
     let alive = true;
@@ -2308,14 +2411,17 @@ export default function Graph({
    * accent while everything it is not linked to falls back.
    */
   const drawObsidian = (ctx: CanvasRenderingContext2D, w: number, h: number, k: number) => {
-    const O = paletteRef.current.obsidian;
+    const O = paletteRef.current!.obsidian;
     ctx.fillStyle = O.bg;
     ctx.fillRect(0, 0, w, h);
 
     const glow = glowRef.current;
     const hover = hoverRef.current;
     if (hover) glow.node = hover;
-    glow.t += ((hover ? 1 : 0) - glow.t) * 0.18;
+    // Eased on the clock, not per frame: `t += d * 0.18` once a frame fades in
+    // at 60Hz and snaps at 165Hz. The exponential is the same curve, expressed
+    // as a rate per second, so it looks the same on any display.
+    glow.t += ((hover ? 1 : 0) - glow.t) * ease(0.18, frameDelta());
     if (!hover && glow.t < 0.01) {
       glow.t = 0;
       glow.node = null;
@@ -2343,9 +2449,9 @@ export default function Graph({
       // stands out of the grey hairlines even when nothing is hovered.
       const clash = l.kind === "contradicts";
       ctx.strokeStyle = clash
-        ? paletteRef.current.contradicts
+        ? paletteRef.current!.contradicts
         : touches && glow.t > 0.5
-          ? paletteRef.current.conversation
+          ? paletteRef.current!.conversation
           : O.line;
       ctx.lineWidth = (touches ? lineW * 1.6 : lineW) * (clash ? 1.8 : 1);
       ctx.setLineDash(clash ? [5, 4] : []);
@@ -2392,7 +2498,7 @@ export default function Graph({
       ctx.lineWidth = Math.max(3, px * 0.3);
       ctx.strokeStyle = O.bg;
       ctx.strokeText(lit.data.label, s.x, s.y + r + px * 0.35);
-      ctx.fillStyle = paletteRef.current.conversation;
+      ctx.fillStyle = paletteRef.current!.conversation;
       ctx.fillText(lit.data.label, s.x, s.y + r + px * 0.35);
     }
     ctx.globalAlpha = 1;
@@ -2411,7 +2517,7 @@ export default function Graph({
       canvas.height = h * dpr;
     }
 
-    const C = paletteRef.current;
+    const C = paletteRef.current!;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
     // Sag only changes when what is on screen moves: the view, the canvas,
@@ -2535,15 +2641,32 @@ export default function Graph({
       turned = step > 0;
     }
     if (styleRef.current === "galaxy" && placed.orbits.length) {
-      const t = galaxyClockRef.current;
-      for (const o of placed.orbits) {
-        // Slow. A galaxy that visibly races is a loading spinner; this should
-        // read as drift you notice only if you watch for it.
-        const angle = o.angle + (t * 7) / o.radius;
-        o.node.x = (o.hub.x ?? 0) + Math.cos(angle) * o.radius;
-        o.node.y = (o.hub.y ?? 0) + Math.sin(angle) * o.radius;
-        o.node.fx = o.node.x;
-        o.node.fy = o.node.y;
+      // Each galaxy — a conversation and the ideas it holds — drifts along its
+      // own ellipse about the galactic centre, so the whole map turns without
+      // anything leaping between frames. Ideas spin around their conversation
+      // and ride along, so an idea stays by the claim it came from while the
+      // whole system goes round.
+      // Slow: a galaxy that visibly races is a loading spinner — this should
+      // read as drift you only notice if you watch for it.
+      const dt = turned ? Math.min(0.1, now - (last ?? now)) : 0;
+      if (!galaxyPausedRef.current) {
+        for (const [hub, orbit] of placed.hubOrbits) {
+          // Very slow, and slower still further out — so the outer galaxies
+          // drift while the inner ones do the moving, and nothing reads as a
+          // blur.
+          orbit.phase += dt * 0.003 * Math.max(0.3, Math.min(3, 700 / orbit.a));
+          hub.x = Math.cos(orbit.phase) * orbit.a;
+          hub.y = Math.sin(orbit.phase) * orbit.b;
+          hub.fx = hub.x;
+          hub.fy = hub.y;
+        }
+        for (const o of placed.orbits) {
+          const angle = o.angle + (galaxyClockRef.current * 9) / o.radius;
+          o.node.x = (o.hub.x ?? 0) + Math.cos(angle) * o.radius;
+          o.node.y = (o.hub.y ?? 0) + Math.sin(angle) * o.radius;
+          o.node.fx = o.node.x;
+          o.node.fy = o.node.y;
+        }
       }
       // The sky turned this frame, so a line that sat under the pointer when
       // it last moved has moved too. The hover test answers to movement, and
@@ -2614,8 +2737,11 @@ export default function Graph({
     // The rings themselves, faint, so a shared orbit reads as one thing.
     if (style === "galaxy") {
       ctx.strokeStyle = C.related;
-      ctx.globalAlpha = 0.14;
       ctx.lineWidth = 1;
+      // An idea's own orbit about its conversation, so the ring each idea
+      // spins on reads as a line round its sun. Only every idea ring is drawn;
+      // the empty centre is left to the star.
+      ctx.globalAlpha = 0.14;
       for (const ring of placed.rings) {
         const centre = toScreen(ring.hub, w, h);
         const r = ring.radius * k;
@@ -2624,7 +2750,49 @@ export default function Graph({
         ctx.arc(centre.x, centre.y, r, 0, Math.PI * 2);
         ctx.stroke();
       }
+      // And each conversation's own orbit about the galaxy's centre, drawn as
+      // a grey ellipse through the star, so the path a conversation rounds can
+      // be seen without following it by eye.
+      const originScreen = toScreen({ x: 0, y: 0 }, w, h);
+      for (const orbit of placed.hubOrbits.values()) {
+        const a = orbit.a * k;
+        const b = orbit.b * k;
+        if (a < 2 || a > 5000) continue;
+        ctx.beginPath();
+        ctx.ellipse(originScreen.x, originScreen.y, a, b, 0, 0, Math.PI * 2);
+        ctx.globalAlpha = 0.1;
+        ctx.stroke();
+      }
       ctx.globalAlpha = 1;
+
+      // The galactic centre: one huge grey star at the hub of it all, greyed
+      // and bright, that every galaxy's orbit rounds. It sits at the origin,
+      // with room the galaxies keep clear of.
+      const R = 120 * k;
+      if (R > 2) {
+        ctx.fillStyle = "rgba(215,217,226,0.9)";
+        ctx.beginPath();
+        ctx.arc(originScreen.x, originScreen.y, R * 0.6, 0, Math.PI * 2);
+        ctx.fill();
+        const cg = ctx.createRadialGradient(originScreen.x, originScreen.y, R * 0.5, originScreen.x, originScreen.y, R * 1.7);
+        cg.addColorStop(0, "rgba(215,217,226,0.6)");
+        cg.addColorStop(1, "rgba(180,183,195,0)");
+        ctx.fillStyle = cg;
+        ctx.beginPath();
+        ctx.arc(originScreen.x, originScreen.y, R * 1.7, 0, Math.PI * 2);
+        ctx.fill();
+        // The mascot sleeps at the middle of it all — faint, so it hides in
+        // the glare until you pull the map in close enough to notice it. Only
+        // his face, the two eyes and a mouth, kept small inside the sun's core.
+        const mascot = mascotRef.current;
+        if (mascot) {
+          const sw = R * 0.7;
+          const sh = sw * 0.65;
+          ctx.globalAlpha = 0.3;
+          ctx.drawImage(mascot, originScreen.x - sw / 2, originScreen.y - sh / 2, sw, sh);
+          ctx.globalAlpha = 1;
+        }
+      }
     }
 
     // The forest floor and everything under it.
@@ -2793,8 +2961,12 @@ export default function Graph({
         const rootW = 2.4 * sizeW * (ruleset(w).tight ? 0.7 : 1);
         const tipW = 0.55 * sizeW;
         const midW = (rootW + tipW) / 2;
+        // Faded: at neuron density the branches are most of what is drawn,
+        // and full-strength wood turned the map into a knot. The idea's own
+        // colour still arrives at the tip, so a tie is traced to its node.
+        ctx.globalAlpha = lit ? 0.55 : 0.12;
         const grad = ctx.createLinearGradient(sa.x, sa.y, sb.x, sb.y);
-        grad.addColorStop(0, a.color);
+        grad.addColorStop(0, paletteRef.current!.branch);
         grad.addColorStop(1, b.color);
         ctx.fillStyle = grad;
         ctx.beginPath();
@@ -2808,6 +2980,11 @@ export default function Graph({
       }
 
       const sa = toScreen(a, w, h);
+      // The relation lines are the only thing drawn between every pair of
+      // ideas, so they go out a little transparent: full-strength ties over a
+      // dense map are the ties, not the map. A contradiction stays nearer
+      // full strength — it is the one line worth stopping for.
+      ctx.globalAlpha = (lit ? 1 : 0.18) * (link.kind === "contradicts" ? 0.85 : 0.6);
       ctx.strokeStyle =
         link.kind === "contradicts"
           ? C.contradicts
@@ -3001,23 +3178,26 @@ export default function Graph({
       ctx.globalAlpha = inFocus(n) ? 1 : 0.22;
 
       // The same ring the pointer draws, so running down the list of what was
-      // taken from a conversation picks each one out on the map in turn.
+      // taken from a conversation picks each one out on the map in turn. A
+      // little larger than the node and scaling with it, so it reads as a
+      // halo when close and fades to nothing when you zoom right out.
+      const halo = ringR * 1.5;
       if (!drawnAbove) {
         if (hover === n || isTraced(n)) {
           ctx.beginPath();
-          ctx.arc(s.x, midY, ringR + 6, 0, Math.PI * 2);
+          ctx.arc(s.x, midY, halo, 0, Math.PI * 2);
           ctx.fillStyle = C.hoverRing;
           ctx.fill();
         } else if (cluster?.has(n)) {
           ctx.beginPath();
-          ctx.arc(s.x, midY, ringR + 5, 0, Math.PI * 2);
+          ctx.arc(s.x, midY, halo, 0, Math.PI * 2);
           ctx.fillStyle = C.halo;
           ctx.fill();
         }
       }
       if (n.data.shared) {
         ctx.beginPath();
-        ctx.arc(s.x, midY, ringR + 7, 0, Math.PI * 2);
+        ctx.arc(s.x, midY, halo, 0, Math.PI * 2);
         ctx.fillStyle = C.halo;
         ctx.fill();
       }
@@ -3374,6 +3554,7 @@ export default function Graph({
     // drawn again in any arrangement — the next fit read the same NaN.
     if (!Number.isFinite(midX) || !Number.isFinite(midY) || !Number.isFinite(scale)) return;
     viewRef.current = { x: -midX * scale, y: -midY * scale, scale };
+    fitScaleRef.current = scale;
   }, []);
 
   const build = useCallback(async () => {
@@ -3391,12 +3572,7 @@ export default function Graph({
       ),
     );
 
-    const C = paletteRef.current;
-    // The galaxy draws its people bigger than the other arrangements: a star
-    // is a landmark in a dark field, and a planet a few pixels across is a
-    // dot, not a world. The other arrangements mark their nodes with shape
-    // (a tree, a flower); here size is all a node has.
-    const galaxy = styleRef.current === "galaxy";
+    const C = paletteRef.current!;
     // Reuse positions of nodes that already exist, so re-extraction does not
     // throw the whole map in the air.
     // Only within one arrangement, though: a force layout started from a
@@ -3410,19 +3586,16 @@ export default function Graph({
       const old = previous.get(d.id);
       const isConversation = d.kind === "conversation";
       const isMoon = d.kind === "moon" || d.kind === "bridge";
-      // An import is not a conversation that happened, and its name on the
-      // map says so first, where a long name cut short still keeps it.
-      if (d.imported) d = { ...d, label: `Imported · ${d.label}` };
       return {
         data: d,
         // A moon is visibly smaller than the claim it hangs from. It is the
         // reply, not a second idea — drawn the same size it would read as one
         // more thing to be argued with rather than as the argument back.
         r: isConversation
-          ? (CONVERSATION_RADIUS + Math.min(12, d.weight * 2)) * (galaxy ? 1.55 : 1)
+          ? CONVERSATION_RADIUS + Math.min(12, d.weight * 2)
           : isMoon
-            ? MOON_RADIUS * (galaxy ? 1.5 : 1)
-            : (IDEA_RADIUS + Math.min(8, (d.weight - 1) * 4)) * (galaxy ? 1.45 : 1),
+            ? MOON_RADIUS
+            : IDEA_RADIUS + Math.min(8, (d.weight - 1) * 4),
         // Its planet's colour: an answer is about the same subject as the
         // claim it defends, and giving it one of its own would put a stray
         // colour in the key for something that is not a subject.
@@ -3439,6 +3612,29 @@ export default function Graph({
         y: Number.isFinite(old?.y) ? old!.y : (Math.random() - 0.5) * 400,
       };
     });
+
+    // Grouped by tag: conversations sharing one are put next to each other in
+    // the order the arrangements lay them out in, and a force layout pulls
+    // them together below. Untagged ones come last.
+    const tagOfNode = new Map<Node, string>();
+    if (byTagRef.current) {
+      const tagMap = allTags();
+      for (const n of nodes)
+        if (n.data.kind === "conversation" && n.data.session_id != null && tagMap[n.data.session_id])
+          tagOfNode.set(n, tagMap[n.data.session_id]);
+      const convs = nodes
+        .filter((n) => n.data.kind === "conversation")
+        .map((n, i) => ({ n, i }))
+        .sort((a, b) => {
+          const ta = tagOfNode.get(a.n);
+          const tb = tagOfNode.get(b.n);
+          if (ta && tb && ta !== tb) return ta.localeCompare(tb);
+          if (!!ta !== !!tb) return ta ? -1 : 1;
+          return a.i - b.i;
+        });
+      let k = 0;
+      nodes = nodes.map((n) => (n.data.kind === "conversation" ? convs[k++].n : n));
+    }
 
     let byId = new Map(nodes.map((n) => [n.data.id, n]));
     let links: Link[] = data.edges
@@ -3542,7 +3738,9 @@ export default function Graph({
     }
     moonsRef.current = moonsOf(nodes);
 
-    const obsidian = styleRef.current === "simplified";
+    // Neuron draws the same way Simplified does: nodes sized by their links,
+    // spaced by the Obsidian spring, so the two read the same at a glance.
+    const obsidian = styleRef.current === "simplified" || styleRef.current === "nodes";
     if (obsidian) {
       // Obsidian sizes a note by how many links it has, and nothing else.
       const degree = new Map<Node, number>();
@@ -3573,7 +3771,7 @@ export default function Graph({
             // spring can only pull on the *planet*. At the "related" distance
             // it would shove the claim 280 units away from its own answer.
             if (l.kind === "answers" || l.kind === "bridges") return MOON_ORBIT;
-            if (obsidian) return OBSIDIAN.link * spacing;
+            if (obsidian) return (styleRef.current === "nodes" ? NEURON.link : OBSIDIAN.link) * spacing;
             if (l.kind !== "from") return rules.related * spacing;
             const n = orbitCount.get((l.source as Node).data.id) ?? 1;
             return (
@@ -3584,7 +3782,7 @@ export default function Graph({
             l.kind === "answers" || l.kind === "bridges"
               ? 0
               : obsidian
-                ? OBSIDIAN.linkStrength
+                ? styleRef.current === "nodes" ? NEURON.linkStrength : OBSIDIAN.linkStrength
                 : l.kind === "from" ? 0.7 : l.kind === "answers" || l.kind === "bridges" ? 0 : 0.15,
           ),
       )
@@ -3611,6 +3809,7 @@ export default function Graph({
           ? null
           : forceClusters(clusterGroups(links), () => 80 * SPREAD_GAP[spreadRef.current]),
       )
+      .force("tags", tagOfNode.size ? forceTags(tagOfNode) : null)
       // The label hangs below the node rather than around it, so this is an
       // approximation, not a tight fit — but it is what keeps a node with a
       // long title from being crowded before its label ever gets a chance to
@@ -3647,7 +3846,13 @@ export default function Graph({
       .velocityDecay(0.35);
 
     simRef.current = sim;
-    sim.alpha(1).restart();
+    sim.alpha(1);
+    // Constructing a simulation starts d3's timer. Stop it: the render loop is
+    // the only thing that may advance this one, or the two clocks compound.
+    sim.stop();
+    simAccRef.current = 0;
+    simFrameRef.current = null;
+    simEndedRef.current = false;
 
     // Let it find most of its shape before framing, or the first fit
     // captures the initial scatter. Only most: ticking all the way to rest in
@@ -3665,12 +3870,14 @@ export default function Graph({
     // a few ticks into spreading out when it was framed otherwise grew past
     // the edges and out of sight while it settled.
     framedRef.current = { ...viewRef.current };
-    sim.on("end", () => {
+    // Not `sim.on("end")`: that fires from d3's timer, which is stopped here.
+    // The render loop calls this the first time alpha falls below its minimum.
+    simEndRef.current = () => {
       const v = viewRef.current;
       const framed = framedRef.current;
       framedRef.current = null;
       if (framed && v.x === framed.x && v.y === framed.y && v.scale === framed.scale) fitToView();
-    });
+    };
     // Rebuilds when the folder changes: a folder is a separate tree, so the
     // map has to be a different map, not the same one filtered on screen.
   }, [fitToView, folder]);
@@ -3678,6 +3885,19 @@ export default function Graph({
   useEffect(() => {
     buildRef.current = () => void build();
   }, [build]);
+
+  // Grouping changed, or a tag did while grouped: lay the map out again.
+  useEffect(() => {
+    try {
+      localStorage.setItem("map.groupByTag", byTag ? "1" : "0");
+    } catch {
+      // Only the memory of the choice is lost.
+    }
+    if (byTagRef.current === byTag) return;
+    byTagRef.current = byTag;
+    void build();
+  }, [byTag, build]);
+  useEffect(() => onTagsChanged(() => byTagRef.current && void build()), [build]);
 
   useEffect(() => {
     void build();
@@ -3688,8 +3908,43 @@ export default function Graph({
     };
   }, [build]);
 
-  // One render loop for the life of the component. The simulation ticks itself;
-  // this only draws, so panning and hovering stay smooth while it settles.
+  // Advance the simulation on the wall clock, in fixed steps, however fast the
+  // display happens to refresh. d3's own `alphaDecay` and `velocityDecay` are
+  // per tick, so the only way the map settles at the same speed everywhere is
+  // for the number of ticks per second to be the same everywhere.
+  const stepSimulation = useCallback(() => {
+    const sim = simRef.current;
+    if (!sim) return;
+    const now = performance.now();
+    const last = simFrameRef.current;
+    simFrameRef.current = now;
+    if (last === null) return;
+    // Capped, so a window that was hidden or a frame that stalled does not
+    // come back and run a thousand ticks at once.
+    simAccRef.current = Math.min(simAccRef.current + (now - last), SIM_STEP_MS * 6);
+    while (simAccRef.current >= SIM_STEP_MS) {
+      simAccRef.current -= SIM_STEP_MS;
+      // At rest until something reheats it. The order below is d3's: tick
+      // first, then test, because a tick is what pulls alpha back up toward a
+      // raised `alphaTarget` — testing first would leave a map that had
+      // already come to rest unable to respond to a drag.
+      if (simEndedRef.current) {
+        simAccRef.current = 0;
+        break;
+      }
+      sim.tick();
+      if (sim.alpha() < sim.alphaMin()) {
+        simEndedRef.current = true;
+        simEndRef.current?.();
+        simAccRef.current = 0;
+        break;
+      }
+    }
+  }, []);
+
+  // One render loop for the life of the component. The simulation is stepped
+  // just above; this only draws, so panning and hovering stay smooth while it
+  // settles.
   useEffect(() => {
     const loop = () => {
       // Nothing is drawn while the map is off screen — another tab, a hidden
@@ -3701,6 +3956,7 @@ export default function Graph({
       frameRef.current = requestAnimationFrame(loop);
       const c = canvasRef.current;
       if (!c || c.clientWidth === 0 || document.hidden) return;
+      stepSimulation();
       try {
         draw();
       } catch (err) {
@@ -3709,7 +3965,7 @@ export default function Graph({
     };
     frameRef.current = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(frameRef.current);
-  }, [draw]);
+  }, [draw, stepSimulation]);
 
   useEffect(() => {
     const refresh = () => {
@@ -3783,7 +4039,8 @@ export default function Graph({
             charge.strength((n: Node) => chargeOf(n, planWidth(), styleRef.current));
           }
 
-          sim.alpha(0.8).restart();
+          sim.alpha(0.8);
+          simEndedRef.current = false;
           // Tick the restart out to its own minimum before fitting — the same
           // discipline the first build runs. Leaving the simulation to drift
           // after the fit let the map wander out of the frame that had just
@@ -3882,7 +4139,7 @@ export default function Graph({
     if (!canvas) return;
     cancelTravel();
     const v = viewRef.current;
-    const scale = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, v.scale * factor));
+    const scale = Math.min(MAX_ZOOM, Math.max(minZoom(fitScaleRef.current), v.scale * factor));
     if (scale === v.scale) return;
     const k = scale / v.scale;
     v.x *= k;
@@ -4312,7 +4569,16 @@ function chordClearance(
     // built once per layout and view rather than on every frame of a sweep —
     // rebuilt each frame it was most of a meadow's frame, long before the
     // sweep's own budget.
-    if (!state.prep || state.prep.sig !== sig || state.prep.links !== links) {
+    //
+    // At most every 400ms, though: a galaxy never holds still — it turns — so
+    // its signature was never the last one, and a big map rebuilt this whole
+    // setup every frame. Routes are angles, so an older setup follows the
+    // nodes well enough until the rebuild comes round.
+    if (
+      !state.prep ||
+      state.prep.links !== links ||
+      (state.prep.sig !== sig && t - state.prepAt > 400)
+    ) {
       const grid = new Map<number, Seg[]>();
       const fixed: Seg[] = [];
       // The conversation each idea hangs from, so a line can leave an idea on
@@ -4368,6 +4634,7 @@ function chordClearance(
         (p, q) => relationCurve(p, w, h, STRAIGHT).len - relationCurve(q, w, h, STRAIGHT).len,
       );
       state.prep = { sig, links, grid, discs, shapes, boxes, hubOf, order };
+      state.prepAt = t;
     }
     const { grid, discs, shapes, boxes, hubOf, order } = state.prep;
 
@@ -4491,6 +4758,10 @@ function chordClearance(
     };
 
     const start = performance.now();
+    // Sweeping against a stale setup is wasted: on a map that never holds
+    // still — a galaxy turning — the routes cannot converge anyway, so wait
+    // for the next rebuild rather than spend the budget every frame.
+    if (state.prep.sig !== sig) return;
     let done = 0;
     while (done < order.length && performance.now() - start < 3) {
       if (state.cursor >= order.length) {
@@ -4679,7 +4950,8 @@ function chordClearance(
             const pan = panRef.current;
             if (pan && !pan.moved && Math.abs(e.clientX - pan.x) + Math.abs(e.clientY - pan.y) > 2) {
               pan.moved = true;
-              simRef.current?.alphaTarget(0.3).restart();
+              simRef.current?.alphaTarget(0.3);
+              simEndedRef.current = false;
             }
             return;
           }
@@ -4869,7 +5141,7 @@ function chordClearance(
           const v = viewRef.current;
           const scale = Math.min(
             MAX_ZOOM,
-            Math.max(MIN_ZOOM, v.scale * Math.exp(-e.deltaY * 0.0015)),
+            Math.max(minZoom(fitScaleRef.current), v.scale * Math.exp(-e.deltaY * 0.0015)),
           );
           // Pulling back is a way of saying you are done with what you were
           // looking at, the same as clicking away from it. Zooming further in
@@ -4931,12 +5203,32 @@ function chordClearance(
               revealRef.current = new Set();
               dropHover();
               fitToView();
-              simRef.current?.alpha(0.4).restart();
+              simRef.current?.alpha(0.4);
+              simEndedRef.current = false;
             }}
           >
             <IconFit />
           </button>
         </div>
+      )}
+
+      {/* A spinning galaxy is quiet until you want to look at it: this stops
+          and starts the turning. It only matters in the galaxy, so it only
+          shows there, pinned to the top right away from the arrange chip. */}
+      {!empty && style === "galaxy" && (
+        <button
+          type="button"
+          className={"graph-pause" + (galaxyPaused ? " on" : "")}
+          data-tip={galaxyPaused ? "Resume turning" : "Pause turning"}
+          aria-label="Pause galaxy turning"
+          onClick={() => {
+            const p = !galaxyPaused;
+            setGalaxyPaused(p);
+            galaxyPausedRef.current = p;
+          }}
+        >
+          {galaxyPaused ? "Play" : "Pause"}
+        </button>
       )}
 
       {!empty && (
@@ -4958,7 +5250,7 @@ function chordClearance(
             <div className="graph-arrange-panel">
               <p className="graph-arrange-head">Arrangement</p>
               <div className="graph-arrange-row">
-                {MAP_STYLES.map((m) => (
+                {MAP_STYLES.filter((m) => !m.hidden).map((m) => (
                   <button
                     type="button"
                     key={m.value}
@@ -4991,6 +5283,24 @@ function chordClearance(
                     {m.label}
                   </button>
                 ))}
+              </div>
+              <p className="graph-arrange-head">Conversations</p>
+              <div className="graph-arrange-row">
+                <button
+                  type="button"
+                  className={!byTag ? "on" : undefined}
+                  onClick={() => setByTag(false)}
+                >
+                  As they are
+                </button>
+                <button
+                  type="button"
+                  className={byTag ? "on" : undefined}
+                  title="Put conversations with the same tag together"
+                  onClick={() => setByTag(true)}
+                >
+                  Grouped by tag
+                </button>
               </div>
               <p className="graph-arrange-head">Moving the nodes</p>
               <div className="graph-arrange-row">
@@ -5262,3 +5572,7 @@ function Nudges({
     </div>
   );
 }
+
+// Memoised: props are the folder and a stable callback, so App state changes
+// that do not concern the map (a keystroke, a streamed token) leave it alone.
+export default memo(Graph);

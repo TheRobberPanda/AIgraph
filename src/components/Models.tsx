@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import RuntimePanel from "./Runtime";
 import RoutePicker from "./RoutePicker";
+import Agents from "./Agents";
 import { modelName } from "../lib/format";
 import {
   IconCheck,
   IconCloud,
+  IconPlug,
   IconComputer,
   IconDownload,
   IconPlay,
@@ -12,6 +15,7 @@ import {
   IconStop,
 } from "./Icons";
 import { detectLocal, startup, type Detected, type LocalKind, type ModelInfo } from "../lib/chat";
+import { stopDigest } from "../lib/ideas";
 import {
   activeModels,
   chooseModel,
@@ -48,7 +52,10 @@ import {
  * — Local, then "in the app" or "my own server" — which meant two clicks and a
  * taxonomy lesson to reach the four answers that actually exist.
  */
-type Source = "local" | "cloud";
+type Source = "local" | "cloud" | "mcp";
+/** Agents' own CLIs: the MCP side, not the cloud one. */
+const isAgent = (kind: string) => kind === "claudecli" || kind === "codex" || kind === "geminicli";
+const sideOf = (kind: string): Source => (isAgent(kind) ? "mcp" : isRemote(kind) ? "cloud" : "local");
 const SOURCE_KEY = "models.source";
 /** The model last chosen on each side, so switching tabs switches back to it. */
 const lastKey = (side: Source) => `models.last.${side}`;
@@ -62,7 +69,7 @@ function readLast(side: Source): LastModel | null {
 }
 function writeLast(m: LastModel) {
   try {
-    localStorage.setItem(lastKey(isRemote(m.kind) ? "cloud" : "local"), JSON.stringify(m));
+    localStorage.setItem(lastKey(sideOf(m.kind)), JSON.stringify(m));
   } catch {
     // Not remembered.
   }
@@ -78,7 +85,41 @@ function writeLast(m: LastModel) {
  * "Cannot access 'isRemote' before initialization" on every render.
  */
 const isRemote = (kind: string) =>
-  kind === "anthropic" || kind === "claudecli" || kind === "openrouter";
+  kind === "anthropic" ||
+  kind === "claudecli" ||
+  kind === "codex" ||
+  kind === "geminicli" ||
+  kind === "openrouter";
+
+/** Tell the top bar which model was just picked, ahead of the backend. */
+export const MODEL_PICKED = "aigraph:model-picked";
+type Picked = { kind: LocalKind; label: string; model: string } | null;
+/** The last pick shown, so rapid tab clicks judge against it, not against a
+ *  backend answer that has not come back yet. Undefined until the first. */
+let shown: Picked | undefined;
+/** With no model: which side is being waited on, for the top bar to say. */
+let waitingSide: Source | undefined;
+const announcePick = (s: Picked, waiting?: "mcp", side?: Source) => {
+  shown = s;
+  waitingSide = s ? undefined : (waiting ?? side ?? "local");
+  window.dispatchEvent(new CustomEvent(MODEL_PICKED, { detail: s ?? (waiting ? { waiting } : null) }));
+};
+
+/** Backend switches run one at a time, in click order, so the last click
+ *  wins. While any are queued the top bar trusts the clicks, not the events
+ *  the earlier switches send back on the way. */
+let pending = 0;
+let chain: Promise<unknown> = Promise.resolve();
+export const picksPending = () => pending > 0;
+function serial(work: () => Promise<unknown>, settled: () => void) {
+  pending++;
+  chain = chain
+    .then(work)
+    .catch(() => {})
+    .finally(() => {
+      if (--pending === 0) settled();
+    });
+}
 
 /** How long a test waits for an answer before giving up. */
 const TEST_TIMEOUT_MS = 5000;
@@ -123,6 +164,8 @@ const KEEPS_DATA_TIP =
 const PROVIDER_STRUCTURED: Record<string, boolean | undefined> = {
   anthropic: true,
   claudecli: false,
+  codex: false,
+  geminicli: false,
 };
 
 const gb = (bytes: number) =>
@@ -239,6 +282,8 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
   const [busy, setBusy] = useState<string | null>(null);
   const [keys, setKeys] = useState<KeyStatus | null>(null);
   const [keyInput, setKeyInput] = useState("");
+  /** Keep the key past this run. Off each time the app starts, by design. */
+  const [rememberKey, setRememberKey] = useState(false);
   const [keyBusy, setKeyBusy] = useState(false);
   const [source, setSourceState] = useState<Source>(() => {
     try {
@@ -246,7 +291,8 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
         localStorage.setItem(SOURCE_KEY, initialSource);
         return initialSource;
       }
-      return localStorage.getItem(SOURCE_KEY) === "cloud" ? "cloud" : "local";
+      const saved = localStorage.getItem(SOURCE_KEY);
+      return saved === "cloud" || saved === "mcp" ? saved : "local";
     } catch {
       return initialSource ?? "local";
     }
@@ -284,7 +330,7 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
       return {
         label: "Anthropic",
         blurb: "Anthropic key — checked against their API, then stored in the system keychain.",
-        save: () => setAnthropicKey(k),
+        save: () => setAnthropicKey(k, rememberKey),
       };
     }
     if (k.startsWith("sk-or-")) {
@@ -292,7 +338,7 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
         label: "OpenRouter",
         blurb:
           "OpenRouter key — one key for Claude, GPT, Gemini, Llama and the rest. Checked, then stored in the system keychain.",
-        save: () => setOpenRouterKey(k),
+        save: () => setOpenRouterKey(k, rememberKey),
       };
     }
     return null;
@@ -331,7 +377,7 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
       // A model chosen before sides were remembered still counts as that side's.
       const c = now.chat;
       const host = c && s.servers.find((x) => x.kind === c.kind && x.models?.some((m) => m.id === c.model))?.host;
-      if (c && host && !readLast(isRemote(c.kind) ? "cloud" : "local")) {
+      if (c && host && !readLast(sideOf(c.kind))) {
         writeLast({ kind: c.kind, host, model: c.model });
       }
       setKeys(await keyStatus());
@@ -485,19 +531,40 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
    * apart was a question almost nobody wanted asked. One list, one answer,
    * both roles set from it.
    */
-  async function pick(s: Detected, m: ModelInfo) {
-    setBusy(m.id);
+  /** Once the queue drains, show what the backend really has. */
+  const settle = () =>
+    void activeModels().then(
+      (a) => {
+        setActive(a);
+        announcePick(a.chat ?? null, a.chat ? undefined : waitingSide === "mcp" ? "mcp" : undefined);
+      },
+      () => {},
+    );
+
+  function pick(s: Detected, m: ModelInfo) {
     setError(null);
-    try {
-      await chooseModel("chat", s.kind, s.host, m.id);
-      await chooseModel("extraction", s.kind, s.host, m.id);
-      writeLast({ kind: s.kind, host: s.host, model: m.id });
-      await refresh();
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy(null);
-    }
+    // The name at the top changes on the click, not after the backend and a
+    // stopped digest have been waited on.
+    announcePick({ kind: s.kind, label: serverName(s.kind), model: m.id });
+    serial(async () => {
+      setBusy(m.id);
+      try {
+        // Crossing the machine's edge stops whatever is reading conversations
+        // right now. A digest that started on the cloud must not finish on the
+        // local model, or the other way round: the run would be half one
+        // model's reading and half another's, and the half already sent off
+        // the machine cannot be taken back by changing the setting after it.
+        await stopIfCrossing(s.kind);
+        await chooseModel("chat", s.kind, s.host, m.id);
+        await chooseModel("extraction", s.kind, s.host, m.id);
+        writeLast({ kind: s.kind, host: s.host, model: m.id });
+        await refresh();
+      } catch (e) {
+        setError(String(e));
+      } finally {
+        setBusy(null);
+      }
+    }, settle);
   }
 
   /**
@@ -505,9 +572,23 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
    * model last chosen there, if that side isn't already the one in use and
    * the model is still offered.
    */
+  /**
+   * Stop a running digest when the model is about to move to the other side.
+   * Idempotent, and free when nothing is running — the command returns at
+   * once if there is no drain to ask.
+   */
+  async function stopIfCrossing(kind: LocalKind) {
+    const current = active?.extraction ?? active?.chat;
+    if (!current) return;
+    if (isRemote(current.kind) === isRemote(kind)) return;
+    await stopDigest();
+  }
+
   async function switchTo(side: Source) {
-    const current = active?.chat;
-    if (current && (isRemote(current.kind) ? "cloud" : "local") === side) return;
+    const current = shown !== undefined ? shown : active?.chat;
+    if (current && sideOf(current.kind) === side) return;
+    // Already waiting on this side: nothing to change.
+    if (current === null && shown !== undefined && waitingSide === side) return;
     const last = readLast(side);
     const server = last && servers.find((x) => x.kind === last.kind && x.host === last.host);
     const model = server && chatModels(server).find((x) => x.id === last.model);
@@ -516,34 +597,43 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
     // has ready — the bundled model first, then anything loaded, then
     // anything at all — rather than leave the other side in use.
     const choose = (list: Detected[]) => {
-      const side_ = list.filter((x) => (isRemote(x.kind) ? "cloud" : "local") === side);
+      const side_ = list.filter((x) => sideOf(x.kind) === side);
       const ordered = [...side_].sort((a, b) => Number(b.kind === "embedded") - Number(a.kind === "embedded"));
       for (const want of [(m: ModelInfo) => m.loaded === true, () => true]) {
         for (const x of ordered) {
           const m = chatModels(x).find(want);
-          if (m) return pick(x, m);
+          if (m) {
+            pick(x, m);
+            return true;
+          }
         }
       }
-      return null;
+      return false;
     };
-    const done = choose(servers);
-    if (done || side !== "local") return done ?? undefined;
-    // The bundled model is only listed while it runs, and it is put down when
-    // idle — so a Local click found nothing and left the cloud model in use.
-    // Start it, then choose from what is there now.
-    const status = embedded ?? (await embeddedStatus().catch(() => null));
-    if (!status?.model_ready || status.running || !status.server_ready) return;
-    setStarting(true);
-    setError(null);
-    try {
-      await startEmbedded(chosenFile);
-      setEmbedded(await embeddedStatus());
-      await choose((await startup()).servers);
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setStarting(false);
+    // Whatever that side already has ready is taken; nothing is started on a
+    // tab click. The bundled model is only listed while it runs, so a Local
+    // click with it idle simply shows the tab and its Run row — the user says
+    // when the weights get loaded.
+    if (choose(servers)) return;
+    // Any side with nothing to run: leave the other side anyway. No model
+    // is in use until one is loaded here, or an agent makes itself the model.
+    if (current || waitingSide !== side) {
+      announcePick(null, side === "mcp" ? "mcp" : undefined, side);
+      serial(async () => {
+        await stopDigest();
+        try {
+          await invoke("use_no_model");
+        } catch (e) {
+          setError(String(e));
+        }
+      }, settle);
+      return undefined;
     }
+    // Nothing on that side to move to, so the model stays where it is — but
+    // the click still means "not that side", and a digest running on the
+    // other one should not carry on behind it.
+    await stopDigest();
+    return undefined;
   }
 
   // `?? []` because a provider that answered without a usable list should
@@ -558,10 +648,13 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
       anthropic: "Anthropic",
       openrouter: "OpenRouter",
       claudecli: "Claude CLI (subscription)",
+      codex: "Codex CLI (subscription)",
+      geminicli: "Gemini CLI",
     })[kind] ?? kind;
 
   /** Key-gated providers, detected only once usable — the cloud pickers. */
-  const remote = servers.filter((s) => isRemote(s.kind) && chatModels(s).length > 0);
+  const agentModels = servers.filter((s) => isAgent(s.kind) && chatModels(s).length > 0);
+  const remote = servers.filter((s) => isRemote(s.kind) && !isAgent(s.kind) && chatModels(s).length > 0);
 
   /** One save path for whatever provider the pasted key belongs to. */
   async function saveDetectedKey() {
@@ -723,7 +816,13 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
       }
     };
     rows = [...rows].sort(bySort);
-    return { rows, chosen, all: all.length };
+    // The model in use sits above the list whatever the filters say.
+    const pinned =
+      chosen?.kind === "openrouter"
+        ? (all.find((m) => m.id === chosen.model) ?? { id: chosen.model })
+        : null;
+    if (pinned) rows = rows.filter((m) => m.id !== pinned.id);
+    return { rows, chosen, pinned, all: all.length };
   }, [remote, catalog, active, cloudQuery, routerProvider, routerSort, routerFree, routerMaxPrice, routerMinContext, routerStructured]);
 
   const routerPrefixes = useMemo(() => {
@@ -738,6 +837,238 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
    * machine like the bundled model, so they sit beside it rather than behind
    * tabs of their own.
    */
+  const remoteSection = (s: Detected) => {
+                const chosen = active?.chat;
+                // OpenRouter gets the catalogue treatment; the rest keep the
+                // plain listing, which is all their APIs offer.
+                if (s.kind === "openrouter" && routerModels) {
+                  const { rows, pinned } = routerModels;
+                  const shown = rows.slice(0, 60);
+                  const routerRow = (m: (typeof rows)[number]) => {
+                          const id = m.id;
+                          const isChosen = chosen?.kind === s.kind && chosen?.model === id;
+                          return (
+                            <li key={id}>
+                              <button
+                                className={isChosen ? "model chosen" : "model"}
+                                disabled={busy !== null}
+                                onClick={() =>
+                                  void pick(s, { id, loaded: null, kind: "chat" })
+                                }
+                              >
+                                <span className="model-name">{m.id}</span>
+                                <span className="model-facts">
+                                  {"reasoning_mandatory" in m && m.reasoning_mandatory && (
+                                    <span className="model-slow" data-tip={REASONING_ONLY_TIP}>
+                                      !
+                                    </span>
+                                  )}
+                                  {"keeps_data" in m && m.keeps_data && (
+                                    <span className="model-keeps" data-tip={KEEPS_DATA_TIP}>
+                                      !
+                                    </span>
+                                  )}
+                                  {"created" in m && !m.structured && (
+                                    <span className="model-nojson" data-tip={NO_JSON_TIP}>
+                                      !
+                                    </span>
+                                  )}
+                                  {"prompt_price" in m && (
+                                    <span
+                                      className="model-price"
+                                      data-tip={`$${m.prompt_price.toFixed(2)} per million in · $${m.completion_price.toFixed(2)} per million out`}
+                                    >
+                                      {priceLabel(m.prompt_price)}
+                                    </span>
+                                  )}
+                                  {"context" in m && (
+                                    <span className="model-window">
+                                      {m.context > 0 ? windowLabel(m.context) : ""}
+                                    </span>
+                                  )}
+                                  {"created" in m && <StructuredMark on={!!m.structured} />}
+                                  {isChosen && <span className="tag ready">in use</span>}
+                                </span>
+                              </button>
+                            </li>
+                          );
+                                          };
+                  return (
+                    <section key={s.kind} className="model-role cloud">
+                      <div className="cloud-head">
+                        <h3 className="section">
+                          {serverName(s.kind)}
+                        </h3>
+                        {!pinned && <p className="current">Nothing chosen yet</p>}
+                      </div>
+                      {pinned && (
+                        <div className="model-pinned">
+                          <ul className="model-list compact">{routerRow(pinned)}</ul>
+                          <div className="model-pinned-actions">
+                            {testRow(s, pinned.id)}
+                            <RoutePicker model={pinned.id} />
+                          </div>
+                        </div>
+                      )}
+                      <input
+                        className="field filter-input router-search"
+                        placeholder="Filter models — claude, gpt, llama…"
+                        value={cloudQuery}
+                        onChange={(e) => setCloudQuery(e.target.value)}
+                      />
+                      <div className="router-filters">
+                        <select
+                          className="field"
+                          value={routerProvider}
+                          onChange={(e) => setRouterProvider(e.target.value)}
+                          aria-label="Provider"
+                          data-tip="Which of OpenRouter's providers to list"
+                        >
+                          <option value="all">All providers</option>
+                          {routerPrefixes.map((p) => (
+                            <option key={p} value={p}>{p}</option>
+                          ))}
+                        </select>
+                        <select
+                          className="field"
+                          value={routerSort}
+                          onChange={(e) => setRouterSort(e.target.value as typeof routerSort)}
+                          aria-label="Sort"
+                        >
+                          <option value="newest">Newest first</option>
+                          <option value="price">Cheapest first</option>
+                          <option value="context">Biggest window</option>
+                          <option value="name">Name A–Z</option>
+                        </select>
+                        <select
+                          className="field"
+                          value={routerMaxPrice ?? ""}
+                          onChange={(e) =>
+                            setRouterMaxPrice(e.target.value === "" ? null : Number(e.target.value))
+                          }
+                          aria-label="Highest price"
+                          data-tip="Keep only models up to this price per million prompt tokens"
+                        >
+                          <option value="">Any price</option>
+                          <option value="0.25">≤ $0.25/M</option>
+                          <option value="1">≤ $1/M</option>
+                          <option value="3">≤ $3/M</option>
+                          <option value="10">≤ $10/M</option>
+                        </select>
+                        <select
+                          className="field"
+                          value={routerMinContext ?? ""}
+                          onChange={(e) =>
+                            setRouterMinContext(e.target.value === "" ? null : Number(e.target.value))
+                          }
+                          aria-label="Smallest window"
+                          data-tip="Keep only models that can hold this much"
+                        >
+                          <option value="">Any window</option>
+                          <option value="32768">≥ 32k</option>
+                          <option value="131072">≥ 128k</option>
+                          <option value="1000000">≥ 1M</option>
+                        </select>
+                        <button
+                          style={{ marginLeft: "auto" }}
+                          className={routerFree ? "btn on" : "btn"}
+                          data-tip="Only models that cost nothing per token"
+                          onClick={() => setRouterFree((v) => !v)}
+                        >
+                          Free
+                        </button>
+                        <button
+                          className={routerStructured ? "btn on" : "btn"}
+                          data-tip={STRUCTURED_TIP}
+                          onClick={() => setRouterStructured((v) => !v)}
+                        >
+                          <IconCheck /> Structured
+                        </button>
+                      </div>
+                      {catalog && catalog.length > 0 && <FactsHead cols={["price", "window", "json"]} />}
+                      <ul className="model-list compact">
+                        {shown.map(routerRow)}
+                      </ul>
+                      {rows.length > shown.length && (
+                        <p className="blurb">
+                          {rows.length - shown.length} more — narrow it with the filters above.
+                        </p>
+                      )}
+                      {catalogBusy && <p className="blurb">Reading the catalogue…</p>}
+                    </section>
+                  );
+                }
+                // Any other cloud provider: the plain list.
+                const all = [
+                  ...new Map(chatModels(s).map((m) => [m.id, m])).values(),
+                ].sort((a, b) => a.id.localeCompare(b.id));
+                const q = cloudQuery.trim().toLowerCase();
+                const pinnedId = chosen?.kind === s.kind ? chosen.model : null;
+                const pinnedModel = pinnedId
+                  ? (all.find((m) => m.id === pinnedId) ??
+                    ({ id: pinnedId, loaded: null, kind: "chat" } as (typeof all)[number]))
+                  : null;
+                const models = (
+                  q ? all.filter((m) => m.id.toLowerCase().includes(q)) : all
+                )
+                  .filter((m) => m.id !== pinnedId)
+                  .slice(0, 40);
+                const plainRow = (m: (typeof all)[number]) => {
+                        const isChosen = chosen?.kind === s.kind && chosen?.model === m.id;
+                        return (
+                          <li key={m.id}>
+                            <button
+                              className={isChosen ? "model chosen" : "model"}
+                              disabled={busy !== null}
+                              onClick={() => void pick(s, m)}
+                            >
+                              <span className="model-name">{m.id}</span>
+                              <span className="model-facts">
+                                {PROVIDER_STRUCTURED[s.kind] === false && (
+                                  <span className="model-nojson" data-tip={NO_JSON_TIP}>
+                                    !
+                                  </span>
+                                )}
+                                <StructuredMark on={PROVIDER_STRUCTURED[s.kind]} />
+                                {isChosen && <span className="tag ready">in use</span>}
+                              </span>
+                            </button>
+                          </li>
+                        );
+                                      };
+                return (
+                  <section key={s.kind} className="model-role cloud">
+                    <div className="cloud-head">
+                      <h3 className="section">
+                        {serverName(s.kind)}
+                        {s.kind !== "anthropic" && <span className="tag remote">leaves this machine</span>}
+                      </h3>
+                      {!pinnedModel && <p className="current">Nothing chosen yet</p>}
+                    </div>
+                    {pinnedModel && (
+                      <div className="model-pinned">
+                        <ul className="model-list compact">{plainRow(pinnedModel)}</ul>
+                        <div className="model-pinned-actions">{testRow(s, pinnedModel.id)}</div>
+                      </div>
+                    )}
+                    <input
+                      className="field filter-input router-search"
+                      placeholder="Filter models"
+                      value={cloudQuery}
+                      onChange={(e) => setCloudQuery(e.target.value)}
+                    />
+                    <ul className="model-list compact">
+                      {models.map(plainRow)}
+                    </ul>
+                    {all.length > models.length && (
+                      <p className="blurb">
+                        {all.length - models.length} more — narrow the filter above.
+                      </p>
+                    )}
+                  </section>
+                );
+  };
+
   const serverSection = (kind: "lmstudio" | "ollama") => {
     const here = servers.filter((s) => s.kind === kind);
     const loadedCount = here.reduce((n, s) => n + loadedModels(s).length, 0);
@@ -870,7 +1201,27 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
           </button>
         ))}
       </div>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={source === "mcp"}
+        className={`source-tab source-mcp${source === "mcp" ? " on" : ""}`}
+        onClick={() => setSource("mcp")}
+      >
+        <IconPlug />
+        <span className="source-tab-copy">
+          <span className="source-tab-label">MCP (Claude, Codex, etc)</span>
+          <span className="source-tab-hint">Let agents read your ideas, add notes, or be the model</span>
+        </span>
+      </button>
 
+      {source === "mcp" ? (
+        <>
+          <Agents claudeCli={!!keys?.claude_cli} />
+          {agentModels.map(remoteSection)}
+        </>
+      ) : (
+      <>
       {!looked && (
         <p className="muted models-looking">
           <span className="spinner" aria-hidden="true" /> Looking for models…
@@ -903,6 +1254,23 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
                     ? `Save — ${detectedProvider.label}`
                     : "Save"}
               </button>
+              <button
+                type="button"
+                className={`key-remember${rememberKey ? " on" : ""}`}
+                role="switch"
+                aria-checked={rememberKey}
+                data-tip={
+                  rememberKey
+                    ? "Saved in the system keychain, kept after the app closes"
+                    : "Kept only until the app closes"
+                }
+                onClick={() => setRememberKey((r) => !r)}
+              >
+                <span className="quick-tune-track" aria-hidden="true">
+                  <span className="quick-tune-knob" />
+                </span>
+                Remember
+              </button>
               {addingKey && (
                 <button
                   className="btn subtle"
@@ -916,28 +1284,37 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
               )}
             </div>
             )}
-            <div className="row key-status">
+            <div className="key-status">
               {keys?.anthropic && (
-                <>
+                <div className="key-saved">
                   <span className="tag ready">Anthropic key saved</span>
-                  <button className="btn subtle" onClick={() => clearAnthropicKey().then(refresh)}>
-                    Remove
-                  </button>
-                </>
+                  <span className="tag remote">leaves this machine</span>
+                </div>
               )}
               {keys?.openrouter && (
-                <>
+                <div className="key-saved">
                   <span className="tag ready">OpenRouter key saved</span>
-                  <button className="btn subtle" onClick={() => clearOpenRouterKey().then(refresh)}>
-                    Remove
-                  </button>
-                </>
+                  <span className="tag remote">leaves this machine</span>
+                </div>
               )}
-              {keys?.claude_cli && <span className="tag ready">claude CLI found</span>}
-              {(keys?.anthropic || keys?.openrouter) && !addingKey && (
-                <button className="btn subtle" onClick={() => setAddingKey(true)}>
-                  Add another key
-                </button>
+              {(keys?.anthropic || keys?.openrouter) && (
+                <div className="key-actions">
+                  {keys?.anthropic && (
+                    <button className="btn key-minor" onClick={() => clearAnthropicKey().then(refresh)}>
+                      {keys?.openrouter ? "Remove Anthropic" : "Remove"}
+                    </button>
+                  )}
+                  {keys?.openrouter && (
+                    <button className="btn key-minor" onClick={() => clearOpenRouterKey().then(refresh)}>
+                      {keys?.anthropic ? "Remove OpenRouter" : "Remove"}
+                    </button>
+                  )}
+                  {!addingKey && (
+                    <button className="btn key-minor" onClick={() => setAddingKey(true)}>
+                      Add another key
+                    </button>
+                  )}
+                </div>
               )}
             </div>
             {keyInput.trim() && !detectedProvider && (
@@ -955,228 +1332,7 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
               key is missing or was rejected. */}
           {remote.length > 0 && (
             <>
-              {remote.map((s) => {
-                const chosen = active?.chat;
-                // OpenRouter gets the catalogue treatment; the rest keep the
-                // plain listing, which is all their APIs offer.
-                if (s.kind === "openrouter" && routerModels) {
-                  const { rows } = routerModels;
-                  const shown = rows.slice(0, 60);
-                  return (
-                    <section key={s.kind} className="model-role cloud">
-                      <div className="cloud-head">
-                        <h3 className="section">
-                          {serverName(s.kind)}
-                          <span className="tag remote">leaves this machine</span>
-                        </h3>
-                        <p className="current">
-                          {chosen && chosen.kind === s.kind ? (
-                            <>Using <b>{chosen.model}</b></>
-                          ) : (
-                            "Nothing chosen yet"
-                          )}
-                        </p>
-                        {testRow(s, chosen?.kind === s.kind ? chosen.model : undefined)}
-                        {chosen?.kind === "openrouter" && <RoutePicker model={chosen.model} />}
-                      </div>
-                      <div className="router-filters">
-                        <input
-                          className="field filter-input"
-                          placeholder="Filter models — claude, gpt, llama…"
-                          value={cloudQuery}
-                          onChange={(e) => setCloudQuery(e.target.value)}
-                        />
-                        <select
-                          className="field"
-                          value={routerProvider}
-                          onChange={(e) => setRouterProvider(e.target.value)}
-                          aria-label="Provider"
-                          data-tip="Which of OpenRouter's providers to list"
-                        >
-                          <option value="all">All providers</option>
-                          {routerPrefixes.map((p) => (
-                            <option key={p} value={p}>{p}</option>
-                          ))}
-                        </select>
-                        <select
-                          className="field"
-                          value={routerSort}
-                          onChange={(e) => setRouterSort(e.target.value as typeof routerSort)}
-                          aria-label="Sort"
-                        >
-                          <option value="newest">Newest first</option>
-                          <option value="price">Cheapest first</option>
-                          <option value="context">Biggest window</option>
-                          <option value="name">Name A–Z</option>
-                        </select>
-                        <button
-                          className={routerFree ? "btn on" : "btn"}
-                          data-tip="Only models that cost nothing per token"
-                          onClick={() => setRouterFree((v) => !v)}
-                        >
-                          Free
-                        </button>
-                        <select
-                          className="field"
-                          value={routerMaxPrice ?? ""}
-                          onChange={(e) =>
-                            setRouterMaxPrice(e.target.value === "" ? null : Number(e.target.value))
-                          }
-                          aria-label="Highest price"
-                          data-tip="Keep only models up to this price per million prompt tokens"
-                        >
-                          <option value="">Any price</option>
-                          <option value="0.25">≤ $0.25/M</option>
-                          <option value="1">≤ $1/M</option>
-                          <option value="3">≤ $3/M</option>
-                          <option value="10">≤ $10/M</option>
-                        </select>
-                        <select
-                          className="field"
-                          value={routerMinContext ?? ""}
-                          onChange={(e) =>
-                            setRouterMinContext(e.target.value === "" ? null : Number(e.target.value))
-                          }
-                          aria-label="Smallest window"
-                          data-tip="Keep only models that can hold this much"
-                        >
-                          <option value="">Any window</option>
-                          <option value="32768">≥ 32k</option>
-                          <option value="131072">≥ 128k</option>
-                          <option value="1000000">≥ 1M</option>
-                        </select>
-                        <button
-                          className={routerStructured ? "btn on" : "btn"}
-                          data-tip={STRUCTURED_TIP}
-                          onClick={() => setRouterStructured((v) => !v)}
-                        >
-                          <IconCheck /> Structured
-                        </button>
-                      </div>
-                      {catalog && catalog.length > 0 && <FactsHead cols={["price", "window", "json"]} />}
-                      <ul className="model-list compact">
-                        {shown.map((m) => {
-                          const id = m.id;
-                          const isChosen = chosen?.kind === s.kind && chosen?.model === id;
-                          return (
-                            <li key={id}>
-                              <button
-                                className={isChosen ? "model chosen" : "model"}
-                                disabled={busy !== null}
-                                onClick={() =>
-                                  void pick(s, { id, loaded: null, kind: "chat" })
-                                }
-                              >
-                                <span className="model-name">{m.id}</span>
-                                <span className="model-facts">
-                                  {"reasoning_mandatory" in m && m.reasoning_mandatory && (
-                                    <span className="model-slow" data-tip={REASONING_ONLY_TIP}>
-                                      !
-                                    </span>
-                                  )}
-                                  {"keeps_data" in m && m.keeps_data && (
-                                    <span className="model-keeps" data-tip={KEEPS_DATA_TIP}>
-                                      !
-                                    </span>
-                                  )}
-                                  {"created" in m && !m.structured && (
-                                    <span className="model-nojson" data-tip={NO_JSON_TIP}>
-                                      !
-                                    </span>
-                                  )}
-                                  {"prompt_price" in m && (
-                                    <span
-                                      className="model-price"
-                                      data-tip={`$${m.prompt_price.toFixed(2)} per million in · $${m.completion_price.toFixed(2)} per million out`}
-                                    >
-                                      {priceLabel(m.prompt_price)}
-                                    </span>
-                                  )}
-                                  {"context" in m && (
-                                    <span className="model-window">
-                                      {m.context > 0 ? windowLabel(m.context) : ""}
-                                    </span>
-                                  )}
-                                  {"created" in m && <StructuredMark on={!!m.structured} />}
-                                  {isChosen && <span className="tag ready">in use</span>}
-                                </span>
-                              </button>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                      {rows.length > shown.length && (
-                        <p className="blurb">
-                          {rows.length - shown.length} more — narrow it with the filters above.
-                        </p>
-                      )}
-                      {catalogBusy && <p className="blurb">Reading the catalogue…</p>}
-                    </section>
-                  );
-                }
-                // Any other cloud provider: the plain list.
-                const all = [
-                  ...new Map(chatModels(s).map((m) => [m.id, m])).values(),
-                ].sort((a, b) => a.id.localeCompare(b.id));
-                const q = cloudQuery.trim().toLowerCase();
-                const models = (
-                  q ? all.filter((m) => m.id.toLowerCase().includes(q)) : all
-                ).slice(0, 40);
-                return (
-                  <section key={s.kind} className="model-role cloud">
-                    <div className="cloud-head">
-                      <h3 className="section">
-                        {serverName(s.kind)}
-                        <span className="tag remote">leaves this machine</span>
-                      </h3>
-                      <p className="current">
-                        {chosen && chosen.kind === s.kind ? (
-                          <>Using <b>{chosen.model}</b></>
-                        ) : (
-                          "Nothing chosen yet"
-                        )}
-                      </p>
-                      {testRow(s, chosen?.kind === s.kind ? chosen?.model : undefined)}
-                    </div>
-                    <input
-                      className="field filter-input"
-                      placeholder="Filter models"
-                      value={cloudQuery}
-                      onChange={(e) => setCloudQuery(e.target.value)}
-                    />
-                    <ul className="model-list compact">
-                      {models.map((m) => {
-                        const isChosen = chosen?.kind === s.kind && chosen?.model === m.id;
-                        return (
-                          <li key={m.id}>
-                            <button
-                              className={isChosen ? "model chosen" : "model"}
-                              disabled={busy !== null}
-                              onClick={() => void pick(s, m)}
-                            >
-                              <span className="model-name">{m.id}</span>
-                              <span className="model-facts">
-                                {PROVIDER_STRUCTURED[s.kind] === false && (
-                                  <span className="model-nojson" data-tip={NO_JSON_TIP}>
-                                    !
-                                  </span>
-                                )}
-                                <StructuredMark on={PROVIDER_STRUCTURED[s.kind]} />
-                                {isChosen && <span className="tag ready">in use</span>}
-                              </span>
-                            </button>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                    {all.length > models.length && (
-                      <p className="blurb">
-                        {all.length - models.length} more — narrow the filter above.
-                      </p>
-                    )}
-                  </section>
-                );
-              })}
+              {remote.map(remoteSection)}
             </>
           )}
 
@@ -1461,6 +1617,8 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
             }}
           />
         </>
+      )}
+      </>
       )}
     </div>
   );

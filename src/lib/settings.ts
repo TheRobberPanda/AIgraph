@@ -77,6 +77,8 @@ export interface Settings {
   quick_tune: boolean;
   /** Bubik, the helper tree. On. */
   helper: boolean;
+  /** The digest reads the talks with Bubik too. Off. */
+  digest_talks: boolean;
   /** Extra ways of answering, on top of how it responds. */
   answer_styles: AnswerStyle[];
   /** The accent colour id. Empty means the theme's own. */
@@ -180,15 +182,25 @@ export const MAP_SPREADS: { value: MapSpread; label: string; blurb: string }[] =
   { value: "tight", label: "Close", blurb: "Ideas sit close together; the shape stays compact." },
 ];
 
-export const MAP_STYLES: { value: MapStyle; label: string; blurb: string }[] = [
+/** `hidden` styles still render if already chosen, but no picker offers them. */
+export const MAP_STYLES: { value: MapStyle; label: string; blurb: string; hidden?: true }[] = [
+  {
+    value: "simplified",
+    // Renamed in the interface only; the stored value stays "simplified".
+    label: "Classic",
+    blurb: "Obsidian's graph view: grey dots sized by their links, names that fade in as you zoom, hover to light up what connects.",
+  },
   {
     value: "forest",
     label: "Forest",
+    // Hidden until reworked: see TODO.md, "Forest and sunflower maps".
+    hidden: true,
     blurb: "A tree per conversation, side by side, with its ideas as the roots beneath it.",
   },
   {
     value: "sunflower",
     label: "Sunflower",
+    hidden: true,
     blurb: "A sunflower per conversation; its ideas are flowers in the grass around it, joined by drifting pollen.",
   },
   {
@@ -203,11 +215,6 @@ export const MAP_STYLES: { value: MapStyle; label: string; blurb: string }[] = [
     value: "galaxy",
     label: "Galaxy",
     blurb: "Ideas orbit the conversation they came from. Ideas linked to each other share a ring.",
-  },
-  {
-    value: "simplified",
-    label: "Simplified",
-    blurb: "Obsidian's graph view: grey dots sized by their links, names that fade in as you zoom, hover to light up what connects.",
   },
 ];
 export type Voice = "off" | "system" | "neural";
@@ -357,9 +364,14 @@ export function applyAccent(accent: string): void {
  * labelled tabs are a third again as wide and no fixed pixel breakpoint can
  * decide for every scale.
  */
-const TOPBAR_ROOMY = 1310;
-const TOPBAR_ICONS = 1190;
-const REFERENCE_FONT = 15;
+const TOPBAR_ROOMY = 1048;
+const TOPBAR_ICONS = 952;
+/**
+ * 100% used to be 15px, and nearly everyone turned it up. What was 125% is now
+ * the default, so the breakpoints above came down by the same quarter: they are
+ * effective widths at the reference scale, and the reference moved.
+ */
+const REFERENCE_FONT = 18.75;
 
 let topbarResizeInstalled = false;
 
@@ -420,9 +432,12 @@ export function keyStatus(): Promise<KeyStatus> {
   return invoke<KeyStatus>("key_status");
 }
 
-/** Store an Anthropic key. Validated against the API before it is saved. */
-export function setAnthropicKey(key: string): Promise<string[]> {
-  return invoke<string[]>("set_anthropic_key", { key });
+/**
+ * Store an Anthropic key. Validated against the API before it is saved.
+ * Without `remember` it lasts until the app quits.
+ */
+export function setAnthropicKey(key: string, remember = false): Promise<string[]> {
+  return invoke<string[]>("set_anthropic_key", { key, remember });
 }
 
 export function clearAnthropicKey(): Promise<void> {
@@ -430,8 +445,8 @@ export function clearAnthropicKey(): Promise<void> {
 }
 
 /** Checked against OpenRouter before it is saved, so a typo fails here. */
-export function setOpenRouterKey(key: string): Promise<string[]> {
-  return invoke<string[]>("set_openrouter_key", { key });
+export function setOpenRouterKey(key: string, remember = false): Promise<string[]> {
+  return invoke<string[]>("set_openrouter_key", { key, remember });
 }
 
 export function clearOpenRouterKey(): Promise<void> {

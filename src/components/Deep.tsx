@@ -1,3 +1,4 @@
+import { markWords, repeatedSentences } from "../lib/similarity";
 import { useRememberedText } from "../lib/remembered";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import Markdown from "./Markdown";
@@ -28,11 +29,12 @@ import {
   type IdeaView,
 } from "../lib/views";
 import { isImportConversation } from "../lib/import";
+import ImportNote from "./ImportNote";
+import { onTagsChanged, tagOf } from "../lib/tags";
 import {
   extractionProgress,
   extractSession,
   onExtractionProgress,
-  reextractSession,
 } from "../lib/ideas";
 
 /**
@@ -389,7 +391,27 @@ export function ConversationFile({
   repeatWarning = false,
   unread = false,
   onRead,
+  compareWith,
+  sharedWords,
+  onUserText,
+  actions,
+  titleMark,
+  className,
 }: {
+  /** A mark after the title, such as the repeat tag when compared. */
+  titleMark?: React.ReactNode;
+  /** Extra class on the file's root. */
+  className?: string;
+  /** Read beside a conversation it likely repeats: the other one's words.
+   *  Set, the file drops its idea marks, tag and extracted list, and marks
+   *  instead the sentences said in both. */
+  compareWith?: string;
+  /** The words the repeat was flagged on, marked lightly wherever they sit. */
+  sharedWords?: Set<string>;
+  /** Told this conversation's own words once loaded, for the other side. */
+  onUserText?: (text: string) => void;
+  /** Buttons for the head, beside the title. */
+  actions?: React.ReactNode;
   sessionId: number;
   /** Not read for ideas yet: its empty list is covered by a button that
    *  reads it, since "nothing was recorded" there would be a verdict nobody
@@ -406,7 +428,8 @@ export function ConversationFile({
   flashQuote?: string;
   /** Pointing at one of these picks it out on the map behind the panel. */
   onTrace?: (ideaId: number | null) => void;
-  onClose: () => void;
+  /** Without it there is no Back button — the side by side view closes as one. */
+  onClose?: () => void;
   /** Opened from the repeat warning: tint it, so it is clear this file is being
    *  shown as a suspected duplicate rather than as the one you picked. */
   repeatWarning?: boolean;
@@ -430,6 +453,11 @@ export function ConversationFile({
    *  one at a time, so this one waits on it. */
   const [runningId, setRunningId] = useState<number | null>(null);
   const covered = unread && !readHere;
+  const [tag, setTag] = useState(() => tagOf(sessionId));
+  useEffect(() => {
+    setTag(tagOf(sessionId));
+    return onTagsChanged(() => setTag(tagOf(sessionId)));
+  }, [sessionId]);
 
   useEffect(() => {
     if (!covered) return;
@@ -441,18 +469,6 @@ export function ConversationFile({
       void p.then((un) => un());
     };
   }, [covered]);
-
-  /** A re-read asked for from here, so the suggestion can say it started. */
-  const [rereadAsked, setRereadAsked] = useState(false);
-  function rereadNow() {
-    setRereadAsked(true);
-    reextractSession(sessionId)
-      .then(() => onRead?.())
-      .catch((e) => {
-        setRereadAsked(false);
-        setError(String(e));
-      });
-  }
 
   function readNow() {
     setRunningId(sessionId);
@@ -574,6 +590,19 @@ export function ConversationFile({
     void load();
   }, [load]);
 
+  const comparing = compareWith !== undefined;
+  const userTextRef = useRef(onUserText);
+  userTextRef.current = onUserText;
+  useEffect(() => {
+    if (!view) return;
+    userTextRef.current?.(
+      view.turns
+        .filter((t) => t.role === "user")
+        .map((t) => t.segments.map((s) => s.text).join(""))
+        .join("\n"),
+    );
+  }, [view]);
+
   // Read somewhere else while open — the queue, or a read started on an
   // earlier visit that was still going when this one began. The transcript
   // was loaded before any ideas existed, so it had no highlights to show and
@@ -661,29 +690,6 @@ export function ConversationFile({
         </ul>
       )}
 
-      {/* A read is one model's one pass. When what came out looks thin or
-          wrong, reading again is the fix, and it belongs next to the result. */}
-      {!covered && (
-        <div className="reread-suggest">
-          <span className="muted">
-            {rereadAsked
-              ? "Queued to read again — the old ideas are archived, the ones it still finds come back."
-              : taken.length === 0
-                ? "Nothing came out of this read."
-                : "Missing something, or got it wrong?"}
-          </span>
-          {!rereadAsked && (
-            <button
-              className="btn subtle"
-              disabled={runningId === sessionId}
-              onClick={rereadNow}
-            >
-              Read it again
-            </button>
-          )}
-        </div>
-      )}
-
       <Nudges
         strong={view.strong}
         weak={view.weak}
@@ -699,12 +705,19 @@ export function ConversationFile({
     // Its own scroll regions rather than one for the whole file: the
     // transcript and the list of what came out of it are two things read
     // against each other, and moving one must not move the other.
-    <div className={repeatWarning ? "pane-inner deep-file repeat-file" : "pane-inner deep-file"}>
+    <div className={["pane-inner deep-file", repeatWarning && "repeat-file", className].filter(Boolean).join(" ")}>
       <header className="head">
-        <button className="btn" onClick={onClose}>← Back</button>
+        {onClose && <button className="btn" onClick={onClose}>← Back</button>}
         {view && (
-          <span className="muted">{view.title || dateTime(view.started_at)}</span>
+          <span className="deep-title">
+            {/* The same marks the rail gives it, so it reads as the same thing. */}
+            {isImportConversation(view.model) && <ImportNote />}
+            <span className="muted">{view.title || dateTime(view.started_at)}</span>
+            {tag && !comparing && <span className="rail-tag">{tag}</span>}
+            {titleMark}
+          </span>
         )}
+        {actions && <span className="deep-actions">{actions}</span>}
       </header>
 
       {error && <p className="error">{error}</p>}
@@ -717,11 +730,6 @@ export function ConversationFile({
         <div className="deep-split">
           <div className="deep-main">
             <div className="deep-doc">
-              <p className="doc-label muted">
-                {view.model.startsWith("learned")
-                  ? "A document, imported and read back for ideas."
-                  : "Brought in from outside — imported, not lived."}
-              </p>
               {view.turns.map((turn) => (
                 <Markdown key={turn.id}>
                   {turn.segments.map((s) => s.text).join("")}
@@ -742,6 +750,26 @@ export function ConversationFile({
             {view.turns.map((turn) => {
               const hit = quoteHit?.turnId === turn.id ? quoteHit.range : null;
               let offset = 0;
+              if (comparing && turn.role === "user")
+                return (
+                  <div key={turn.id} className="turn user">
+                    <p className="turn-para">
+                      {repeatedSentences(turn.segments.map((s) => s.text).join(""), compareWith).map((part, i) =>
+                        part.repeated ? (
+                          <mark key={i} className="repeated-part">{part.text}</mark>
+                        ) : sharedWords?.size ? (
+                          <span key={i}>
+                            {markWords(part.text, sharedWords).map((w, j) =>
+                              w.hit ? <mark key={j} className="repeated-word">{w.text}</mark> : w.text,
+                            )}
+                          </span>
+                        ) : (
+                          <span key={i}>{part.text}</span>
+                        ),
+                      )}
+                    </p>
+                  </div>
+                );
               return turn.role === "user" ? (
                 <div key={turn.id} className="turn user">
                   {paragraphs(turn.segments).map((para, p, all) => (
@@ -810,7 +838,7 @@ export function ConversationFile({
 
           </div>
 
-          {aside}
+          {!comparing && aside}
           </div>
         </>
       )}

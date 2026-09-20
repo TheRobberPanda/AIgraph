@@ -1,27 +1,42 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
   deleteSession,
   listSessions,
   onArchived,
+  onSessionsChanged,
   renameSession,
   setSessionArchived,
   type SessionSummary,
 } from "../lib/chat";
-import { onIdeasChanged, reextractSession } from "../lib/ideas";
+import { onIdeasChanged } from "../lib/ideas";
 import { useRememberedOpen } from "../lib/remembered";
-import { listFolders, ROOT_FOLDER, type Folder } from "../lib/folders";
-import { longDate } from "../lib/format";
-import { repeatedAmong } from "../lib/similarity";
+import { autoName, longDate } from "../lib/format";
+import { dismissRepeat, dismissedRepeats, laterRepeats, onRepeatsChanged } from "../lib/repeats";
 import { ConversationFile } from "./Deep";
 import Sheet from "./Sheet";
 import MoveTo from "./MoveTo";
-import { IconArrowRight, IconChevron } from "./Icons";
-import ContextMenu from "./ContextMenu";
-import Confirm from "./Confirm";
+import { IconArchive, IconArrowUp, IconChevron, IconClose, IconRepeat, IconSearch } from "./Icons";
+import ContextMenu, { iconFor, type ContextMenuItem } from "./ContextMenu";
+import { sessionMenuItems } from "./SessionMenu";
 import { isImportConversation } from "../lib/import";
 import ImportNote from "./ImportNote";
+import Markdown from "./Markdown";
+import { Tree } from "./Helper";
+import WindowedList from "./WindowedList";
+import { t, useLang } from "../lib/i18n";
+import { byRelevance, fileTalkForDigest, forgetTalk, onTalksChanged, type Talk } from "../lib/talks";
+import { onTagsChanged, seedFrom, tags as allTags } from "../lib/tags";
+import TagPicker from "./TagPicker";
+import { onRecentChanged, recentlyRead } from "../lib/recent";
+import { sharedWords, textSimilarity } from "../lib/similarity";
 
 /** Not read for ideas yet: waiting, or being read now. */
+/** Read once, then picked back up: the new turns wait for the next read,
+ *  which adds to what the first one found rather than starting over. */
+function isContinued(s: SessionSummary): boolean {
+  return isUnread(s) && s.digested_turns > 0 && s.turn_count > s.digested_turns;
+}
+
 function isUnread(s: SessionSummary): boolean {
   return !s.archived && (s.extract_state === "pending" || s.extract_state === "extracting");
 }
@@ -40,6 +55,9 @@ export default function ConversationsRail({
   action,
   version = 0,
   onContinue,
+  openId,
+  busy = false,
+  onGone,
 }: {
   folder: number | null;
   /** Sits in the head beside the folder's name — the Read button, told how
@@ -49,26 +67,140 @@ export default function ConversationsRail({
   version?: number;
   /** Pick an archived conversation back up as the live one. */
   onContinue: (sessionId: number) => void;
+  /** The conversation open in the chat, shown as selected. */
+  openId?: number | null;
+  /** A conversation is still loading; others can't be picked until it has. */
+  busy?: boolean;
+  /** A conversation was deleted or archived from here, so the chat can let go
+   *  of it if it is the one open. */
+  onGone?: (sessionId: number) => void;
 }) {
+  useLang();
   const [sessions, setSessions] = useState<SessionSummary[] | null>(null);
-  const [folders, setFolders] = useState<Folder[]>([]);
   const [open, setOpen] = useState<number | null>(null);
   /** Whether the open conversation was reached from the repeat warning, so its
    *  file can say so and offer to delete it. */
   const [openRepeat, setOpenRepeat] = useState(false);
+  /** A repeat and the conversation it repeats, read side by side. */
+  const [comparing, setComparing] = useState<{ repeat: number; original: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** Right-clicked, and where. */
-  const [menu, setMenu] = useState<{ x: number; y: number; session: SessionSummary } | null>(null);
+  const [menu, setMenu] = useState<SessionSummary | null>(null);
   const [renaming, setRenaming] = useState<{ id: number; value: string } | null>(null);
-  /** A bulk delete of everything with no ideas, waiting on confirmation. */
-  const [confirmEmpty, setConfirmEmpty] = useState(false);
   /** The conversation being filed somewhere else, or somewhere new. */
   const [moving, setMoving] = useState<number | null>(null);
   /** Archived ones are out of the way, not gone — one toggle brings them back. */
   const [showArchived, setShowArchived] = useState(false);
+  /** The filter box, folded away until the magnifying glass is clicked. */
+  const [finding, setFinding] = useState(false);
+  const [query, setQuery] = useState("");
+  /** Typing stays responsive in a folder of thousands: the keystroke paints
+   *  the box, and the list is refiltered in the next, interruptible pass. */
+  const slowQuery = useDeferredValue(query);
   /** Which sections are unfolded, remembered between visits and restarts. */
   const [unreadOpen, toggleUnread] = useRememberedOpen("rail.unreadOpen");
   const [restOpen, toggleRest] = useRememberedOpen("rail.restOpen");
+  const [bubikOpen, toggleBubik] = useRememberedOpen("rail.bubikOpen", false);
+  const [recentOpen, toggleRecent] = useRememberedOpen("rail.recentOpen");
+  const [recentIds, setRecentIds] = useState<number[]>(recentlyRead);
+  useEffect(() => onRecentChanged(() => setRecentIds(recentlyRead())), []);
+  const continueTo = onContinue;
+  /** Talks with Bubik: their own section, never filed with the conversations. */
+  const [talks, setTalks] = useState<Talk[]>(() => byRelevance());
+  const [readingTalk, setReadingTalk] = useState<Talk | null>(null);
+  useEffect(() => onTalksChanged(() => setTalks(byRelevance())), []);
+  /** Each conversation's one tag, by id. */
+  const [tagMap, setTagMap] = useState<Record<number, string>>(() => allTags());
+  useEffect(() => onTagsChanged(() => setTagMap(allTags())), []);
+  /** Deleted, but held back for a while behind a notice that can restore it.
+   *  The row keeps its place so the notice sits where the conversation was. */
+  const [doomed, setDoomed] = useState<Set<number>>(new Set());
+  const [doomedTalks, setDoomedTalks] = useState<Set<number>>(new Set());
+  const timers = useRef(new Map<string, { timer: number; run: () => void }>());
+  const hold = (key: string, run: () => void) => {
+    timers.current.set(key, {
+      run,
+      timer: window.setTimeout(() => {
+        timers.current.delete(key);
+        run();
+      }, 8000),
+    });
+  };
+  const restore = (key: string) => {
+    const t = timers.current.get(key);
+    if (t) window.clearTimeout(t.timer);
+    timers.current.delete(key);
+  };
+  // Leaving the rail carries out what was waiting, rather than dropping it.
+  useEffect(() => {
+    const pending = timers.current;
+    return () => {
+      for (const { timer, run } of pending.values()) {
+        window.clearTimeout(timer);
+        run();
+      }
+      pending.clear();
+    };
+  }, []);
+  // A row's actions are swapped in where its words were; pressing anywhere
+  // but one of those buttons puts the words back.
+  useEffect(() => {
+    if (!menu) return;
+    const onDown = (e: MouseEvent) => {
+      // A right-click belongs to the contextmenu handler: it either opens the
+      // menu or, on the same row again, puts it away.
+      if (e.button === 2) return;
+      if (!(e.target as HTMLElement).closest(".menu-btn, .tag-menu")) setMenu(null);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [menu]);
+  const deleteLater = (id: number) => {
+    setDoomed((d) => new Set(d).add(id));
+    onGone?.(id);
+    hold(`s${id}`, () => {
+      deleteSession(id)
+        .catch((e) => setError(String(e)))
+        .finally(() => {
+          setDoomed((d) => {
+            const next = new Set(d);
+            next.delete(id);
+            return next;
+          });
+          refreshRef.current();
+        });
+    });
+  };
+  const undelete = (id: number) => {
+    restore(`s${id}`);
+    setDoomed((d) => {
+      const next = new Set(d);
+      next.delete(id);
+      return next;
+    });
+  };
+  const forgetLater = (id: number) => {
+    setDoomedTalks((d) => new Set(d).add(id));
+    hold(`t${id}`, () => {
+      void forgetTalk(id).finally(() =>
+        setDoomedTalks((d) => {
+          const next = new Set(d);
+          next.delete(id);
+          return next;
+        }),
+      );
+    });
+  };
+  const unforget = (id: number) => {
+    restore(`t${id}`);
+    setDoomedTalks((d) => {
+      const next = new Set(d);
+      next.delete(id);
+      return next;
+    });
+  };
+  /** A talk with Bubik right-clicked, and where. */
+  const [talkMenu, setTalkMenu] = useState<{ x: number; y: number; above?: number; talk: Talk } | null>(null);
 
   /** The one row being pointed at, so only it draws its icons. */
   const [hover, setHover] = useState<number | null>(null);
@@ -89,10 +221,21 @@ export default function ConversationsRail({
         }
         seen.current = new Set(list.map((s) => s.id));
         setSessions(list);
+        // The tags the app assigned — the live annotation's, the digest's — go
+        // into the picker's cache, so the list it offers is the same list the
+        // tags on conversations come from.
+        seedFrom(list);
       })
       .catch((e) => setError(String(e)));
-    void listFolders().then(setFolders);
   }, [folder]);
+
+  // Run late by a held delete, so it must read the folder shown then, not the
+  // one shown when the delete was asked for.
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
+
+  // Deleted, archived or renamed anywhere else — the graph, the helper, the trash.
+  useEffect(() => onSessionsChanged(refresh), [refresh]);
 
   useEffect(() => {
     // A different folder is a different list, not a list with new arrivals.
@@ -122,32 +265,123 @@ export default function ConversationsRail({
     };
   }, [refresh]);
 
-  const here = folders.find((f) => f.id === (folder ?? ROOT_FOLDER))?.name ?? "this folder";
-  const shown = (sessions ?? []).filter((s) => s.archived === showArchived);
+  const shown = useMemo(
+    () => (sessions ?? []).filter((s) => s.archived === showArchived),
+    [sessions, showArchived],
+  );
+  // The text each row is matched against, folded once per list rather than
+  // once per row per keystroke — an imported archive is thousands of rows, and
+  // lowercasing all of them on every letter is the whole cost of filtering.
+  const haystacks = useMemo(() => {
+    const m = new Map<number, string>();
+    for (const s of sessions ?? [])
+      m.set(s.id, `${s.title ?? ""} ${s.opening ?? ""} ${tagMap[s.id] ?? ""}`.toLowerCase());
+    return m;
+  }, [sessions, tagMap]);
+  const needle = slowQuery.trim().toLowerCase();
+  // Every word has to be in there somewhere, in any order: "tax march" finds
+  // a conversation called "March, and the tax thing".
+  const words = useMemo(() => (needle ? needle.split(/\s+/) : []), [needle]);
+  const found = useMemo(
+    () =>
+      words.length === 0
+        ? shown
+        : shown.filter((s) => {
+            const hay = haystacks.get(s.id) ?? "";
+            return words.every((w) => hay.includes(w));
+          }),
+    [shown, words, haystacks],
+  );
+  const foundTalks = useMemo(
+    () =>
+      showArchived
+        ? []
+        : talks.filter((x) => {
+            const hay = `${x.title} ${x.text}`.toLowerCase();
+            return words.every((w) => hay.includes(w));
+          }),
+    [talks, words, showArchived],
+  );
   const archivedCount = (sessions ?? []).filter((s) => s.archived).length;
   // Conversations that are likely the same thinking said twice, so the rail can
   // point from one to the other.
-  const repeats = useMemo(
-    () =>
-      repeatedAmong(
-        // Imports are not thinking said twice: an export shares its framing
-        // across every conversation in it, which flagged all of them.
-        (sessions ?? []).filter((s) => !isImportConversation(s.model)),
-        (s) => s.id,
-        (s) => `${s.title} ${s.opening}`,
-        0.6,
-      ),
-    [sessions],
-  );
-  // Conversations that produced nothing. Worth clearing in one go, since they
-  // are clutter that costs a read each to find out nothing was in them.
-  const emptyOnes = shown.filter((s) => s.idea_count === 0 && !isUnread(s));
+  const [dismissed, setDismissed] = useState(dismissedRepeats);
+  useEffect(() => onRepeatsChanged(() => setDismissed(dismissedRepeats())), []);
+  const repeats = useMemo(() => laterRepeats(sessions ?? [], dismissed), [sessions, dismissed]);
+  /** A right-clicked row's actions, laid out in place of its text. Kept for
+   *  just the one conversation, and ordered so the categories sit together. */
+  const menuItems = useMemo(() => {
+    if (!menu) return null;
+    const s = menu;
+    const rank = (g?: string) => (g === "work" ? 0 : g === "file" ? 1 : g === "danger" ? 2 : 3);
+    return sessionMenuItems({
+      session: s,
+      onRename: (id, current) => setRenaming({ id, value: current }),
+      onMove: setMoving,
+      onChanged: (change) => {
+        if (change === "deleted" || (change === "archived" && !s.archived)) onGone?.(s.id);
+        refresh();
+      },
+      onError: setError,
+      onDelete: deleteLater,
+    })
+      .concat({
+        label: "Tag…",
+        group: "file",
+        onSelect: () => {},
+        panel: ({ close, anchor }) => <TagPicker sessionId={s.id} anchor={anchor} onClose={close} />,
+      })
+      .concat(
+        repeats.has(s.id)
+          ? [
+              {
+                label: "Compare with the original",
+                group: "repeat",
+                onSelect: () => setComparing({ repeat: s.id, original: repeats.get(s.id)! }),
+              },
+              { label: "Not a repeat", group: "repeat", onSelect: () => dismissRepeat(s.id) },
+            ]
+          : [],
+      )
+      .map((it, i) => ({ it, i }))
+      .sort((a, b) => rank(a.it.group) - rank(b.it.group) || a.i - b.i)
+      .map((x) => x.it);
+  }, [menu, continueTo, tagMap, repeats, deleteLater, refresh, onGone]);
+  // What the match was made on, so the side-by-side can say why.
+  const why = useMemo(() => {
+    if (!comparing) return null;
+    const a = sessions?.find((x) => x.id === comparing.repeat);
+    const b = sessions?.find((x) => x.id === comparing.original);
+    if (!a || !b) return null;
+    const ta = `${a.title} ${a.opening}`;
+    const tb = `${b.title} ${b.opening}`;
+    return { score: textSimilarity(ta, tb), words: sharedWords(ta, tb) };
+  }, [comparing, sessions]);
   // Not read yet goes first and on its own: "0 ideas" on one of these means
   // nobody has looked, not that nothing was there. The archived view is
   // one list, as before.
-  const unread = showArchived ? [] : shown.filter(isUnread);
-  const rest = showArchived ? shown : shown.filter((s) => !isUnread(s));
+  const recent = showArchived
+    ? []
+    : recentIds.map((id) => found.find((s) => s.id === id)).filter((s): s is SessionSummary => !!s && !isUnread(s));
+  const inRecent = new Set(recent.map((s) => s.id));
+  // Not excluded for being recent: a conversation picked up before it was
+  // read is still unread now, and excluding it here dropped it out of every
+  // section at once — recent hid it for being unread, this hid it for being
+  // recent, and it simply vanished from the rail.
+  const unread = showArchived ? [] : found.filter(isUnread);
+  const rest = showArchived ? found : found.filter((s) => !isUnread(s) && !inRecent.has(s.id));
   const sections = [
+    {
+      key: "recent",
+      list: recent,
+      open: recentOpen,
+      head: (
+        <button className="rail-section-head" aria-expanded={recentOpen} onClick={toggleRecent}>
+          <IconChevron className={recentOpen ? "flip" : undefined} />
+          {t("rail_recent", { n: recent.length })}
+        </button>
+      ),
+    },
     {
       key: "unread",
       list: unread,
@@ -155,7 +389,7 @@ export default function ConversationsRail({
       head: (
         <button className="rail-section-head" aria-expanded={unreadOpen} onClick={toggleUnread}>
           <IconChevron className={unreadOpen ? "flip" : undefined} />
-          Not read yet ({unread.length})
+          {t("rail_unread", { n: unread.length })}
         </button>
       ),
     },
@@ -163,68 +397,129 @@ export default function ConversationsRail({
       key: "rest",
       list: rest,
       // Alone, it has no heading to unfold it by, so it cannot stay folded.
-      open: restOpen || unread.length === 0,
+      open: restOpen || (unread.length === 0 && recent.length === 0),
       head:
-        unread.length > 0 ? (
+        unread.length > 0 || recent.length > 0 ? (
           <button className="rail-section-head" aria-expanded={restOpen} onClick={toggleRest}>
             <IconChevron className={restOpen ? "flip" : undefined} />
-            Conversations ({rest.length})
+            {t("rail_conversations", { n: rest.length })}
           </button>
         ) : null,
     },
   ].filter((sec) => sec.list.length > 0);
-
-  async function deleteEmpty() {
-    setConfirmEmpty(false);
-    try {
-      for (const s of emptyOnes) await deleteSession(s.id);
-      refresh();
-    } catch (e) {
-      setError(String(e));
-    }
-  }
+  const talksSection = foundTalks.length > 0 && (
+    <div className="rail-section rail-bubik">
+      <button className="rail-section-head" aria-expanded={bubikOpen} onClick={toggleBubik}>
+        <IconChevron className={bubikOpen ? "flip" : undefined} />
+        {t("rail_assistant", { n: foundTalks.length })}
+      </button>
+      {bubikOpen && (
+        <ul className="rail-list">
+          {foundTalks.map((x) =>
+            doomedTalks.has(x.id) ? (
+              <DeletedNotice key={x.id} name={x.title.replace(/^Bubik: /, "")} onRestore={() => unforget(x.id)} />
+            ) : (
+            <li
+              key={x.id}
+              className="rail-item bubik"
+              onContextMenu={(e) => {
+                e.preventDefault();
+                const box = e.currentTarget.getBoundingClientRect();
+                setTalkMenu({ x: box.left, y: box.bottom + 4, above: box.top, talk: x });
+              }}
+            >
+              <button className="rail-row bubik" data-tip={x.why || "Read this talk"} onClick={() => setReadingTalk(x)}>
+                <span className="rail-name">
+                  <span className="import-note" data-tip="A talk with Bubik, not a conversation">
+                    Bubik
+                  </span>
+                  {x.title.replace(/^Bubik: /, "")}
+                </span>
+                <span className="rail-meta">{longDate(x.saved_at)}</span>
+              </button>
+            </li>
+            ),
+          )}
+        </ul>
+      )}
+    </div>
+  );
 
   return (
     <aside className="rail">
       <div className="rail-head">
-        <span className="rail-title">{here}</span>
         {action?.((sessions ?? []).filter(isUnread).length)}
-        {emptyOnes.length > 0 && (
-          <button
-            className="rail-toggle rail-clear"
-            data-tip={`Delete the ${emptyOnes.length} conversation${
-              emptyOnes.length === 1 ? "" : "s"
-            } here with no ideas`}
-            onClick={() => setConfirmEmpty(true)}
-          >
-            no ideas ({emptyOnes.length})
-          </button>
-        )}
         {(archivedCount > 0 || showArchived) && (
           <button
-            className={showArchived ? "rail-toggle on" : "rail-toggle"}
-            data-tip={showArchived ? "Back to the current ones" : `${archivedCount} archived`}
+            className={showArchived ? "icon-btn rail-toggle on" : "icon-btn rail-toggle"}
+            data-tip={showArchived ? t("rail_current_tip") : t("rail_archived_tip", { n: archivedCount })}
+            aria-label={showArchived ? t("rail_current") : t("rail_archived")}
             onClick={() => setShowArchived((v) => !v)}
           >
-            {showArchived ? "current" : "archived"}
+            <IconArchive />
           </button>
         )}
+        <button
+          className={finding ? "icon-btn rail-find-btn on" : "icon-btn rail-find-btn"}
+          data-tip={t("rail_find_tip")}
+          aria-label={t("rail_find")}
+          aria-expanded={finding}
+          onClick={() => {
+            setFinding((v) => !v);
+            if (finding) setQuery("");
+          }}
+        >
+          <IconSearch />
+        </button>
       </div>
+
+      {finding && (
+        <div className="rail-find">
+          <input
+            className="field rail-find-box"
+            autoFocus
+            value={query}
+            placeholder={t("rail_find_placeholder")}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key !== "Escape") return;
+              // First press clears what was typed, second puts the box away.
+              if (query) setQuery("");
+              else setFinding(false);
+            }}
+          />
+          {needle && (
+            <span className="rail-find-count">
+              {t("rail_find_count", { n: found.length, all: shown.length })}
+            </span>
+          )}
+        </div>
+      )}
 
       {error && <p className="error">{error}</p>}
 
       {sessions === null ? (
-        <p className="muted rail-empty">Loading…</p>
-      ) : shown.length === 0 ? (
-        <p className="muted rail-empty">Nothing here yet.</p>
+        <p className="muted rail-empty">{t("rail_loading")}</p>
+      ) : shown.length === 0 && foundTalks.length === 0 ? (
+        <p className="muted rail-empty">{t("rail_empty")}</p>
+      ) : found.length === 0 && foundTalks.length === 0 ? (
+        <p className="muted rail-empty">{t("rail_find_none")}</p>
       ) : (
         <div className="rail-scroll" ref={scroller}>
         {sections.map((sec) => (
           <div key={sec.key} className="rail-section">
             {sec.head}
             {sec.open && (
-        <RailList scroller={scroller} list={sec.list}>
-          {(s, last) => (
+        <WindowedList scroller={scroller} className="rail-list" list={sec.list}>
+          {(s, last) =>
+            doomed.has(s.id) ? (
+              <DeletedNotice
+                key={s.id}
+                last={last}
+                name={s.title || autoName(s.opening || "") || t("rail_untitled", { n: s.id })}
+                onRestore={() => undelete(s.id)}
+              />
+            ) : (
             <li
               key={s.id}
               className={[arrived.has(s.id) ? "rail-item arrived" : "rail-item", last ? "last" : ""]
@@ -244,10 +539,14 @@ export default function ConversationsRail({
               }
               onContextMenu={(e) => {
                 e.preventDefault();
-                setMenu({ x: e.clientX, y: e.clientY, session: s });
+                // The row's text is swapped for its actions, in place. A
+                // second right-click on the same row puts the words back.
+                setMenu((m) => (m?.id === s.id ? null : s));
               }}
-            >
-              {renaming?.id === s.id ? (
+              >
+              {menu?.id === s.id && menuItems ? (
+                <RailMenu items={menuItems} onClose={() => setMenu(null)} />
+              ) : renaming?.id === s.id ? (
                 <input
                   className="field rail-rename"
                   autoFocus
@@ -264,25 +563,47 @@ export default function ConversationsRail({
                 />
               ) : (
                 <button
-                  className={isImportConversation(s.model) ? "rail-row imported" : "rail-row"}
-                  onClick={() => {
-                    setOpenRepeat(false);
-                    setOpen(s.id);
-                  }}
+                  className={(isImportConversation(s.model) ? "rail-row imported" : "rail-row") + (s.id === openId ? " open" : "")}
+                  aria-current={s.id === openId || undefined}
+                  disabled={busy}
+                  aria-busy={busy && s.id === openId ? true : undefined}
+                  data-tip={t("rail_continue_tip")}
+                  onClick={() => continueTo(s.id)}
                 >
                   <span className="rail-name">
-                    {isImportConversation(s.model) && <ImportNote />}
-                    {s.title || s.opening || `Conversation ${s.id}`}
+                    {isImportConversation(s.model) ? (
+                      <ImportNote />
+                    ) : (
+                      isShort(s) && (
+                        <span className="import-note short-note" data-tip="Short — only a little was said">
+                          short
+                        </span>
+                      )
+                    )}
+                    <span className="rail-title-text">
+                      {s.title || autoName(s.opening || "") || t("rail_untitled", { n: s.id })}
+                    </span>
                   </span>
+                  {tagMap[s.id] && <span className="rail-tag">{tagMap[s.id]}</span>}
                   <span className="rail-meta">
-                    {s.started_at ? longDate(s.started_at) : ""} · {s.turn_count} turns ·{" "}
+                    {s.started_at ? longDate(s.started_at) : ""} ·{" "}
+                    {t("rail_turns", { n: s.turn_count })} ·{" "}
                     {/* "0 ideas" on one nobody has read yet reads as a
                         verdict that nothing was in it. */}
-                    {isUnread(s) ? (
-                      <span className="rail-ideas">not read yet</span>
+                    {isContinued(s) ? (
+                      <>
+                        <span className="rail-ideas">
+                          {s.idea_count === 1 ? t("rail_idea") : t("rail_ideas", { n: s.idea_count })}
+                        </span>{" "}
+                        <span className="rail-continued" data-tip={t("rail_continued_tip")}>
+                          {t("rail_continued_mark", { n: s.turn_count - s.digested_turns })}
+                        </span>
+                      </>
+                    ) : isUnread(s) ? (
+                      <span className="rail-ideas">{t("rail_unread_mark")}</span>
                     ) : (
                       <span className={s.idea_count === 0 ? "rail-ideas none" : "rail-ideas"}>
-                        {s.idea_count} {s.idea_count === 1 ? "idea" : "ideas"}
+                        {s.idea_count === 1 ? t("rail_idea") : t("rail_ideas", { n: s.idea_count })}
                       </span>
                     )}
                   </span>
@@ -292,99 +613,104 @@ export default function ConversationsRail({
                 <button
                   type="button"
                   className="repeat-mark"
-                  data-tip="You likely repeated this conversation somewhere — click to go there"
+                  data-tip={t("rail_repeat_tip")}
                   aria-label="Likely repeated elsewhere"
-                  onClick={() => {
-                    setOpenRepeat(true);
-                    setOpen(repeats.get(s.id)!);
-                  }}
+                  onClick={() => setComparing({ repeat: s.id, original: repeats.get(s.id)! })}
                 >
                   !
                 </button>
               )}
               <button
                 className="icon-btn rail-continue"
-                data-tip="Continue this conversation"
-                aria-label="Continue this conversation"
-                onClick={() => onContinue(s.id)}
+                data-tip={t("rail_open_tip")}
+                aria-label="Open this conversation on its own"
+                onClick={() => {
+                  setOpenRepeat(false);
+                  setOpen(s.id);
+                }}
               >
                 {/* Drawn only for the row being pointed at. The arrow is two
                     paths, and a rail of thousands paid for every one of them
                     on every restyle. The button keeps its size either way, so
                     nothing moves when it appears. */}
-                {hover === s.id && <IconArrowRight />}
+                {hover === s.id && <IconArrowUp />}
               </button>
             </li>
-          )}
-        </RailList>
+            )
+          }
+        </WindowedList>
             )}
           </div>
         ))}
+        {talksSection}
         </div>
       )}
 
-      {menu && (
+      {talkMenu && (
         <ContextMenu
-          x={menu.x}
-          y={menu.y}
-          onClose={() => setMenu(null)}
+          x={talkMenu.x}
+          y={talkMenu.y}
+          above={talkMenu.above}
+          onClose={() => setTalkMenu(null)}
           items={[
-            {
-              label: "Rename",
-              onSelect: () =>
-                setRenaming({
-                  id: menu.session.id,
-                  value: menu.session.title || menu.session.opening,
-                }),
-            },
-            {
-              // Only ever appends, which is what makes it safe: the bytes
-              // before the join do not move, so every quote already recorded
-              // still points at the words it was taken from.
-              label: "Continue this conversation",
-              onSelect: () => onContinue(menu.session.id),
-            },
-            {
-              // Read it again from scratch: useful when the extraction prompt
-              // has changed, or a read went badly. Existing ideas are archived
-              // rather than lost, and the ones this still supports come back.
-              label: "Read it again",
-              onSelect: () =>
-                void reextractSession(menu.session.id).then(refresh).catch((e) => setError(String(e))),
-            },
-            {
-              label: menu.session.archived ? "Unarchive" : "Archive",
-              confirm: menu.session.archived ? undefined : "Yes, archive it",
-              onSelect: () =>
-                setSessionArchived(menu.session.id, !menu.session.archived)
-                  .then(refresh)
-                  .catch((e) => setError(String(e))),
-            },
-            {
-              // File it in another folder, or a new one made on the spot.
-              label: "Move to folder…",
-              onSelect: () => setMoving(menu.session.id),
-            },
-            {
-              label: "Delete",
-              danger: true,
-              confirm: "Yes, delete it",
-              onSelect: () =>
-                void deleteSession(menu.session.id).then(refresh).catch((e) => setError(String(e))),
-            },
+            { label: "Read", onSelect: () => setReadingTalk(talkMenu.talk) },
+            talkMenu.talk.read_as !== undefined
+              ? { label: "In the digest already", onSelect: () => {} }
+              : {
+                  label: "Send to digest",
+                  onSelect: () => {
+                    void fileTalkForDigest(talkMenu.talk).catch((e) => setError(String(e)));
+                  },
+                },
+            { label: "Forget", danger: true, onSelect: () => forgetLater(talkMenu.talk.id) },
           ]}
         />
       )}
 
-      {confirmEmpty && (
-        <Confirm
-          title={`Move ${emptyOnes.length} conversation${
-            emptyOnes.length === 1 ? "" : "s"
-          } with no ideas to the trash?`}
-          danger
-          onConfirm={() => void deleteEmpty()}
-          onCancel={() => setConfirmEmpty(false)}
-        />
+      {readingTalk && (
+        <Sheet onClose={() => setReadingTalk(null)}>
+          <div className="sheet-head rail-bubik">
+            <span className="import-note talk-mark" data-tip="A talk with Bubik, not a conversation">
+              Bubik
+            </span>
+            <h2 className="sheet-title">{readingTalk.title.replace(/^Bubik: /, "")}</h2>
+            {readingTalk.why && <span className="row-meta">{readingTalk.why}</span>}
+            <button
+              className="btn danger"
+              onClick={() => {
+                const id = readingTalk.id;
+                setReadingTalk(null);
+                forgetLater(id);
+              }}
+            >
+              Forget
+            </button>
+          </div>
+          <div className="sheet-body">
+            {/* His balloon as it looked, drained of colour and stopped: the talk is over. */}
+            <div className="helper-anchor talk-frozen" aria-readonly="true">
+              <div className="helper-bubble" aria-label="Bubik">
+                <div className="helper-name">Bubik</div>
+                <div className="helper-log">
+                  {talkTurns(readingTalk.text).map((x, i) =>
+                    x.role === "user" ? (
+                      <p key={i} className="helper-you">
+                        {x.text}
+                      </p>
+                    ) : (
+                      <div key={i} className="helper-say">
+                        <Markdown>{x.text}</Markdown>
+                      </div>
+                    ),
+                  )}
+                </div>
+                <div className="helper-big" aria-hidden="true">
+                  <Tree mood="idle" />
+                </div>
+              </div>
+            </div>
+          </div>
+        </Sheet>
       )}
 
       {moving !== null && (
@@ -402,12 +728,26 @@ export default function ConversationsRail({
             setOpenRepeat(false);
           }}
         >
-          {openRepeat && (
+          {openRepeat && repeats.has(open) && (
             <div className="repeat-banner">
               <span className="repeat-banner-text">
-                <strong>Likely repeated.</strong> This reads like something already filed — delete
-                it if it was said twice.
+                <strong>Likely repeated.</strong> This reads like a conversation filed earlier.
               </span>
+              <button
+                className="btn"
+                onClick={() => setComparing({ repeat: open, original: repeats.get(open)! })}
+              >
+                Side by side
+              </button>
+              <button
+                className="btn"
+                onClick={() => {
+                  dismissRepeat(open);
+                  setOpenRepeat(false);
+                }}
+              >
+                <IconClose /> Dismiss
+              </button>
               <button
                 className="btn danger"
                 onClick={() => {
@@ -436,93 +776,203 @@ export default function ConversationsRail({
           />
         </Sheet>
       )}
+
+      {comparing && (
+        <Sheet depth={open !== null ? 1 : 0} className="sheet-compare" onClose={() => setComparing(null)}>
+          <div className="repeat-banner">
+            <span className="repeat-banner-text">
+              <strong>Side by side.</strong> The later one, on the left, is marked as the repeat.
+              {why && (
+                <span className="repeat-why">
+                  {" "}Flagged because their titles and openings are {Math.round(why.score * 100)}% alike, sharing:{" "}
+                  {why.words.map((w) => (
+                    <mark key={w} className="repeated-word">{w}</mark>
+                  ))}
+                </span>
+              )}
+            </span>
+            <button className="btn" onClick={() => setComparing(null)}>
+              <IconClose /> Close
+            </button>
+          </div>
+          <ComparePanes
+            words={new Set(why?.words ?? [])}
+            repeat={comparing.repeat}
+            original={comparing.original}
+            archived={(id) => !!sessions?.find((x) => x.id === id)?.archived}
+            onArchive={(id, archived) =>
+              void setSessionArchived(id, archived).then(refresh).catch((e) => setError(String(e)))
+            }
+            onUnmark={() => {
+              dismissRepeat(comparing.repeat);
+              dismissRepeat(comparing.original);
+              setComparing(null);
+              setOpenRepeat(false);
+            }}
+          />
+        </Sheet>
+      )}
     </aside>
   );
 }
 
-/** Below this, the whole list is cheaper than the arithmetic of windowing. */
-const WINDOW_FROM = 60;
-/** Rows kept above and below the opening, so a flick scrolls onto drawn rows. */
-const OVERSCAN = 8;
-/** Only until the first row has been measured. */
-const GUESS_ROW = 34;
-
-/**
- * The rail's rows, drawn only where they can be seen.
- *
- * An imported archive puts thousands of conversations here, and every one of
- * them was a row of its own — a name, a date, two icons, a handful of SVG
- * paths. Nothing looped over them, so nothing showed up as slow JavaScript;
- * the cost was the engine restyling and laying out fifty thousand elements
- * whenever anything at all changed, which is most of a frame, every frame.
- *
- * So the ones outside the scroller are not built. Their height is held open by
- * padding, which keeps the scrollbar honest and the scroll position exactly
- * where it would otherwise be.
- */
-function RailList({
-  scroller,
-  list,
-  children,
-}: {
-  scroller: React.RefObject<HTMLDivElement | null>;
-  list: SessionSummary[];
-  children: (s: SessionSummary, last: boolean) => React.ReactNode;
-}) {
-  const ul = useRef<HTMLUListElement | null>(null);
-  const [row, setRow] = useState(GUESS_ROW);
-  const [range, setRange] = useState<[number, number]>([0, WINDOW_FROM]);
-  const windowed = list.length > WINDOW_FROM;
-
-  // Rows are one line of name over one of meta, so they are all the same
-  // height — but that height is rem, and the app's text can be scaled. Measure
-  // it rather than assume it.
-  useLayoutEffect(() => {
-    const first = ul.current?.firstElementChild as HTMLElement | null;
-    const h = first?.getBoundingClientRect().height;
-    if (h && Math.abs(h - row) > 0.5) setRow(h);
-  });
-
-  useLayoutEffect(() => {
-    const box = scroller.current;
-    const el = ul.current;
-    if (!windowed || !box || !el) return;
-    const measure = () => {
-      const view = box.getBoundingClientRect();
-      // Where the list starts, relative to what the scroller shows. Includes
-      // the padding standing in for the rows above, so it does not drift as
-      // the window moves.
-      const top = el.getBoundingClientRect().top - view.top;
-      const first = Math.max(0, Math.floor(-top / row) - OVERSCAN);
-      const last = Math.min(list.length, Math.ceil((view.height - top) / row) + OVERSCAN);
-      setRange(([a, b]) => (a === first && b === last ? [a, b] : [first, last]));
-    };
-    measure();
-    box.addEventListener("scroll", measure, { passive: true });
-    const ro = new ResizeObserver(measure);
-    ro.observe(box);
-    return () => {
-      box.removeEventListener("scroll", measure);
-      ro.disconnect();
-    };
-  }, [scroller, windowed, row, list.length]);
-
-  if (!windowed) {
-    return (
-      <ul className="rail-list" ref={ul}>
-        {list.map((s, i) => children(s, i === list.length - 1))}
-      </ul>
-    );
-  }
-
-  const [first, last] = [Math.min(range[0], Math.max(0, list.length - 1)), Math.min(range[1], list.length)];
+/** A right-clicked row's actions, swapped into the row in place of its
+ *  words: one small icon button per action, the categories spaced apart.
+ *  Right-clicked again on the row, or pressing anywhere else, puts them back. */
+function RailMenu({ items, onClose }: { items: ContextMenuItem[]; onClose: () => void }) {
+  const [armed, setArmed] = useState<string | null>(null);
+  const [panel, setPanel] = useState<{ label: string; anchor: DOMRect } | null>(null);
   return (
-    <ul
-      className="rail-list"
-      ref={ul}
-      style={{ paddingTop: first * row, paddingBottom: Math.max(0, list.length - last) * row }}
-    >
-      {list.slice(first, last).map((s, i) => children(s, first + i === list.length - 1))}
-    </ul>
+    <span className="rail-menu">
+      {items.map((item, i) => {
+        const isArmed = armed === item.label;
+        const prev = i > 0 ? items[i - 1].group : undefined;
+        const open = panel?.label === item.label;
+        return (
+          <Fragment key={item.label}>
+            {i > 0 && item.group !== prev && <span className="rail-menu-sep" aria-hidden="true" />}
+            <button
+              type="button"
+              className={[
+                "menu-btn",
+                i === 0 && !item.danger && !item.confirm ? "primary" : "",
+                item.danger || isArmed ? "danger" : "",
+                isArmed ? "armed" : "",
+                open ? "open" : "",
+              ]
+                .filter(Boolean)
+                .join(" ")}
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (item.panel) {
+                  if (open) {
+                    setPanel(null);
+                    return;
+                  }
+                  setPanel({ label: item.label, anchor: e.currentTarget.getBoundingClientRect() });
+                  return;
+                }
+                if (item.confirm && !isArmed) {
+                  setArmed(item.label);
+                  return;
+                }
+                item.onSelect();
+                onClose();
+              }}
+              onMouseLeave={() => isArmed && setArmed(null)}
+              data-tip={isArmed ? item.confirm : item.label}
+              aria-label={isArmed ? item.confirm : item.label}
+              aria-expanded={item.panel ? open : undefined}
+            >
+              {iconFor(item)}
+            </button>
+            {open && item.panel?.({ close: () => setPanel(null), anchor: panel.anchor })}
+          </Fragment>
+        );
+      })}
+    </span>
   );
+}
+
+/** Where a deleted row was, for a few seconds: it reads like the row, and
+ *  asks to be restored. */
+function DeletedNotice({ name, last, onRestore }: { name: string; last?: boolean; onRestore: () => void }) {
+  return (
+    <li className={last ? "rail-item rail-deleted last" : "rail-item rail-deleted"}>
+      <span className="rail-row">
+        <span className="rail-name">{name}</span>
+        <span className="rail-meta">Deleted</span>
+      </span>
+      <button className="btn rail-restore" autoFocus onClick={onRestore}>
+        Restore
+      </button>
+    </li>
+  );
+}
+
+/** A repeat and its original, each file told the other's words so the
+ *  sentences said in both are marked on both sides. */
+function ComparePanes({
+  words,
+  repeat,
+  original,
+  archived,
+  onArchive,
+  onUnmark,
+}: {
+  words: Set<string>;
+  repeat: number;
+  original: number;
+  archived: (id: number) => boolean;
+  onArchive: (id: number, archived: boolean) => void;
+  /** Takes the repeat mark off both. */
+  onUnmark: () => void;
+}) {
+  const [texts, setTexts] = useState<Record<number, string>>({});
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const pane = (id: number, other: number, isRepeat: boolean) => (
+    <ConversationFile
+      key={id}
+      sessionId={id}
+      repeatWarning={isRepeat}
+      className={archived(id) ? "compare-archived" : undefined}
+      titleMark={
+        isRepeat ? (
+          <span
+            className="repeat-tag"
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setMenu({ x: e.clientX, y: e.clientY });
+            }}
+          >
+            <IconRepeat /> Likely repeated
+          </span>
+        ) : undefined
+      }
+      compareWith={texts[other] ?? ""}
+      sharedWords={words}
+      onUserText={(text) => setTexts((m) => (m[id] === text ? m : { ...m, [id]: text }))}
+      actions={
+        <button className="btn" onClick={() => onArchive(id, !archived(id))}>
+          <IconArchive /> {archived(id) ? "Unarchive" : "Archive"}
+        </button>
+      }
+    />
+  );
+  return (
+    <div className="compare-panes">
+      {pane(repeat, original, true)}
+      {pane(original, repeat, false)}
+      {menu && (
+        <ContextMenu
+          x={menu.x}
+          y={menu.y}
+          items={[{ label: "Remove repeated tag", onSelect: onUnmark }]}
+          onClose={() => setMenu(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+/** At or under this many turns a conversation may be marked short... */
+const SHORT_TURNS = 3;
+/** ...if it also says no more than this: one long pasted message is not short. */
+const SHORT_CHARS = 600;
+
+function isShort(s: SessionSummary): boolean {
+  return s.turn_count <= SHORT_TURNS && s.text_chars <= SHORT_CHARS;
+}
+
+/** A kept transcript, back into its turns: each starts with "You:" or "Bubik:". */
+function talkTurns(text: string): { role: "user" | "assistant"; text: string }[] {
+  const out: { role: "user" | "assistant"; text: string }[] = [];
+  for (const part of text.split(/\n\n(?=(?:You|Bubik): )/)) {
+    const m = /^(You|Bubik): ([\s\S]*)$/.exec(part);
+    if (m) out.push({ role: m[1] === "You" ? "user" : "assistant", text: m[2].trim() });
+    else if (out.length) out[out.length - 1].text += "\n\n" + part;
+    else out.push({ role: "assistant", text: part });
+  }
+  return out;
 }

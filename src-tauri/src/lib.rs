@@ -21,6 +21,7 @@ pub mod extract;
 pub mod intake;
 pub mod journal;
 pub mod llm;
+pub mod mcp;
 pub mod reconcile;
 pub mod secrets;
 pub mod session;
@@ -95,6 +96,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             commands::startup,
+            mcp::mcp_info,
+            commands::use_no_model,
             commands::select_provider,
             commands::send_message,
             commands::transcript,
@@ -120,6 +123,7 @@ pub fn run() {
             commands::start_dictation,
             commands::stop_dictation,
             commands::dictation_active,
+            commands::close_app,
             commands::revert_revision,
             commands::graph,
             commands::conversation_view,
@@ -181,6 +185,8 @@ pub fn run() {
             commands::rename_folder,
             commands::delete_folder,
             commands::merge_folders,
+            commands::folder_merges,
+            commands::unmerge_folders,
             commands::current_folder,
             commands::set_current_folder,
             commands::move_session,
@@ -192,6 +198,7 @@ pub fn run() {
             commands::rename_idea,
             commands::rename_category,
             commands::set_session_archived,
+            commands::set_session_tag,
             commands::delete_turn,
             commands::rewind_conversation,
             commands::set_forks,
@@ -236,6 +243,7 @@ pub fn run() {
             commands::export_everything,
             commands::unresolve_relation,
             commands::explain_contradiction,
+            commands::deepen_contradiction,
             commands::amend_idea,
             commands::definitions,
             commands::save_draft,
@@ -322,6 +330,18 @@ pub fn run() {
                     }
                     // Reading it back is the person's call, made from the
                     // waiting-to-be-read page — an idle archive only files it.
+                }
+            });
+
+            // An agent connected over MCP can ask to be the model; the request
+            // is a file, so it lands whether or not the app was open.
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let mut ticker = tokio::time::interval(std::time::Duration::from_secs(2));
+                loop {
+                    ticker.tick().await;
+                    let state = handle.state::<commands::AppState>();
+                    commands::adopt_requested_model(&handle, &state).await;
                 }
             });
 

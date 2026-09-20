@@ -39,6 +39,18 @@ export const QUIET_MS = 4_000;
  */
 export const STALL_MS = 120_000;
 
+/**
+ * The same, for a local model that has not said a single word yet.
+ *
+ * Loading weights off a cold disk genuinely can take minutes, so the two-minute
+ * bound above is not safe to apply here. But *no* bound was not safe either:
+ * an embedded server that failed to come up left the chat waiting forever with
+ * Send disabled and nothing on screen to say why — which is what a locked-up
+ * app looks like from the outside. Ten minutes is longer than any load anyone
+ * would sit through, and finite.
+ */
+export const LOADING_STALL_MS = 600_000;
+
 function rotate(pool: string[], seed: number): string {
   return pool[seed % pool.length];
 }

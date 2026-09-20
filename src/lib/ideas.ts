@@ -140,6 +140,46 @@ export function onExtractionProgress(
   return listen<ExtractionProgress>("extraction:progress", (e) => cb(e.payload));
 }
 
+/**
+ * Whether two snapshots say the same thing to a screen that only shows what a
+ * read is doing — not how many characters have come back since.
+ *
+ * A read in flight re-emits twice a second so a hung one can be told from a
+ * working one. Every one of those was a state change, and a state change in
+ * the app's root is the whole window drawn again: the app crawled for as long
+ * as a digest ran. Screens that show the byte count subscribe as they always
+ * did; the rest pass their updates through this and stay still.
+ */
+export function sameProgressShape(
+  a: ExtractionProgress | null,
+  b: ExtractionProgress | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.pending !== b.pending || a.stopping !== b.stopping) return false;
+  if ((a.last?.session_id ?? null) !== (b.last?.session_id ?? null)) return false;
+  if ((a.last?.seconds ?? null) !== (b.last?.seconds ?? null)) return false;
+  if ((a.last?.error ?? null) !== (b.last?.error ?? null)) return false;
+  if ((a.last?.ideas ?? null) !== (b.last?.ideas ?? null)) return false;
+  const x = a.running;
+  const y = b.running;
+  if (!x || !y) return x === y;
+  return (
+    x.session_id === y.session_id &&
+    x.phase === y.phase &&
+    x.started_at === y.started_at &&
+    x.index === y.index &&
+    x.total === y.total
+  );
+}
+
+/** A setState that ignores snapshots `sameProgressShape` calls unchanged. */
+export function keepProgress(
+  set: (f: (prev: ExtractionProgress | null) => ExtractionProgress | null) => void,
+): (p: ExtractionProgress) => void {
+  return (p) => set((prev) => (sameProgressShape(prev, p) ? prev : p));
+}
+
 export interface SourceView {
   session_id: number;
   started_at: string;
@@ -212,6 +252,14 @@ export function resolveRelation(relationId: number, note?: string): Promise<void
  */
 export function explainContradiction(relationId: number): Promise<string> {
   return invoke<string>("explain_contradiction", { relationId });
+}
+
+/**
+ * The same explanation asked again, a little more fully. Replaces the one
+ * kept on the link, so a reopening window shows the fuller account.
+ */
+export function deepenContradiction(relationId: number): Promise<string> {
+  return invoke<string>("deepen_contradiction", { relationId });
 }
 
 /** Take a settled contradiction back, so it can be settled differently. */

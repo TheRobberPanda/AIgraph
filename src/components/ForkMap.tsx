@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { IconBranch, IconClose, IconTrash } from "./Icons";
 import { applyChoices, leaves, removeLeaf, type Leaf } from "../lib/forks";
 import type { Turn } from "../lib/chat";
@@ -22,8 +22,8 @@ export default function ForkMap({
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState<number | null>(null);
   const box = useRef<HTMLDivElement>(null);
-  const settled = turns.filter((t) => !t.queued);
-  const ends = leaves(settled);
+  const settled = useMemo(() => turns.filter((t) => !t.queued), [turns]);
+  const ends = useMemo(() => leaves(settled), [settled]);
 
   useEffect(() => {
     if (!open) return;

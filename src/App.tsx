@@ -1,5 +1,7 @@
+import { fileTalksForDigest } from "./lib/talks";
 import { useRememberedText } from "./lib/remembered";
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { markRead } from "./lib/recent";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -11,8 +13,10 @@ import {
   IconPulse,
   IconDollar,
   IconChats,
+  IconList,
   IconBook,
   IconModels,
+  IconBrain,
   IconSettings,
   IconSend,
   IconMinimize,
@@ -31,6 +35,8 @@ import {
   IconUpload,
 } from "./components/Icons";
 import DropImport from "./components/DropImport";
+import ImportNote from "./components/ImportNote";
+import { isImportConversation } from "./lib/import";
 import { pickAndExport, pickAndImport } from "./lib/intake";
 import ForkMap from "./components/ForkMap";
 import {
@@ -70,15 +76,19 @@ import Tooltip from "./components/Tooltip";
 import FolderPicker from "./components/FolderPicker";
 import Graph from "./components/Graph";
 import ConversationsRail from "./components/ConversationsRail";
+import MoveTo from "./components/MoveTo";
+import { sessionMenuItems } from "./components/SessionMenu";
+import { categoryColor } from "./lib/categories";
 import Make from "./components/Make";
 import Ask from "./components/Ask";
 import Ideas from "./components/Ideas";
-import Models from "./components/Models";
+import Models, { MODEL_PICKED, picksPending } from "./components/Models";
 import WireLog from "./components/WireLog";
 import Credits, { dollars } from "./components/Credits";
 import ClassicTour from "./components/ClassicTour";
+import FirstRun, { firstRunPending, type Source as ModelSource } from "./components/FirstRun";
 import Helper from "./components/Helper";
-import { onHelperUi, type HelperUi } from "./lib/helper";
+import { chatSuggest, onHelperUi, type HelperUi } from "./lib/helper";
 import Boundary from "./components/Boundary";
 import SettingsPanel from "./components/Settings";
 import {
@@ -93,13 +103,13 @@ import {
   voiceStatus,
 } from "./lib/settings";
 import Markdown from "./components/Markdown";
-import { QUIET_MS, STALL_MS, thinkingMessage } from "./lib/waiting";
+import { LOADING_STALL_MS, QUIET_MS, STALL_MS, thinkingMessage } from "./lib/waiting";
 import {
   extractionProgress,
   extractNow,
   pace,
-  stopDigest,
   extractionTrouble,
+  keepProgress,
   onExtractionProgress,
   onIdeasChanged,
   type ExtractionProgress,
@@ -124,7 +134,7 @@ import {
   takeSentences,
   visibleReply,
 } from "./lib/voice";
-import { modelName } from "./lib/format";
+import { autoName, longDate, modelName, timeOnly } from "./lib/format";
 import { activeModels, openrouterCredits, runtimeStatus, type Layout, type RouterCredits } from "./lib/settings";
 import { sessionTurns } from "./lib/sessions";
 import { startDictation, stopDictation } from "./lib/dictation";
@@ -132,8 +142,12 @@ import { OPEN_CONVERSATION_EVENT } from "./components/RecallHighlight";
 import {
   continueSession,
   deleteTurn,
+  listSessions,
+  renameSession,
+  type SessionSummary,
   endSession,
   onArchived,
+  onSessionAnnotation,
   rewindConversation,
   answerTurn,
   sendMessage,
@@ -177,7 +191,6 @@ const TAB_ICONS: Record<Tab, React.ComponentType<React.SVGProps<SVGSVGElement>>>
   settings: IconSettings,
 };
 
-const MAIN: Tab[] = ["chat", "map", "ideas", "definitions", "ask", "make"];
 /**
  * Settings only.
  *
@@ -188,6 +201,17 @@ const MAIN: Tab[] = ["chat", "map", "ideas", "definitions", "ask", "make"];
 const SETUP: Tab[] = ["settings"];
 
 /** Where the draft is also kept in the browser, written on every keystroke. */
+/** What a read ends with when Stop was pressed; `STOPPED_READ` in commands.rs. */
+const STOPPED_READ = "stopped before it finished";
+
+/** How a read that ended badly reads on the status bar. A read someone stopped
+ *  is not a failure, so it does not get told off as one. */
+function troubleLine(t: { session: number; error: string }): string {
+  return t.error === STOPPED_READ
+    ? `Read of conversation ${t.session} stopped before it finished`
+    : `Read of conversation ${t.session} failed: ${t.error}`;
+}
+
 const DRAFT_KEY = "aigraph-draft";
 const QUEUED_KEY = "aigraph-queued";
 
@@ -258,6 +282,7 @@ function deepFromHash(): Deep {
 
 /** Minimise, maximise, close. The window has no frame of its own. */
 type PanelKind =
+  | "chat"
   | "make"
   | "conversations"
   | "map"
@@ -269,12 +294,13 @@ type PanelKind =
 type Sides = { left: PanelKind; right: PanelKind };
 
 /** The places advanced mode can show, in toolbar order. */
-const PLACES: PanelKind[] = ["make", "conversations", "map", "ideas", "definitions", "ask"];
+const PLACES: PanelKind[] = ["chat", "make", "conversations", "map", "ideas", "definitions", "ask"];
 /** Also placeable, but kept in their own pair in the bar. */
 const BINS: PanelKind[] = ["archive", "trash"];
 // Classic's ribbon puts Make just above Ask.
 const RIBBON_PLACES: PanelKind[] = [...PLACES.filter((k) => k !== "make" && k !== "ask"), "make", "ask"];
 const PLACE_NAMES: Record<PanelKind, string> = {
+  chat: "Chat",
   make: "Make",
   conversations: "Conversations",
   map: "Map",
@@ -285,8 +311,9 @@ const PLACE_NAMES: Record<PanelKind, string> = {
   trash: "Trash bin",
 };
 const PLACE_ICONS: Record<PanelKind, typeof IconMap> = {
+  chat: IconChats,
   make: IconBook,
-  conversations: IconChats,
+  conversations: IconList,
   map: IconMap,
   ideas: IconIdeas,
   definitions: IconDefinitions,
@@ -298,13 +325,24 @@ const SIDES_KEY = "aigraph.advanced-sides";
 
 /** The status bar's switch steps through the layouts in this order. */
 const NEXT_LAYOUT: Record<Layout, Layout> = { simple: "advanced", advanced: "classic", classic: "simple" };
-const LAYOUT_NAMES: Record<Layout, string> = { simple: "Simplified", advanced: "Advanced", classic: "Classic" };
+const LAYOUT_NAMES: Record<Layout, string> = { simple: "Simple", advanced: "Tryptich", classic: "Classic" };
 
 function loadSides(): Sides {
   try {
     const v = JSON.parse(localStorage.getItem(SIDES_KEY) ?? "null");
     const all = [...PLACES, ...BINS];
-    if (v && all.includes(v.left) && all.includes(v.right) && v.left !== v.right) return v;
+    // Chat can be docked within a session, but is not restored across a
+    // reload: a docked chat implies a non-null centre, which is not
+    // remembered, and reloading would otherwise draw the conversation twice.
+    if (
+      v &&
+      all.includes(v.left) &&
+      all.includes(v.right) &&
+      v.left !== v.right &&
+      v.left !== "chat" &&
+      v.right !== "chat"
+    )
+      return v;
   } catch {
     // Fall through to the default.
   }
@@ -383,7 +421,9 @@ export default function App() {
    *  words only show then — over a request nothing has answered yet, or one
    *  that has gone quiet, a rotating phrase reads as progress that isn't. */
   const [receiving, setReceiving] = useState(false);
-  const [provider, setProvider] = useState<Selected | null>(null);  /** The first look for a model has finished, found one or not. */
+  const [provider, setProvider] = useState<Selected | null>(null);
+  /** No model, and the MCP tab was chosen: an agent is expected to become it. */
+  const [waitingMcp, setWaitingMcp] = useState(false);  /** The first look for a model has finished, found one or not. */
   const [modelChecked, setModelChecked] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // The message that just failed, so an error that can be fixed on the spot
@@ -404,6 +444,11 @@ export default function App() {
   /** What the Make tab is making, so its progress follows you around the app. */
   const [making, setMaking] = useState<Making | null>(getMaking());
   const [showModels, setShowModels] = useState(false);
+  /** Which side of the picker to open on, when the first run chose one. */
+  const [modelsSource, setModelsSource] = useState<ModelSource | undefined>(undefined);
+  /** The two opening questions — see `FirstRun`. Asked once, and only when
+   *  there is nothing to talk to yet, so an existing setup is left alone. */
+  const [firstRun, setFirstRun] = useState(false);
   // A pending delete or rewind, waiting on confirmation — losing a message is
   // not something a stray click should be able to do.
   const [turnAction, setTurnAction] = useState<{ index: number; kind: "delete" | "rewind" } | null>(
@@ -426,6 +471,16 @@ export default function App() {
   const [folderId, setFolderId] = useState<number>(ROOT_FOLDER);
   const [folderName, setFolderName] = useState("Root");
   const [pickingFolder, setPickingFolder] = useState(false);
+  /** The chat's folder button this picker is attached to, when it should open
+   *  upward from there instead of as a window over everything. */
+  const [folderAnchor, setFolderAnchor] = useState<{ x: number; y: number; w: number } | null>(null);
+  /** Open the folder picker raised from a chat folder button, instead of as a
+   *  window over everything. */
+  const openFolderPicker = useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    setFolderAnchor({ x: r.left, y: r.top, w: r.width });
+    setPickingFolder(true);
+  }, []);
   /**
    * Whether replies are read out because the setting says so.
    *
@@ -435,6 +490,8 @@ export default function App() {
    * button that was about something else.
    */
   const [voiceSetting, setVoiceSetting] = useState(false);
+  /** A guess at the next thing to say, offered in the box as Tab-to-accept. */
+  const [suggestion, setSuggestion] = useState("");
   /** Thinking before answering, and whether the app turned it on itself. */
   const [reasoningOn, setReasoningOn] = useState(false);
   const [reasoningAuto, setReasoningAuto] = useState(false);
@@ -519,6 +576,9 @@ export default function App() {
   const [expanded, setExpanded] = useState<"left" | "right" | null>(null);
   /** Whatever is not in a side panel opens as a popup over the workspace. */
   const [popup, setPopup] = useState<PanelKind | null>(null);
+  /** Advanced mode: a place shown where the chat is, rather than in a window
+   *  over everything. Null is the chat itself. */
+  const [centerPlace, setCenterPlace] = useState<PanelKind | null>(null);
   /** What each advanced side panel holds; a toolbar button dropped on one replaces it. */
   const [sides, setSides] = useState<Sides>(loadSides);
   /** A toolbar button being dragged toward a panel, and the panel under it. */
@@ -526,11 +586,26 @@ export default function App() {
     kind: PanelKind;
     x: number;
     y: number;
-    over: "left" | "right" | null;
+    over: "left" | "right" | "center" | null;
   } | null>(null);
   const dragStart = useRef<{ kind: PanelKind; x: number; y: number; moved: boolean } | null>(null);
+  /** The window as it was before the last swap, so swapping it back is one
+   *  click. The next swap or a dock replaces it. */
+  const swapBackSlice = useRef<{ sides: Sides; center: PanelKind | null } | null>(null);
   /** The debug log: what the model is sending back, live. */
   const [showWire, setShowWire] = useState(false);
+  /** The last read that failed, said on the status bar rather than in the
+   *  Ideas tab, where it outlived the moment it belonged to. */
+  const [readTrouble, setReadTrouble] = useState<{ session: number; error: string } | null>(null);
+  /** The debug button pulses while a failure is unread, so a read that died
+   *  in the background is noticed from wherever you are. */
+  const [wireFlash, setWireFlash] = useState(false);
+  /** Opening the log is the acknowledgement: the pulse and the line go. */
+  const openWire = useCallback(() => {
+    setShowWire(true);
+    setWireFlash(false);
+    setReadTrouble(null);
+  }, []);
   /** The OpenRouter credit, read ahead so the dollar button opens at once. */
   const [credits, setCredits] = useState<RouterCredits | null>(null);
   const [showCredits, setShowCredits] = useState(false);
@@ -571,6 +646,23 @@ export default function App() {
   const [chatNo, setChatNo] = useState(nextChatNumber);
   /** A conversation the last run left unfiled, filed at this launch. */
   const [recoveredId, setRecoveredId] = useState<number | null>(null);
+  /** A conversation clicked in the rail that is still being opened. */
+  const [opening, setOpening] = useState<number | null>(null);
+  // One switch at a time: overlapping ones raced in the backend and left the
+  // chat empty or stuck.
+  const openingRef = useRef(false);
+  /** The conversation picked back up, so the chat can say which one this is.
+   *  Null for a fresh chat, which has no title or tags yet. */
+  const [resumed, setResumed] = useState<SessionSummary | null>(null);
+  /** The working name and subject of a fresh, not-yet-filed conversation, told
+   *  by the model as it is being had. Cleared when one is picked up. */
+  const [annotation, setAnnotation] = useState<{ title?: string; tag?: string } | null>(null);
+  /** The head was right-clicked, and where. */
+  const [headMenu, setHeadMenu] = useState<{ x: number; y: number; above?: number } | null>(null);
+  /** Renaming it from the head, in place. */
+  const [headRename, setHeadRename] = useState<string | null>(null);
+  /** The resumed conversation being filed somewhere else. */
+  const [headMoving, setHeadMoving] = useState<number | null>(null);
   /** Which message "Read aloud" was last pressed on, for its stop button. */
   const [readingTurn, setReadingTurn] = useState<number | null>(null);
   /** Pressed, and the voice is still loading — it spins until speech starts. */
@@ -636,8 +728,14 @@ export default function App() {
     }
     queuedLoaded.current = true;
   }, []);
-  const queuedTexts = turns.filter((t) => t.queued).map((t) => t.content);
-  const queuedJson = JSON.stringify(queuedTexts);
+  const queuedTexts = useMemo(() => turns.filter((t) => t.queued).map((t) => t.content), [turns]);
+  const queuedJson = useMemo(() => JSON.stringify(queuedTexts), [queuedTexts]);
+  // The last queued row shows the "waiting for a model" note. Found once
+  // rather than by rebuilding and scanning an array per queued row.
+  const lastQueued = useMemo(() => {
+    for (let i = turns.length - 1; i >= 0; i--) if (turns[i].queued) return i;
+    return -1;
+  }, [turns]);
   useEffect(() => {
     if (!queuedLoaded.current) return;
     try {
@@ -732,14 +830,38 @@ export default function App() {
       if (e.payload.layout) setLayout(e.payload.layout);
       // A model chosen on the Models page. The name at the top was only read
       // at startup, so it kept naming the old provider after a switch.
+      // Skipped while clicks are still being worked through: an earlier
+      // switch landing late would flash the name back to it.
+      if (!picksPending())
       void activeModels()
-        .then((a) => setProvider(a.chat))
+        .then((a) => (picksPending() ? undefined : setProvider(a.chat)))
         .catch(() => {});
       },
     );
     return () => {
       void un.then((f: () => void) => f());
     };
+  }, []);
+
+  // A model arriving (an agent took the job, say) ends the wait.
+  useEffect(() => {
+    if (provider) setWaitingMcp(false);
+  }, [provider]);
+
+  // A pick on the Models page, shown before the backend has confirmed it.
+  useEffect(() => {
+    const onPicked = (e: Event) => {
+      const d = (e as CustomEvent<Selected | { waiting: "mcp" } | null>).detail;
+      if (d && "waiting" in d) {
+        setProvider(null);
+        setWaitingMcp(true);
+      } else {
+        setProvider(d);
+        setWaitingMcp(false);
+      }
+    };
+    window.addEventListener(MODEL_PICKED, onPicked);
+    return () => window.removeEventListener(MODEL_PICKED, onPicked);
   }, []);
 
   // No native context menu anywhere in the app by default — only the places
@@ -765,6 +887,9 @@ export default function App() {
     startup()
       .then((s) => {
         setProvider(s.selected);
+        // Only with nothing to talk to. Someone who already has a model set up
+        // has answered both of these questions by getting this far.
+        if (!s.selected && firstRunPending()) setFirstRun(true);
       })
       .catch((e) => setError(String(e)))
       .finally(() => setModelChecked(true));
@@ -864,7 +989,11 @@ export default function App() {
       const quiet = Date.now() - lastChunkRef.current;
       if (quiet > QUIET_MS) setReceiving(false);
       const local = provider && ["ollama", "lmstudio", "embedded"].includes(provider.kind);
-      if (quiet > STALL_MS && (firstChunkRef.current || !local)) giveUpWaiting();
+      // A local model that has not managed a first word yet may still be
+      // loading, so it gets the long bound rather than the short one — but it
+      // does get one. See `LOADING_STALL_MS`.
+      const bound = local && !firstChunkRef.current ? LOADING_STALL_MS : STALL_MS;
+      if (quiet > bound) giveUpWaiting();
     }, 1000);
     return () => {
       clearInterval(tick);
@@ -888,6 +1017,31 @@ export default function App() {
     sentForksRef.current = json;
     void setForks(forks).catch(() => {});
   }, [turns, streaming, answering]);
+
+  /**
+   * Stop, as pressed. The backend ends the stream and the send settles as
+   * usual; if it has not within a moment — stuck in a request that will not
+   * close — the chat is let go of anyway, keeping what was already shown,
+   * rather than leaving a Stop button that does nothing.
+   */
+  function stopAnswering() {
+    const mine = exchangeRef.current;
+    void stopGeneration().catch(() => {});
+    setTimeout(() => {
+      if (exchangeRef.current !== mine || !streamingRef.current) return;
+      exchangeRef.current++;
+      streamingRef.current = false;
+      activeExchangeRef.current = null;
+      interruptedRef.current = false;
+      setStreaming(false);
+      setThinking(false);
+      setReceiving(false);
+      setTurns((t) => {
+        const last = t[t.length - 1];
+        return last?.role === "assistant" && !last.content ? t.slice(0, -1) : t;
+      });
+    }, 2000);
+  }
 
   function giveUpWaiting() {
     const ex = activeExchangeRef.current;
@@ -970,13 +1124,37 @@ export default function App() {
   // Extraction runs in the background after Done, so the notice has to live
   // outside the Ideas tab — otherwise the work is invisible from where you are.
   useEffect(() => {
-    void extractionProgress().then(setDigesting);
+    // What was already broken when the window opened is not news: remember it
+    // so only a failure that lands while you are here raises a flag.
+    const seen = { sig: "" };
+    const sigOf = (prog: ExtractionProgress) =>
+      !prog.running && prog.last?.error ? `${prog.last.session_id}:${prog.last.error}` : "";
+    void extractionProgress().then((prog) => {
+      setDigesting(prog);
+      seen.sig = sigOf(prog);
+    });
     // A read the provider refused for what the conversation says fails the
     // same way every retry, so it is said once, loudly, rather than left as
     // a line in the Queue nobody has open.
     const warned = new Set<number>();
+    // Trouble is re-read when the read moves to another conversation, not on
+    // every tick: this fired twice a second for the whole of a digest, and
+    // each answer landed as another render of the whole window.
+    let at: number | null = null;
+    const keep = keepProgress(setDigesting);
     const p = onExtractionProgress((prog) => {
-      setDigesting(prog);
+      keep(prog);
+      const sig = sigOf(prog);
+      if (sig !== seen.sig) {
+        seen.sig = sig;
+        if (sig && prog.last?.error) {
+          setReadTrouble({ session: prog.last.session_id, error: prog.last.error });
+          setWireFlash(true);
+        }
+      }
+      const on = prog.running?.session_id ?? null;
+      if (on === at) return;
+      at = on;
       void extractionTrouble()
         .then((trouble) => {
           for (const t of trouble) {
@@ -1012,11 +1190,33 @@ export default function App() {
    * getting out of whatever it was looking at.
    */
   async function resume(sessionId: number) {
+    if (openingRef.current) return;
+    openingRef.current = true;
     try {
+      await resumeOnce(sessionId);
+    } finally {
+      openingRef.current = false;
+    }
+  }
+
+  async function resumeOnce(sessionId: number) {
+    // Clicking the conversation already open closes it, like New.
+    if (turns.length > 0 && (resumed?.id === sessionId || recoveredId === sessionId)) {
+      await startNew();
+      return;
+    }
+    // The rail marks it at once; the chat follows when the backend has it.
+    setOpening(sessionId);
+    try {
+      markRead(sessionId);
+      // The list is only read, so it is fetched while the backend switches over.
+      const listed = listSessions(null).catch(() => []);
       const main = await continueSession(sessionId);
-      const turns = await sessionTurns(sessionId);
-      // Turns past `main` are its filed branches, which come back as branches.
-      const forks = await liveForks().catch(() => []);
+      const [turns, forks] = await Promise.all([
+        sessionTurns(sessionId),
+        // Turns past `main` are its filed branches, which come back as branches.
+        liveForks().catch(() => []),
+      ]);
       const tree = graftForks(
         turns.slice(0, main).map((t) => ({ role: t.role as Turn["role"], content: t.text })),
         forks,
@@ -1026,10 +1226,16 @@ export default function App() {
       setTurns((now) => [...tree, ...now.filter((t) => t.queued)]);
       setDeep(null);
       setPopup(null);
+      setCenterPlace(null);
       setExpanded(null);
       setView("chat");
+      // The rail knows the title and tags; the chat does not, and there is no
+      // command for one conversation, so it is picked out of the list.
+      setResumed((await listed).find((s) => s.id === sessionId) ?? null);
     } catch (e) {
       setError(String(e));
+    } finally {
+      setOpening((o) => (o === sessionId ? null : o));
     }
   }
 
@@ -1084,11 +1290,23 @@ export default function App() {
       setReadingTurn(null);
       setTurnMenu(null);
       setError(null);
+      setResumed(null);
+      setHeadRename(null);
+      setAnnotation(null);
       setChatNo(nextChatNumber());
       // Filing no longer starts a digest, so the waiting count has to be
       // re-read here rather than arriving on a progress event.
       void extractionProgress().then(setDigesting);
     });
+    return () => {
+      void p.then((un) => un());
+    };
+  }, []);
+
+  // The backend names a fresh conversation as it is being had; here so the
+  // window shows the working title and subject before it is filed.
+  useEffect(() => {
+    const p = onSessionAnnotation((a) => setAnnotation((old) => ({ ...old, ...a })));
     return () => {
       void p.then((un) => un());
     };
@@ -1116,13 +1334,6 @@ export default function App() {
    * default outside a call: call mode ORs itself into `voiceOn` regardless of
    * this, so turning it off here never silences a call in progress.
    */
-  function toggleVoice() {
-    const on = !voiceSetting;
-    setVoiceSetting(on);
-    void patchSetting({ voice: on ? voiceKind : "off" });
-    if (!on) stopSpeaking();
-  }
-
   async function toggleCall(on: boolean) {
     setCallMode(on);
     void patchSetting({ call_mode: on });
@@ -1367,6 +1578,7 @@ export default function App() {
     let refusedWithoutReasoning: unknown = null;
 
     setDraft("");
+    setSuggestion("");
     setError(null);
     failedRef.current = null;
     pendingSpeech.current = "";
@@ -1404,7 +1616,7 @@ export default function App() {
     ]);
 
     try {
-      const { reply, timing, reasoning_on } = await sendMessage(
+      const { reply, timing, reasoning_on, title, tag } = await sendMessage(
         text,
         (chunk) => {
           // Talked over: the model is still writing, but nothing more of it
@@ -1415,18 +1627,17 @@ export default function App() {
           firstChunkRef.current = true;
           setReceiving(true);
           setThinking(false);
+          // Raw for the accumulation, stripped for the screen: the marker
+          // sits on the front of the first chunk, and rendering it meant
+          // the app's own plumbing typed itself out in front of somebody
+          // who had just asked to see their map. Added up out here, not in
+          // the updater: React may run an updater twice, and appending
+          // inside it wrote every chunk twice.
+          rawReply.current += chunk;
+          const shown = visibleReply(rawReply.current);
           setTurns((t) => {
             const next = [...t];
-            // Raw for the accumulation, stripped for the screen: the marker
-            // sits on the front of the first chunk, and rendering it meant
-            // the app's own plumbing typed itself out in front of somebody
-            // who had just asked to see their map.
-            next[next.length - 1] = {
-              ...next[next.length - 1],
-              role: "assistant",
-              content: visibleReply(rawReply.current + chunk),
-            };
-            rawReply.current += chunk;
+            next[next.length - 1] = { ...next[next.length - 1], role: "assistant", content: shown };
             return next;
           });
           // Spoken a sentence at a time as it arrives, rather than after the
@@ -1475,6 +1686,10 @@ export default function App() {
           return next;
         });
         remakeRef.current = null;
+        // A working name or subject may have been settled alongside the reply.
+        if (title || tag) {
+          setAnnotation((old) => ({ ...old, ...(title ? { title } : {}), ...(tag ? { tag } : {}) }));
+        }
         // A small model sometimes answers an ordinary message with a marker
         // and "Opening ideas." — only a message that names the place counts.
         const asked = open !== null && new RegExp(open === "ideas" ? "idea" : open === "map" ? "map|graph" : "conversation|chat", "i").test(text);
@@ -1548,14 +1763,97 @@ export default function App() {
     setExpanded((e) => (e === which ? null : which));
   }
 
-  /** Advanced mode: a place in a side panel fills the pane, anything else pops up. */
+  /**
+   * Trade the main area with a side panel.
+   *
+   * `kind` goes to the middle; whatever the middle held — the chat usually,
+   * or another place — takes the panel's slot. Clicking a place that is
+   * already docked does this rather than filling the pane with it.
+   */
+  function swapWithSide(side: "left" | "right", kind: PanelKind) {
+    const leaving = centerPlace;
+    // Remember how the window looked, so clicking the swapped place again
+    // puts it back rather than stranding the displaced panel in the wings.
+    swapBackSlice.current = { sides, center: leaving };
+    setSides((now) => {
+      const next = { ...now, [side]: leaving ?? "chat" };
+      const other = side === "left" ? "right" : "left";
+      // What left the middle was already docked on the other side: that slot
+      // takes the incoming place rather than showing either one twice.
+      if (leaving && now[other] === leaving) next[other] = kind;
+      return next;
+    });
+    setExpanded(null);
+    setCenterPlace(kind === "chat" ? null : kind);
+  }
+
+  /**
+   * Advanced and classic modes: a bin keeps its window, a docked place swaps
+   * with the main area, and anything else is rendered where the chat is —
+   * not in a window over it.
+   */
   function openPlace(kind: PanelKind) {
-    if (sides.left === kind) setExpanded("left");
-    else if (sides.right === kind) setExpanded("right");
-    else setPopup(kind);
+    if (kind === "archive" || kind === "trash") {
+      setPopup(kind);
+      return;
+    }
+    // Already in a side panel: the main area and that panel trade places.
+    if (sides.left === kind) {
+      swapWithSide("left", kind);
+      return;
+    }
+    if (sides.right === kind) {
+      swapWithSide("right", kind);
+      return;
+    }
+    // The chat, docked after a swap: bring it back to the middle.
+    if (kind === "chat") {
+      if (sides.left === "chat") swapWithSide("left", "chat");
+      else if (sides.right === "chat") swapWithSide("right", "chat");
+      else setCenterPlace(null);
+      return;
+    }
+    // The place centred by a swap: clicking it again undoes the swap, putting
+    // it back in its panel and the displaced panel back in the middle. Without
+    // this it would drop straight to the chat and leave the swapped panel
+    // docked — shown twice and gone from where it was asked for.
+    if (centerPlace === kind && swapBackSlice.current && swapBackSlice.current.center === kind) {
+      const snap = swapBackSlice.current;
+      swapBackSlice.current = null;
+      setSides(snap.sides);
+      setCenterPlace(snap.center);
+      return;
+    }
+    // The same place again is the way back to the chat.
+    setCenterPlace((now) => (now === kind ? null : kind));
   }
 
   function putOnSide(side: "left" | "right", kind: PanelKind) {
+    // Any direct dock wipes the memory of a swap: the arrangement is no longer
+    // the one a click should put back.
+    swapBackSlice.current = null;
+    // Dropping the chat here turns the table: it takes this panel and the
+    // place that lived there moves to the middle, so nothing is hidden behind
+    // the conversation being redrawn where the side panel was.
+    if (kind === "chat") {
+      const displaced = sides[side];
+      setSides((now) => {
+        const other = side === "left" ? "right" : "left";
+        const next = { ...now, [side]: "chat" };
+        // Already chatting on the other side: the two trade places.
+        if (now[other] === "chat") next[other] = displaced;
+        try {
+          localStorage.setItem(SIDES_KEY, JSON.stringify(next));
+        } catch {
+          // Not remembered.
+        }
+        return next;
+      });
+      setCenterPlace(displaced === "chat" ? null : displaced);
+      setExpanded(null);
+      setPopup(null);
+      return;
+    }
     setSides((now) => {
       const other = side === "left" ? "right" : "left";
       const next = { ...now, [side]: kind };
@@ -1578,6 +1876,9 @@ export default function App() {
    */
   function panelButtonDown(kind: PanelKind, e: React.PointerEvent) {
     if (e.button !== 0) return;
+    // Chat is normally the way back to the conversation, but it can also be
+    // dragged onto a side panel (which swaps the panel's place into the
+    // middle), so it is draggable like everywhere else.
     dragStart.current = { kind, x: e.clientX, y: e.clientY, moved: false };
     const move = (ev: PointerEvent) => {
       const d = dragStart.current;
@@ -1585,7 +1886,8 @@ export default function App() {
       if (!d.moved && Math.hypot(ev.clientX - d.x, ev.clientY - d.y) < 6) return;
       d.moved = true;
       const under = document.elementFromPoint(ev.clientX, ev.clientY)?.closest("[data-side]");
-      const over = (under?.getAttribute("data-side") as "left" | "right" | null) ?? null;
+      const over =
+        (under?.getAttribute("data-side") as "left" | "right" | "center" | null) ?? null;
       setPanelDrag({ kind: d.kind, x: ev.clientX, y: ev.clientY, over });
     };
     const up = (ev: PointerEvent) => {
@@ -1601,6 +1903,14 @@ export default function App() {
       const under = document.elementFromPoint(ev.clientX, ev.clientY)?.closest("[data-side]");
       const side = under?.getAttribute("data-side");
       if (side === "left" || side === "right") putOnSide(side, d.kind);
+      else if (side === "center") {
+        // Dropped on the main area: bring the place into the middle. openPlace
+        // also trades it out of a panel it came from, so nothing is shown twice.
+        swapBackSlice.current = null;
+        setExpanded(null);
+        setPopup(null);
+        openPlace(d.kind);
+      }
       // Left set until the click that follows the drag has been swallowed.
       window.setTimeout(() => (dragStart.current = null), 0);
     };
@@ -1611,6 +1921,9 @@ export default function App() {
 
   function panelButtonClick(kind: PanelKind) {
     if (dragStart.current?.moved) return;
+    // Already present and selected — the button is doing its job already, so
+    // leave it alone. A re-click used to yank the place back to the chat.
+    if (isPlaceShown(kind)) return;
     // Away from the main screen, the first click only brings you back to it.
     if (deep || expanded || view === "settings") {
       setDeep(null);
@@ -1621,8 +1934,26 @@ export default function App() {
     openPlace(kind);
   }
 
+  /** Is a place already up — in the middle or on a side — in the triptych and
+   *  classic layouts? Matches the "on" state each place button renders. */
+  function isPlaceShown(kind: PanelKind): boolean {
+    if (kind === "chat") {
+      return (centerPlace === null || sides.left === "chat" || sides.right === "chat") && !deep;
+    }
+    return centerPlace === kind || sides.left === kind || sides.right === kind;
+  }
+
+  // Stable, so the memoised map does not re-render on every App render.
+  const openFile = useCallback(
+    (kind: "idea" | "conversation", id: number) => setDeep({ kind, id }),
+    [],
+  );
+
   function renderPlace(kind: PanelKind, compact: boolean) {
     switch (kind) {
+      // The chat itself, when a swap has moved it into a panel.
+      case "chat":
+        return chatPane;
       case "make":
         return <Make folder={folderId} compact={compact} />;
       case "conversations":
@@ -1631,13 +1962,16 @@ export default function App() {
             folder={folderId}
             action={readButton}
             version={railVersion}
+            openId={opening ?? (turns.length > 0 ? (resumed?.id ?? recoveredId) : null)}
+            busy={opening !== null}
             onContinue={(id) => void resume(id)}
+            onGone={letGo}
           />
         );
       case "map":
-        return <Graph folder={folderId} onOpenFile={(k, id) => setDeep({ kind: k, id })} />;
+        return <Graph folder={folderId} onOpenFile={openFile} />;
       case "ideas":
-        return <Ideas folder={folderId} onContinue={(id) => void resume(id)} />;
+        return <Ideas folder={folderId} current={resumed?.id ?? null} />;
       case "ask":
         return <Ask initialFolder={folderId} local={!!provider && ["ollama", "lmstudio", "embedded"].includes(provider.kind)} />;
       case "definitions":
@@ -1692,11 +2026,12 @@ export default function App() {
    * In the all-at-once layout the tabs are gone, so expanding a panel left no
    * way back at all. The app's own name is the one thing always on screen.
    */
-  const awayFromMain = !!deep || !!expanded || view === "settings";
+  const awayFromMain = !!deep || !!expanded || view === "settings" || centerPlace !== null;
 
   function backToMain() {
     if (deep) setDeep(null);
     else if (expanded) setExpanded(null);
+    else if (centerPlace) setCenterPlace(null);
     else setView("chat");
   }
 
@@ -1790,6 +2125,14 @@ export default function App() {
    * rail" actually needs, and the "kept" card that follows (from the archived
    * event too, so it can't be suppressed here without a race) says so.
    */
+  /** The rail deleted or archived a conversation; if it is the open one, the
+   *  chat moves on to a new one instead of staying on something gone. */
+  function letGo(sessionId: number) {
+    if (turns.length > 0 && (resumed?.id === sessionId || recoveredId === sessionId)) {
+      void startNew();
+    }
+  }
+
   async function startNew() {
     stopSpeaking();
     if (streaming || ending) return;
@@ -1809,10 +2152,86 @@ export default function App() {
     inputRef.current?.focus();
   }
 
+  /**
+   * What the box shows in grey ahead of the cursor: the part of the guess that
+   * has not been typed yet.
+   *
+   * Only while the guess is still a prefix of what is being written. Typing
+   * away from it drops it rather than leaving a stale line hanging off the
+   * end of a sentence that has gone somewhere else.
+   */
+  const ghost =
+    !streaming &&
+    suggestion &&
+    suggestion.toLowerCase().startsWith(draft.toLowerCase()) &&
+    draft.length < suggestion.length
+      ? suggestion.slice(draft.length)
+      : "";
+
+  /**
+   * Ask for that guess once a reply has landed.
+   *
+   * Not while anything is being written, not in a call — where there is no box
+   * to put it in — and not over something already typed: a guess that appears
+   * under a half-written sentence is a distraction, not a hand.
+   */
+  useEffect(() => {
+    // A guess belongs to the reply it was made for. Anything that takes that
+    // reply away — a new chat, a resumed one, an imported note with no reply
+    // of its own — drops it, rather than leaving a sentence from the last
+    // conversation hanging under a different one.
+    setSuggestion("");
+    if (!provider || streaming || callMode || answering !== null) return;
+    // A talk with Bubik left behind as a conversation is his, not the chat's:
+    // guessing the next line there puts what was said to him — and what he
+    // remembers — back in the chat box.
+    if (resumed?.title?.startsWith("Bubik:")) return;
+    const last = turns[turns.length - 1];
+    if (last?.role !== "assistant" || !last.content.trim()) return;
+    let dropped = false;
+    // A beat after the reply settles. Asking the moment the last token lands
+    // put a second request on the model's heels while the person was still
+    // reading the first answer.
+    const id = setTimeout(() => {
+      const history = turns
+        .slice(-6)
+        .filter((t) => !t.queued && t.content.trim())
+        .map((t) => ({
+          role: t.role === "assistant" ? ("assistant" as const) : ("user" as const),
+          content: t.content,
+        }));
+      // Everything they have said in this conversation, so the guess sounds
+      // like them and follows their thread, not just the last exchange.
+      const said = turns
+        .filter((t) => t.role === "user" && !t.queued && t.content.trim())
+        .map((t) => t.content.trim().slice(0, 400))
+        .slice(-20);
+      void chatSuggest(history, said)
+        .then((g) => {
+          const line = g.trim();
+          // Long guesses are worse than none: they overrun the box, and a
+          // whole paragraph put in someone's mouth is not a suggestion.
+          if (!dropped && line && line.length <= 120) setSuggestion(line);
+        })
+        .catch(() => {});
+    }, 1200);
+    return () => {
+      dropped = true;
+      clearTimeout(id);
+    };
+  }, [turns, streaming, provider, callMode, answering, resumed]);
+
   function onKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
     // Undo first: it is the only shortcut here that must beat everything else,
     // and it is the one people press without looking.
     if (undoDraft(e)) return;
+    // Tab takes the guess. Only when there is one to take: otherwise Tab is
+    // still Tab, and moves focus out of the box the way it always has.
+    if (e.key === "Tab" && ghost && !e.shiftKey) {
+      e.preventDefault();
+      setDraft(suggestion);
+      return;
+    }
     // Enter sends; Shift+Enter is a newline. This is a thinking tool — the cost
     // of a stray send is low, the friction of reaching for a button is not.
     if (e.key === "Enter" && !e.shiftKey) {
@@ -1839,79 +2258,17 @@ export default function App() {
   }, [unsaved]);
 
   const pending = digesting?.pending ?? 0;
-  /**
-   * How much of the queue is behind us.
-   *
-   * Conversations finished, and nothing else. It used to add a quarter for
-   * each phase of the one in progress, which put the bar at 25% for the whole
-   * of a two-minute read and then jumped — a number that moves when nothing
-   * happened and sits still while everything does. How long one takes is not
-   * knowable in advance; how many are left is exact.
-   */
-  const digestPct = (() => {
-    const r = digesting?.running;
-    if (!r || r.total <= 0) return null;
-    return Math.round((Math.max(0, r.index - 1) / r.total) * 100);
-  })();
-
-  /**
-   * Read, in the conversations rail's head, where the folder's name is.
-   *
-   * It reads the conversations listed right under it, so it sits with them
-   * rather than in the top bar a screen away. Running, it becomes the way to
-   * stop — the same button, because "digesting" and "stop digesting" are the
-   * same thing seen from either side of the decision.
-   */
+  // Stable identity: `ReadButton` is memoised, and an inline handler here
+  // would make it re-render on every App render anyway.
+  const openQueue = useCallback(() => setShowQueue(true), []);
   const readButton = (folderUnread: number) => (
-    <button
-      className={digesting?.running ? "digest-btn running" : "digest-btn"}
-      // A stop that was asked for only holds the button while a read is
-      // actually in flight. The snapshot that carries `stopping` can outlive
-      // the run it belongs to, and a disabled button over "Read (5)" is the
-      // button not working — which is exactly how a stopped digest used to end.
-      disabled={digestBusy || (digesting?.stopping && !!digesting?.running)}
-      data-tip={
-        digesting?.running
-          ? "Stop reading"
-          : folderUnread === 0 && pending > 0
-            ? `Nothing waiting here — ${pending} waiting in other folders`
-            : "Read the conversations waiting here for ideas"
-      }
-      onClick={() => {
-        if (digesting?.running) {
-          void stopDigest();
-          return;
-        }
-        // Reading is confirmed on the waiting page before a model spends
-        // minutes on it, so this opens that page rather than starting it.
-        setShowQueue(true);
-      }}
-    >
-      {digesting?.running ? (
-        <>
-          <span className="digest-label">
-            {digesting.running.total > 1 &&
-              `${digesting.running.index} of ${digesting.running.total} · `}
-            {digesting.stopping
-              ? "stopping…"
-              : (pace(digesting.running) ??
-                PHASE_WORD[digesting.running.phase] ??
-                digesting.running.phase)}
-          </span>
-          {/* Nothing to press once a stop is already coming. */}
-          {!digesting.stopping && <span className="digest-hover">Stop</span>}
-          {digestPct !== null && (
-            <span className="digest-fill" style={{ width: `${digestPct}%` }} />
-          )}
-        </>
-      ) : (
-        // The count is this folder's. The queue reads every folder, but a
-        // number beside this folder's name reads as this folder's backlog.
-        <span className="digest-label">
-          {folderUnread > 0 ? `Read (${folderUnread})` : "Read"}
-        </span>
-      )}
-    </button>
+    <ReadButton
+      folderUnread={folderUnread}
+      pending={pending}
+      busy={digestBusy}
+      running={!!digesting?.running}
+      onOpen={openQueue}
+    />
   );
 
   const transferButtons = (
@@ -1960,6 +2317,616 @@ export default function App() {
     </button>
   );
 
+  /**
+   * The conversation, as one element — the talk and this folder's rail.
+   *
+   * It is rendered wherever it is not: the main area usually, or a side
+   * panel when a docked place has been swapped into the middle. One element,
+   * so there is never a second chat. Its state lives above it, so moving it
+   * between the middle and a panel loses nothing that was said or typed.
+   */
+  const chatPane = (
+      <div className={turns.length === 0 ? "think opening" : "think"}>
+      <div className="think-main">
+      {opening !== null && (
+        <div className="conv-loading" role="status" aria-live="polite">
+          <div className="conv-spinner" />
+          <span>Loading conversation…</span>
+        </div>
+      )}
+      {!resumed && turns.some((x) => x.role === "user" && x.content.trim()) && (
+        <div className="chat-file">
+          <span className="chat-file-title">
+            <span className="chat-file-title-text">
+              {annotation?.title ||
+                autoName(turns.find((x) => x.role === "user" && x.content.trim())!.content)}
+            </span>
+            {annotation?.tag && <span className="chat-file-tag">{annotation.tag}</span>}
+          </span>
+          <button
+            className="btn folder-btn chat-file-folder"
+            style={{ "--folder-color": folderColor(folderName) } as React.CSSProperties}
+            onClick={openFolderPicker}
+            data-tip={tr("chat_folder_tip")}
+          >
+            <FolderMark name={folderName} id={folderId} />
+            {folderName}
+          </button>
+          <span className="chat-file-date">
+            {longDate(new Date().toISOString())}
+            <span className="chat-file-time">{timeOnly(new Date().toISOString())}</span>
+          </span>
+        </div>
+      )}
+      {resumed && (
+        <div
+          className={isImportConversation(resumed.model) ? "chat-file imported" : "chat-file"}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            const box = e.currentTarget.getBoundingClientRect();
+            const under = box.bottom + 4 <= window.innerHeight;
+            setHeadMenu({
+              x: box.left + box.width / 2,
+              y: under ? box.bottom + 4 : e.clientY,
+              above: under ? box.top : undefined,
+            });
+          }}
+        >
+          {headRename !== null ? (
+            <input
+              className="field chat-file-rename"
+              autoFocus
+              value={headRename}
+              onChange={(e) => setHeadRename(e.target.value)}
+              onBlur={() => setHeadRename(null)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") setHeadRename(null);
+                if (e.key !== "Enter") return;
+                const name = headRename.trim();
+                setHeadRename(null);
+                if (!name) return;
+                void renameSession(resumed.id, name)
+                  .then(() => setResumed((r) => (r ? { ...r, title: name } : r)))
+                  .catch((err) => setError(String(err)));
+              }}
+            />
+          ) : (
+            <span className="chat-file-title">
+              <span className="chat-file-title-text">
+                {resumed.title || autoName(resumed.opening || "") || `Conversation ${resumed.id}`}
+              </span>
+              {resumed.tag && <span className="chat-file-tag">{resumed.tag}</span>}
+            </span>
+          )}
+          <button
+            className="btn folder-btn chat-file-folder"
+            style={{ "--folder-color": folderColor(folderName) } as React.CSSProperties}
+            onClick={openFolderPicker}
+            data-tip={tr("chat_folder_tip")}
+          >
+            <FolderMark name={folderName} id={folderId} />
+            {folderName}
+          </button>
+          {resumed.started_at && (
+            <span className="chat-file-date">
+              {longDate(resumed.started_at)}
+              <span className="chat-file-time">{timeOnly(resumed.started_at)}</span>
+            </span>
+          )}
+          {isImportConversation(resumed.model) && <ImportNote />}
+          {/* One tag, like an idea: a conversation's subject is what most of
+              its ideas are about. The rest stay searchable, just not shown. */}
+          {resumed.tags[0] && resumed.tags[0] !== resumed.tag && (
+            <span className="chat-tags">
+              <span
+                className="tag"
+                style={{ color: categoryColor(resumed.tags[0]), borderColor: "currentColor" }}
+                data-tip={resumed.tags.join(", ")}
+              >
+                {resumed.tags[0]}
+              </span>
+            </span>
+          )}
+        </div>
+      )}
+      <ForkMap
+        turns={turns}
+        disabled={streaming || answering !== null}
+        onShow={(next) => void showBranch(next)}
+      />
+      <div className={resumed && isImportConversation(resumed.model) ? "stream imported" : "stream"}>
+        {turns.length === 0 && (
+          <div className="empty">
+            <strong>Think out loud.</strong>
+            <CallToggle on={callMode} onToggle={(next) => void toggleCall(next)} />
+            <QuickTune key={chatNo} chat={chatNo} />
+          </div>
+        )}
+
+        {recoveredId !== null && (
+          <div className="filed">
+            <p className="filed-head">
+              A conversation was still open when the app last stopped. Nothing was lost — it has
+              been saved with your conversations.
+            </p>
+            <div className="row">
+              <button
+                className="btn on"
+                onClick={() => {
+                  const id = recoveredId;
+                  setRecoveredId(null);
+                  void resume(id);
+                }}
+              >
+                Continue it
+              </button>
+              <button className="btn" onClick={() => setRecoveredId(null)}>
+                OK
+              </button>
+            </div>
+          </div>
+        )}
+
+        {turns.map((t, i) => {
+          // Not while it is still being written: half an answer read out
+          // would stop where the text happened to have got to.
+          const readable = !!t.content && !t.queued && !(streaming && i === turns.length - 1);
+          const reading = readable && readingTurn === i && talking;
+          const loadingVoice = readable && readingTurn === i && readLoading && !talking;
+          // A sent message with no answer after it: the next turn is another
+          // message of the user's, an empty reply, or nothing at all.
+          const after = turns[i + 1];
+          const unanswered =
+            t.role === "user" &&
+            !t.queued &&
+            !(streaming && i >= turns.length - 2) &&
+            (!after || (after.role === "user" && !after.queued) ||
+              (after.role === "assistant" && !after.content));
+          // An empty reply is replaced by the note, not shown as a blank turn.
+          if (t.role === "assistant" && !t.content && !(streaming && i === turns.length - 1)) {
+            return null;
+          }
+          const missing = unanswered && (
+            <div className="turn assistant missing-reply" key={`missing-${i}`}>
+              {answering === i ? (
+                <span className="thinking">
+                  Writing the missing reply
+                  <span className="dots" />
+                </span>
+              ) : (
+                <>
+                  No reply was generated for this message.
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={streaming || answering !== null}
+                    onClick={() => void generateMissing(i)}
+                  >
+                    Generate reply
+                  </button>
+                </>
+              )}
+            </div>
+          );
+          // Under a reply the read-aloud button sits in the row with "ask again".
+          const showVariants =
+            t.role === "assistant" &&
+            !t.queued &&
+            !!(t.variants || (t.content && turns[i - 1]?.role === "user")) &&
+            !(streaming && i === turns.length - 1);
+          const readInline = readable && showVariants;
+          const readButton = (
+              <button
+                className={`turn-read${readInline ? " inline" : ""}${loadingVoice ? " loading" : reading ? " on" : ""}`}
+                data-tip={loadingVoice ? "Loading the voice…" : reading ? "Stop reading" : "Read aloud"}
+                aria-label={loadingVoice ? "Loading the voice — click to cancel" : reading ? "Stop reading" : "Read aloud"}
+                onClick={() => {
+                  if (reading || loadingVoice) {
+                    stopSpeaking();
+                    setReadingTurn(null);
+                    setReadLoading(false);
+                  } else {
+                    readTurn(i, t.content);
+                  }
+                }}
+              >
+                {loadingVoice ? <IconLoading /> : reading ? <IconStop /> : <IconSpeaker />}
+              </button>
+          );
+          return (
+          <Fragment key={i}>
+          <div
+            className={`turn ${t.role}${t.queued ? " queued" : ""}${readable && !readInline ? " has-read" : ""}`}
+            onContextMenu={(e) => {
+              // A queued message is not in the conversation yet, and one being
+              // answered is mid-exchange, so deleting or rewinding either has
+              // nothing settled on the backend to act on. Copying still does.
+              const copyOnly = streaming || !!t.queued;
+              if (copyOnly && !t.content) return;
+              e.preventDefault();
+              // Opened under the message rather than at the pointer, so it
+              // reads as belonging to that message. A message taller than the
+              // window has no bottom edge in view; there the pointer is used.
+              const box = e.currentTarget.getBoundingClientRect();
+              const under = box.bottom + 4 <= window.innerHeight;
+              setTurnMenu({
+                x: under ? box.left : e.clientX,
+                y: under ? box.bottom + 4 : e.clientY,
+                above: under ? box.top : undefined,
+                index: i,
+                text: t.content,
+                copyOnly,
+                selected: (() => {
+                  const sel = window.getSelection();
+                  const node = sel?.anchorNode;
+                  return node && e.currentTarget.contains(node) ? sel!.toString().trim() : "";
+                })(),
+              });
+            }}
+          >
+            {readable && !readInline && readButton}
+            {/* The user's own words stay verbatim — they are what quotes get
+                matched against, and markdown would render some of them away. */}
+            {t.role === "assistant" && t.content ? (
+              <Markdown>{t.content}</Markdown>
+            ) : (
+              t.content
+            )}
+            {voicePrompt?.turn === i && (
+              <span className="queued-note">
+                {voiceFetch !== null ? (
+                  <>Downloading the voice… {voiceFetch}%</>
+                ) : (
+                  <>
+                    There is no voice to read this with.
+                    <button className="btn" onClick={() => downloadVoice(i, t.content)}>
+                      Download the voice · {voicePrompt.mb}MB
+                    </button>
+                    <button className="btn" onClick={() => setVoicePrompt(null)}>
+                      Not now
+                    </button>
+                  </>
+                )}
+              </span>
+            )}
+            {t.queued && (
+              <span className="queued-note">
+                {i === lastQueued && (
+                  <>
+                    Waiting for a model — it sends as soon as one is picked.
+                    <button className="btn" onClick={() => setShowModels(true)}>
+                      Pick a model
+                    </button>
+                  </>
+                )}
+                <button
+                  className="btn"
+                  onClick={() => {
+                    setTurns((ts) => ts.filter((_, j) => j !== i));
+                    setDraft((d) => d || t.content);
+                  }}
+                >
+                  Unsend
+                </button>
+              </span>
+            )}
+            {t.role === "assistant" && showTiming && t.timing && (
+              <div className="reply-timing">{timingLine(t.timing)}</div>
+            )}
+            {showVariants && (
+                <div className="turn-variants">
+                  {t.variants && t.variants.length > 1 && (
+                    <>
+                      <button
+                        type="button"
+                        className="variant-step"
+                        aria-label="Previous answer"
+                        data-tip="Previous answer"
+                        disabled={streaming || answering !== null || (t.variant ?? 0) === 0}
+                        onClick={() => void pickVariant(i, (t.variant ?? 0) - 1)}
+                      >
+                        <IconChevron />
+                      </button>
+                      <span className="variant-count">
+                        {(t.variant ?? 0) + 1} / {t.variants.length}
+                      </span>
+                      <button
+                        type="button"
+                        className="variant-step next"
+                        aria-label="Next answer"
+                        data-tip="Next answer"
+                        disabled={
+                          streaming || answering !== null || (t.variant ?? 0) === t.variants.length - 1
+                        }
+                        onClick={() => void pickVariant(i, (t.variant ?? 0) + 1)}
+                      >
+                        <IconChevron />
+                      </button>
+                    </>
+                  )}
+                  {turns[i - 1]?.role === "user" && !streaming && (
+                    <button
+                      type="button"
+                      className="remake"
+                      data-tip="Ask again — this answer is kept as a fork"
+                      aria-label="Ask for another answer"
+                      disabled={answering !== null}
+                      onClick={() => void remake(i - 1)}
+                    >
+                      <IconRemake />
+                    </button>
+                  )}
+                  {readInline && readButton}
+                </div>
+              )}
+            {t.role === "assistant" && !t.content && streaming && (
+              <span className="thinking">
+                {receiving && (thinking ? "thinking" : thinkingMessage(waitTick))}
+                <span className="dots" />
+                {thinking && thoughtChars > 0 && (
+                  <span className="thought-size"> · {thoughtChars} chars</span>
+                )}
+              </span>
+            )}
+          </div>
+          {missing}
+          </Fragment>
+          );
+        })}
+
+        {headMenu && resumed && (
+          <ContextMenu
+            x={headMenu.x}
+            y={headMenu.y}
+            above={headMenu.above}
+            labelled
+            centered
+            onClose={() => setHeadMenu(null)}
+            items={sessionMenuItems({
+              session: resumed,
+              onRename: (_id, current) => setHeadRename(current),
+              onMove: setHeadMoving,
+              onChanged: (change) => {
+                // Archived or deleted, it is no longer the conversation being
+                // had, so the chat starts over rather than showing something
+                // that is gone.
+                if (change === "read") return;
+                if (change === "archived" && resumed.archived) return;
+                void startNew();
+              },
+              onError: setError,
+            })}
+          />
+        )}
+
+        {headMoving !== null && (
+          <MoveTo
+            sessionId={headMoving}
+            onDone={() => {}}
+            onClose={() => setHeadMoving(null)}
+          />
+        )}
+
+        {turnMenu && (
+          <ContextMenu
+            x={turnMenu.x}
+            y={turnMenu.y}
+            above={turnMenu.above}
+            onClose={() => setTurnMenu(null)}
+            items={[
+              {
+                // First, and without a confirmation: it is the one thing here
+                // that changes nothing.
+                label: "Copy",
+                onSelect: () => void navigator.clipboard.writeText(turnMenu.text),
+              },
+              ...(turnMenu.copyOnly
+                ? []
+                : [
+                    ...(turns[turnMenu.index]?.role === "assistant" && turnMenu.text
+                      ? [
+                          {
+                            // Asked as a new message, so it reads in the
+                            // conversation like anything else that was said.
+                            label: turnMenu.selected ? "Expand on this part" : "Expand on that",
+                            onSelect: () =>
+                              void sendText(
+                                turnMenu.selected
+                                  ? `Expand on this part of your answer: "${turnMenu.selected}"`
+                                  : turnMenu.index === turns.length - 1
+                                    ? "Expand on that."
+                                    : `Expand on this answer you gave earlier: "${turnMenu.text}"`,
+                                false,
+                                undefined,
+                                false,
+                                false,
+                              ),
+                          },
+                        ]
+                      : []),
+                    {
+                      // Useful for a long answer half-heard in a call, and the
+                      // only way to hear one again at all.
+                      label: "Read it aloud",
+                      onSelect: () => readTurn(turnMenu.index, turnMenu.text),
+                    },
+                    {
+                      label: "Delete this message",
+                      danger: true,
+                      onSelect: () => setTurnAction({ index: turnMenu.index, kind: "delete" }),
+                    },
+                    ...(turnMenu.index < turns.length - 1
+                      ? [
+                          {
+                            label: "Go back to before this message",
+                            onSelect: () =>
+                              setTurnAction({ index: turnMenu.index, kind: "rewind" as const }),
+                          },
+                        ]
+                      : []),
+                  ]),
+            ]}
+          />
+        )}
+
+        {turnAction && (
+          <Confirm
+            title={
+              turnAction.kind === "delete"
+                ? "Delete this message?"
+                : "Go back to before this message? Everything said after it goes too."
+            }
+            danger
+            onConfirm={() => void confirmTurnAction()}
+            onCancel={() => setTurnAction(null)}
+          />
+        )}
+
+        <div ref={endRef} />
+      </div>
+
+      <div className="composer">
+        {turns.length === 0 && (
+          // Before anything is said, the folder is the decision — shown large,
+          // above the box. Once the conversation is under way it steps aside
+          // to the conversation's heading.
+          <button
+            className="folder-banner"
+            style={{ "--folder-color": folderColor(folderName) } as React.CSSProperties}
+            onClick={openFolderPicker}
+          >
+            <FolderMark name={folderName} id={folderId} size={20} />
+            <span className="folder-banner-text">
+              <span className="folder-banner-label">{tr("chat_folder_label")}</span>
+              <span className="folder-banner-name">{folderName}</span>
+            </span>
+            <span className="folder-banner-change">{tr("chat_folder_change")}</span>
+          </button>
+        )}
+        <div className="composer-box">
+        <div className="composer-field">
+          {/* Behind the box, in the same metrics, so the grey text wraps
+              exactly where the typed text would. The typed part is there but
+              invisible: it is what pushes the guess to the right place. */}
+          {ghost && (
+            <div className="composer-ghost" aria-hidden="true">
+              <span className="composer-ghost-typed">{draft}</span>
+              {ghost}
+              <kbd>Tab</kbd>
+            </div>
+          )}
+          <textarea
+            ref={inputRef}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={onKeyDown}
+            placeholder={
+              ghost
+                ? ""
+                : provider
+                  ? tr("chat_placeholder_ready")
+                  : modelChecked
+                    ? tr("chat_placeholder_offline")
+                    : tr("chat_placeholder_connecting")
+            }
+            rows={1}
+            autoFocus
+          />
+        </div>
+        <div className="bar">
+          {/* Outside a call, dictation fills the box and never sends: the user
+              edits before anything becomes a turn, which keeps a misheard word
+              from becoming a quote that looks authoritative. In a call there is
+              nowhere to edit, so `heard` sends after a pause instead. */}
+          <Mic
+            onPhrase={heard}
+            onSpeaking={setHearing}
+            disabled={streaming}
+            timeoutSeconds={micTimeout}
+            onTimeoutChange={(secs) => {
+              setMicTimeout(secs);
+              void patchSetting({ mic_timeout_seconds: secs });
+            }}
+          />
+          <span className="spacer" />
+
+          {streaming ? (
+            <button
+              className="btn grow"
+              data-tip={tr("chat_stop_tip")}
+              onClick={stopAnswering}
+            >
+              <IconStop />
+              <span className="btn-label">{tr("chat_stop")}</span>
+            </button>
+          ) : (
+            <button
+              className="btn btn-send grow"
+              onClick={() => void send()}
+              disabled={!draft.trim()}
+              data-tip={tr("chat_send_tip")}
+            >
+              <IconSend />
+              <span className="btn-label">Send</span>
+            </button>
+          )}
+          {turns.length > 0 && (
+            <button
+              className="btn"
+              data-tip="Start a new conversation — this one stays in the rail"
+              onClick={() => void startNew()}
+              disabled={streaming || ending}
+            >
+              New
+            </button>
+          )}
+          {turns.length > 0 && (
+            <button
+              className={ending ? "btn busy" : "btn"}
+              onClick={done}
+              disabled={streaming || ending}
+              aria-busy={ending}
+            >
+              {ending && <span className="spinner" aria-hidden="true" />}
+              {ending ? "Saving…" : "Done"}
+            </button>
+          )}
+        </div>
+        </div>
+      </div>
+      </div>
+      {/* Talking to a folder means its conversations are right here — read one
+          whole, or pick one up and continue it where it left off.
+
+          The handle lives on the edge the rail comes from, rather than as one
+          more icon in the composer bar: it is about the side of the screen,
+          not about the message being written, and it points the way the panel
+          will move. Advanced mode keeps this list in its own right-hand panel
+          instead, so the handle only exists in the one-place-at-a-time
+          layout. */}
+      {layout === "simple" && (
+        <button
+          className={railOpen ? "rail-handle open" : "rail-handle"}
+          data-tip={railOpen ? "Hide this folder's conversations" : "Conversations in this folder"}
+          onClick={() => setRailOpen((v) => !v)}
+        >
+          <IconChevron />
+        </button>
+      )}
+      {layout === "simple" && railOpen && (
+        <ConversationsRail
+                  folder={folderId}
+                  action={readButton}
+                  version={railVersion}
+                  openId={opening ?? (turns.length > 0 ? (resumed?.id ?? recoveredId) : null)}
+                  busy={opening !== null}
+                  onContinue={(id) => void resume(id)}
+                  onGone={letGo}
+                />
+      )}
+      </div>
+  );
+
   return (
     <main className={layout === "classic" ? "app classic" : "app"}>
       <nav className="topbar" data-tauri-drag-region>
@@ -1974,30 +2941,38 @@ export default function App() {
               AIgraph
             </div>
           )}
-          {layout === "advanced" && <span className="topbar-pair topbar-import">{transferButtons}</span>}
-
-          {/* Tabs only in simple mode. In advanced there is nothing for them to
-              switch between — it is all on screen at once. */}
-          {layout === "simple" && (
-            <div className="topbar-tabs">
-              {MAIN.map((t) => {
-                const Icon = TAB_ICONS[t];
-                const label = tabName(t);
+          {layout !== "classic" && (
+            <span className="row place-group topbar-places">
+              {RIBBON_PLACES.map((kind) => {
+                const Icon = PLACE_ICONS[kind];
+                const tab: Tab = kind === "conversations" ? "chat" : (kind as Tab);
+                const shown =
+                  layout === "simple"
+                    ? view === tab && !deep
+                    : kind === "chat"
+                      ? (centerPlace === null || sides.left === "chat" || sides.right === "chat") && !deep
+                      : centerPlace === kind || sides.left === kind || sides.right === kind;
                 return (
                   <button
-                    key={t}
-                    className={view === t && !deep ? "nav on" : "nav"}
+                    key={kind}
+                    className={`icon-btn place-btn${shown ? " on" : ""}`}
+                    data-tip={
+                      layout === "simple"
+                        ? tabName(tab)
+                        : `${PLACE_NAMES[kind]} — drag onto a side panel to keep it there`
+                    }
+                    onPointerDown={(e) => layout !== "simple" && panelButtonDown(kind, e)}
                     onClick={() => {
+                      if (layout !== "simple") return panelButtonClick(kind);
                       setDeep(null);
-                      setView(t);
+                      setView(tab);
                     }}
-                    data-tip={label}
                   >
-                    <Icon className="nav-icon" />
+                    <Icon />
                   </button>
                 );
               })}
-            </div>
+            </span>
           )}
         </div>
 
@@ -2007,14 +2982,22 @@ export default function App() {
             for it while thinking: after a bad answer, usually, and a settings
             tab for it means leaving the thing that prompted the question. */}
         <div className="topbar-center">
-          <button
-            className={`model-chip topbar-model${showModels ? " on" : provider ? "" : " missing"}`}
-            data-tip={provider ? "Which model is answering" : "Nothing to talk to yet — pick a model"}
-            onClick={() => setShowModels((v) => !v)}
-          >
-            <IconModels className="nav-icon" />
-            <span>{provider ? modelName(provider.model) : "No model — pick one"}</span>
-          </button>
+          {/* In classic mode the ribbon's brain button is the way to this;
+              the chip would be a second door to the same room. */}
+          {layout !== "classic" && (
+            <button
+              className={`model-chip topbar-model${showModels ? " on" : provider ? "" : " missing"}`}
+              data-tip={provider ? "Which model is answering" : "Nothing to talk to yet — pick a model"}
+              onClick={() => setShowModels((v) => !v)}
+            >
+              <IconModels className="nav-icon" />
+              <span>{provider
+                  ? modelName(provider.model)
+                  : waitingMcp
+                    ? "Waiting for MCP…"
+                    : "No model — pick one"}</span>
+            </button>
+          )}
           {reasoningOn && reasoningAuto && (
             <span
               className="reasoning-auto-warn"
@@ -2027,28 +3010,6 @@ export default function App() {
         </div>
 
         <div className="topbar-right" data-tauri-drag-region>
-          {/* In advanced mode the map and the ideas are popups, not panels —
-              these are their doors. Simple mode reaches both from the tab
-              bar, so the buttons only exist here. */}
-          {layout === "advanced" && (
-            <span className="row place-group">
-              {PLACES.map((kind) => {
-                const Icon = PLACE_ICONS[kind];
-                const shown = sides.left === kind || sides.right === kind;
-                return (
-                  <button
-                    key={kind}
-                    className={`icon-btn place-btn${shown ? " on" : ""}`}
-                    data-tip={`${PLACE_NAMES[kind]} — drag onto a side panel to keep it there`}
-                    onPointerDown={(e) => panelButtonDown(kind, e)}
-                    onClick={() => panelButtonClick(kind)}
-                  >
-                    <Icon />
-                  </button>
-                );
-              })}
-            </span>
-          )}
           {making && (
             <button
               className={
@@ -2082,26 +3043,14 @@ export default function App() {
                   : `${making.name} failed`}
             </button>
           )}
-          {/* Always there, so the way to what is waiting — and to what was set
-              aside — does not appear and vanish with the count. */}
-          {(
+          {/* The classic ribbon's order laid on its side: places, import and
+              export, the bins, then settings. Simple's places are its tabs. */}
+          {layout !== "classic" && (
             <span className="row digest-group">
-              {/* What was set aside and what was thrown away. Quiet on
-                  purpose: places to go looking, not things asking for
-                  attention next to the one button that does. */}
-              {layout === "simple" && <span className="topbar-pair">{transferButtons}</span>}
-              {layout !== "simple" && <span className="topbar-divider" aria-hidden="true" />}
-              {layout !== "classic" && (
-                <button
-                  className="icon-btn topbar-quiet topbar-lonely"
-                  data-tip="Debug log — what the model is sending back"
-                  onClick={() => setShowWire(true)}
-                >
-                  <IconPulse />
-                </button>
-              )}
-              {layout !== "classic" && creditButton("icon-btn topbar-quiet topbar-lonely")}
-              {layout === "advanced" && <span className="topbar-divider" aria-hidden="true" />}
+              {/* One set of buttons for both: Simple opens a tab where
+                  Tryptich opens a panel, and only that differs. */}
+              <span className="topbar-pair">{transferButtons}</span>
+              <span className="topbar-divider" aria-hidden="true" />
               <span className="topbar-pair">
                 {BINS.map((kind) => {
                   const Icon = PLACE_ICONS[kind];
@@ -2128,28 +3077,25 @@ export default function App() {
                   );
                 })}
               </span>
+              <div className="topbar-tabs topbar-setup">
+                {SETUP.map((t) => {
+                  const Icon = TAB_ICONS[t];
+                  return (
+                    <button
+                      key={t}
+                      className={view === t && !deep ? "nav on" : "nav"}
+                      onClick={() => {
+                        setDeep(null);
+                        setView(t);
+                      }}
+                      data-tip={tabName(t)}
+                    >
+                      <Icon className="nav-icon" />
+                    </button>
+                  );
+                })}
+              </div>
             </span>
-          )}
-
-          {layout !== "classic" && (
-          <div className="topbar-tabs topbar-setup">
-            {SETUP.map((t) => {
-              const Icon = TAB_ICONS[t];
-              return (
-                <button
-                  key={t}
-                  className={view === t && !deep ? "nav on" : "nav"}
-                  onClick={() => {
-                    setDeep(null);
-                    setView(t);
-                  }}
-                  data-tip={tabName(t)}
-                >
-                  <Icon className="nav-icon" />
-                </button>
-              );
-            })}
-          </div>
           )}
 
           <WindowControls />
@@ -2160,9 +3106,22 @@ export default function App() {
           left edge rather than a group in the top bar. */}
       {layout === "classic" && (
         <nav className="ribbon">
+          {/* The model picker: the brain leads, and a divider keeps it apart
+              from the places. */}
+          <button
+            className={`ribbon-btn${showModels ? " on" : ""}`}
+            data-tip={provider ? `Which model is answering — ${modelName(provider.model)}` : "Nothing to talk to yet — pick a model"}
+            onClick={() => setShowModels((v) => !v)}
+          >
+            <IconBrain />
+          </button>
+          <span className="ribbon-divider" aria-hidden="true" />
           {RIBBON_PLACES.map((kind) => {
             const Icon = PLACE_ICONS[kind];
-            const shown = sides.left === kind || sides.right === kind;
+            const shown =
+              kind === "chat"
+                ? (centerPlace === null || sides.left === "chat" || sides.right === "chat") && !deep
+                : centerPlace === kind || sides.left === kind || sides.right === kind;
             return (
               <button
                 key={kind}
@@ -2302,471 +3261,37 @@ export default function App() {
           </section>
         )}
 
-        <div className="ws-center">
-      <div className={turns.length === 0 ? "think opening" : "think"}>
-      <div className="think-main">
-      <ForkMap
-        turns={turns}
-        disabled={streaming || answering !== null}
-        onShow={(next) => void showBranch(next)}
-      />
-      <div className="stream">
-        {turns.length === 0 && (
-          <div className="empty">
-            <strong>Think out loud.</strong>
-            <CallToggle on={callMode} onToggle={(next) => void toggleCall(next)} />
-            <QuickTune key={chatNo} chat={chatNo} />
-          </div>
-        )}
-
-        {recoveredId !== null && (
-          <div className="filed">
-            <p className="filed-head">
-              A conversation was still open when the app last stopped. Nothing was lost — it has
-              been saved with your conversations.
-            </p>
-            <div className="row">
+        <div className="ws-center" data-side="center">
+        {/* Advanced mode's way of navigating: the place itself, over the
+            conversation's space, with the toolbar's Chat button (or the X)
+            as the way back. Not a window over everything. The chat's state
+            lives above this, so looking elsewhere loses nothing. */}
+        {layout !== "simple" && centerPlace !== null && (
+          <div className="center-place">
+            <div className="center-place-head">
+              <h2 className="center-place-title">{PLACE_NAMES[centerPlace]}</h2>
               <button
-                className="btn on"
-                onClick={() => {
-                  const id = recoveredId;
-                  setRecoveredId(null);
-                  void resume(id);
-                }}
+                className="icon-btn"
+                data-tip="Back to the chat"
+                onClick={() => setCenterPlace(null)}
               >
-                Continue it
-              </button>
-              <button className="btn" onClick={() => setRecoveredId(null)}>
-                OK
+                <IconClose />
               </button>
             </div>
+            <Boundary what={PLACE_NAMES[centerPlace]}>{renderPlace(centerPlace, false)}</Boundary>
           </div>
         )}
-
-        {turns.map((t, i) => {
-          // Not while it is still being written: half an answer read out
-          // would stop where the text happened to have got to.
-          const readable = !!t.content && !t.queued && !(streaming && i === turns.length - 1);
-          const reading = readable && readingTurn === i && talking;
-          const loadingVoice = readable && readingTurn === i && readLoading && !talking;
-          // A sent message with no answer after it: the next turn is another
-          // message of the user's, an empty reply, or nothing at all.
-          const after = turns[i + 1];
-          const unanswered =
-            t.role === "user" &&
-            !t.queued &&
-            !(streaming && i >= turns.length - 2) &&
-            (!after || (after.role === "user" && !after.queued) ||
-              (after.role === "assistant" && !after.content));
-          // An empty reply is replaced by the note, not shown as a blank turn.
-          if (t.role === "assistant" && !t.content && !(streaming && i === turns.length - 1)) {
-            return null;
-          }
-          const missing = unanswered && (
-            <div className="turn assistant missing-reply" key={`missing-${i}`}>
-              {answering === i ? (
-                <span className="thinking">
-                  Writing the missing reply
-                  <span className="dots" />
-                </span>
-              ) : (
-                <>
-                  No reply was generated for this message.
-                  <button
-                    type="button"
-                    className="btn"
-                    disabled={streaming || answering !== null}
-                    onClick={() => void generateMissing(i)}
-                  >
-                    Generate reply
-                  </button>
-                </>
-              )}
-            </div>
-          );
-          return (
-          <Fragment key={i}>
-          <div
-            className={`turn ${t.role}${t.queued ? " queued" : ""}${readable ? " has-read" : ""}`}
-            onContextMenu={(e) => {
-              // A queued message is not in the conversation yet, and one being
-              // answered is mid-exchange, so deleting or rewinding either has
-              // nothing settled on the backend to act on. Copying still does.
-              const copyOnly = streaming || !!t.queued;
-              if (copyOnly && !t.content) return;
-              e.preventDefault();
-              // Opened under the message rather than at the pointer, so it
-              // reads as belonging to that message. A message taller than the
-              // window has no bottom edge in view; there the pointer is used.
-              const box = e.currentTarget.getBoundingClientRect();
-              const under = box.bottom + 4 <= window.innerHeight;
-              setTurnMenu({
-                x: under ? box.left : e.clientX,
-                y: under ? box.bottom + 4 : e.clientY,
-                above: under ? box.top : undefined,
-                index: i,
-                text: t.content,
-                copyOnly,
-                selected: (() => {
-                  const sel = window.getSelection();
-                  const node = sel?.anchorNode;
-                  return node && e.currentTarget.contains(node) ? sel!.toString().trim() : "";
-                })(),
-              });
-            }}
-          >
-            {readable && (
-              <button
-                className={loadingVoice ? "turn-read loading" : reading ? "turn-read on" : "turn-read"}
-                data-tip={loadingVoice ? "Loading the voice…" : reading ? "Stop reading" : "Read aloud"}
-                aria-label={loadingVoice ? "Loading the voice — click to cancel" : reading ? "Stop reading" : "Read aloud"}
-                onClick={() => {
-                  if (reading || loadingVoice) {
-                    stopSpeaking();
-                    setReadingTurn(null);
-                    setReadLoading(false);
-                  } else {
-                    readTurn(i, t.content);
-                  }
-                }}
-              >
-                {loadingVoice ? <IconLoading /> : reading ? <IconStop /> : <IconSpeaker />}
-              </button>
-            )}
-            {/* The user's own words stay verbatim — they are what quotes get
-                matched against, and markdown would render some of them away. */}
-            {t.role === "assistant" && t.content ? (
-              <Markdown>{t.content}</Markdown>
-            ) : (
-              t.content
-            )}
-            {voicePrompt?.turn === i && (
-              <span className="queued-note">
-                {voiceFetch !== null ? (
-                  <>Downloading the voice… {voiceFetch}%</>
-                ) : (
-                  <>
-                    There is no voice to read this with.
-                    <button className="btn" onClick={() => downloadVoice(i, t.content)}>
-                      Download the voice · {voicePrompt.mb}MB
-                    </button>
-                    <button className="btn" onClick={() => setVoicePrompt(null)}>
-                      Not now
-                    </button>
-                  </>
-                )}
-              </span>
-            )}
-            {t.queued && (
-              <span className="queued-note">
-                {i === turns.map((x) => !!x.queued).lastIndexOf(true) && (
-                  <>
-                    Waiting for a model — it sends as soon as one is picked.
-                    <button className="btn" onClick={() => setShowModels(true)}>
-                      Pick a model
-                    </button>
-                  </>
-                )}
-                <button
-                  className="btn"
-                  onClick={() => {
-                    setTurns((ts) => ts.filter((_, j) => j !== i));
-                    setDraft((d) => d || t.content);
-                  }}
-                >
-                  Unsend
-                </button>
-              </span>
-            )}
-            {t.role === "assistant" && showTiming && t.timing && (
-              <div className="reply-timing">{timingLine(t.timing)}</div>
-            )}
-            {t.role === "assistant" &&
-              !t.queued &&
-              (t.variants || (t.content && turns[i - 1]?.role === "user")) &&
-              !(streaming && i === turns.length - 1) && (
-                <div className="turn-variants">
-                  {t.variants && t.variants.length > 1 && (
-                    <>
-                      <button
-                        type="button"
-                        className="variant-step"
-                        aria-label="Previous answer"
-                        data-tip="Previous answer"
-                        disabled={streaming || answering !== null || (t.variant ?? 0) === 0}
-                        onClick={() => void pickVariant(i, (t.variant ?? 0) - 1)}
-                      >
-                        <IconChevron />
-                      </button>
-                      <span className="variant-count">
-                        {(t.variant ?? 0) + 1} / {t.variants.length}
-                      </span>
-                      <button
-                        type="button"
-                        className="variant-step next"
-                        aria-label="Next answer"
-                        data-tip="Next answer"
-                        disabled={
-                          streaming || answering !== null || (t.variant ?? 0) === t.variants.length - 1
-                        }
-                        onClick={() => void pickVariant(i, (t.variant ?? 0) + 1)}
-                      >
-                        <IconChevron />
-                      </button>
-                    </>
-                  )}
-                  {turns[i - 1]?.role === "user" && !streaming && (
-                    <button
-                      type="button"
-                      className="remake"
-                      data-tip="Ask again — this answer is kept as a fork"
-                      aria-label="Ask for another answer"
-                      disabled={answering !== null}
-                      onClick={() => void remake(i - 1)}
-                    >
-                      <IconRemake />
-                    </button>
-                  )}
-                </div>
-              )}
-            {t.role === "assistant" && !t.content && streaming && (
-              <span className="thinking">
-                {receiving && (thinking ? "thinking" : thinkingMessage(waitTick))}
-                <span className="dots" />
-                {thinking && thoughtChars > 0 && (
-                  <span className="thought-size"> · {thoughtChars} chars</span>
-                )}
-              </span>
-            )}
-          </div>
-          {missing}
-          </Fragment>
-          );
-        })}
-
-        {turnMenu && (
-          <ContextMenu
-            x={turnMenu.x}
-            y={turnMenu.y}
-            above={turnMenu.above}
-            onClose={() => setTurnMenu(null)}
-            items={[
-              {
-                // First, and without a confirmation: it is the one thing here
-                // that changes nothing.
-                label: "Copy",
-                onSelect: () => void navigator.clipboard.writeText(turnMenu.text),
-              },
-              ...(turnMenu.copyOnly
-                ? []
-                : [
-                    ...(turns[turnMenu.index]?.role === "assistant" && turnMenu.text
-                      ? [
-                          {
-                            // Asked as a new message, so it reads in the
-                            // conversation like anything else that was said.
-                            label: turnMenu.selected ? "Expand on this part" : "Expand on that",
-                            onSelect: () =>
-                              void sendText(
-                                turnMenu.selected
-                                  ? `Expand on this part of your answer: "${turnMenu.selected}"`
-                                  : turnMenu.index === turns.length - 1
-                                    ? "Expand on that."
-                                    : `Expand on this answer you gave earlier: "${turnMenu.text}"`,
-                                false,
-                                undefined,
-                                false,
-                                false,
-                              ),
-                          },
-                        ]
-                      : []),
-                    {
-                      // Useful for a long answer half-heard in a call, and the
-                      // only way to hear one again at all.
-                      label: "Read it aloud",
-                      onSelect: () => readTurn(turnMenu.index, turnMenu.text),
-                    },
-                    {
-                      label: "Delete this message",
-                      danger: true,
-                      onSelect: () => setTurnAction({ index: turnMenu.index, kind: "delete" }),
-                    },
-                    ...(turnMenu.index < turns.length - 1
-                      ? [
-                          {
-                            label: "Go back to before this message",
-                            onSelect: () =>
-                              setTurnAction({ index: turnMenu.index, kind: "rewind" as const }),
-                          },
-                        ]
-                      : []),
-                  ]),
-            ]}
-          />
-        )}
-
-        {turnAction && (
-          <Confirm
-            title={
-              turnAction.kind === "delete"
-                ? "Delete this message?"
-                : "Go back to before this message? Everything said after it goes too."
-            }
-            danger
-            onConfirm={() => void confirmTurnAction()}
-            onCancel={() => setTurnAction(null)}
-          />
-        )}
-
-        <div ref={endRef} />
-      </div>
-
-      <div className="composer">
-        {turns.length === 0 && (
-          // Before anything is said, the folder is the decision — shown large,
-          // above the box. Once the conversation is under way it steps aside
-          // to the bar below, next to Speak.
-          <button
-            className="folder-banner"
-            style={{ "--folder-color": folderColor(folderName) } as React.CSSProperties}
-            onClick={() => setPickingFolder(true)}
-          >
-            <FolderMark name={folderName} id={folderId} size={20} />
-            <span className="folder-banner-text">
-              <span className="folder-banner-label">This conversation goes in</span>
-              <span className="folder-banner-name">{folderName}</span>
-            </span>
-            <span className="folder-banner-change">Change</span>
-          </button>
-        )}
-        <div className="composer-box">
-        <textarea
-          ref={inputRef}
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={onKeyDown}
-          placeholder={
-            provider
-              ? tr("chat_placeholder_ready")
-              : modelChecked
-                ? tr("chat_placeholder_offline")
-                : tr("chat_placeholder_connecting")
-          }
-          rows={1}
-          autoFocus
-        />
-        <div className="bar">
-          {/* Outside a call, dictation fills the box and never sends: the user
-              edits before anything becomes a turn, which keeps a misheard word
-              from becoming a quote that looks authoritative. In a call there is
-              nowhere to edit, so `heard` sends after a pause instead. */}
-          <Mic
-            onPhrase={heard}
-            onSpeaking={setHearing}
-            disabled={streaming}
-            timeoutSeconds={micTimeout}
-            onTimeoutChange={(secs) => {
-              setMicTimeout(secs);
-              void patchSetting({ mic_timeout_seconds: secs });
-            }}
-          />
-          {!callMode && (
-            <button
-              className={voiceSetting ? "icon-btn on" : "icon-btn"}
-              data-tip={voiceSetting ? tr("voice_button_on") : tr("voice_button_off")}
-              onClick={toggleVoice}
-            >
-              <IconSpeaker />
-            </button>
-          )}
-
-          {turns.length > 0 && (
-            <button
-              className="btn folder-btn"
-              style={{ "--folder-color": folderColor(folderName) } as React.CSSProperties}
-              onClick={() => setPickingFolder(true)}
-              data-tip="Where this conversation is filed"
-            >
-              <FolderMark name={folderName} id={folderId} />
-              {folderName}
-            </button>
-          )}
-        
-          <span className="spacer" />
-
-          {streaming ? (
-            <button
-              className="btn grow"
-              data-tip="Stop and keep what has arrived"
-              onClick={() => void stopGeneration().catch(() => {})}
-            >
-              <IconStop />
-              <span className="btn-label">Stop</span>
-            </button>
-          ) : (
-            <button
-              className="btn btn-send grow"
-              onClick={() => void send()}
-              disabled={!draft.trim()}
-              data-tip={tr("chat_send_tip")}
-            >
-              <IconSend />
-              <span className="btn-label">Send</span>
-            </button>
-          )}
-          {turns.length > 0 && (
-            <button
-              className="btn"
-              data-tip="Start a new conversation — this one stays in the rail"
-              onClick={() => void startNew()}
-              disabled={streaming || ending}
-            >
-              New
-            </button>
-          )}
-          {turns.length > 0 && (
-            <button
-              className={ending ? "btn busy" : "btn"}
-              onClick={done}
-              disabled={streaming || ending}
-              aria-busy={ending}
-            >
-              {ending && <span className="spinner" aria-hidden="true" />}
-              {ending ? "Saving…" : "Done"}
-            </button>
-          )}
-        </div>
-        </div>
-      </div>
-      </div>
-      {/* Talking to a folder means its conversations are right here — read one
-          whole, or pick one up and continue it where it left off.
-
-          The handle lives on the edge the rail comes from, rather than as one
-          more icon in the composer bar: it is about the side of the screen,
-          not about the message being written, and it points the way the panel
-          will move. Advanced mode keeps this list in its own right-hand panel
-          instead, so the handle only exists in the one-place-at-a-time
-          layout. */}
-      {layout === "simple" && (
-        <button
-          className={railOpen ? "rail-handle open" : "rail-handle"}
-          data-tip={railOpen ? "Hide this folder's conversations" : "Conversations in this folder"}
-          onClick={() => setRailOpen((v) => !v)}
+      {centerPlace === null ? chatPane : null}
+      {layout !== "simple" && panelDrag && (
+        <div
+          className={`ws-drop ws-drop-center${panelDrag.over === "center" ? " over" : ""}`}
+          aria-hidden="true"
         >
-          <IconChevron />
-        </button>
+          {panelDrag.over === "center"
+            ? `Put ${PLACE_NAMES[panelDrag.kind]} in the middle`
+            : "Drop to show in the middle"}
+        </div>
       )}
-      {layout === "simple" && railOpen && (
-        <ConversationsRail
-                  folder={folderId}
-                  action={readButton}
-                  version={railVersion}
-                  onContinue={(id) => void resume(id)}
-                />
-      )}
-      </div>
 
         </div>
 
@@ -2775,7 +3300,7 @@ export default function App() {
             sidePanel("right")
           ) : (
             <div className="ws-body">
-              <Ideas folder={folderId} onContinue={(id) => void resume(id)} />
+              <Ideas folder={folderId} current={resumed?.id ?? null} />
             </div>
           )}
         </aside>
@@ -2786,11 +3311,15 @@ export default function App() {
       {pickingFolder && (
         <FolderPicker
           current={folderId}
+          anchor={folderAnchor}
           onPick={(id) => {
             setFolderId(id);
             void setCurrentFolder(id);
           }}
-          onClose={() => setPickingFolder(false)}
+          onClose={() => {
+            setPickingFolder(false);
+            setFolderAnchor(null);
+          }}
         />
       )}
 
@@ -2805,7 +3334,9 @@ export default function App() {
           onChanged={() => void extractionProgress().then(setDigesting)}
           onDigest={() => {
             setDigestBusy(true);
-            void extractNow(folderId).finally(() => setDigestBusy(false));
+            void fileTalksForDigest()
+              .then(() => extractNow(folderId))
+              .finally(() => setDigestBusy(false));
           }}
         />
       )}
@@ -2859,25 +3390,8 @@ export default function App() {
         />
       )}
 
-      {/* Map and Ideas as popups over a darkened app — the advanced layout's
-          version of the two tabs, for looking something up without leaving
-          the conversation. A file opened from inside stacks above at greater
-          depth, so going back is closing, not navigating. */}
-      {popup && popup !== "archive" && popup !== "trash" && (
-        <Sheet onClose={() => setPopup(null)}>
-          <div className="sheet-head">
-            <h2 className="sheet-title">
-              {popup === "map" ? "The map" : PLACE_NAMES[popup]}
-            </h2>
-            <button className="icon-btn" data-tip="Close" onClick={() => setPopup(null)}>
-              <IconClose />
-            </button>
-          </div>
-          <div className="sheet-body">
-            <Boundary what={PLACE_NAMES[popup]}>{renderPlace(popup, false)}</Boundary>
-          </div>
-        </Sheet>
-      )}
+      {/* The bins keep their windows: Archive and Trash are looked into, not
+          worked in, and should not displace the conversation. */}
 
       {showCredits && credits && <Credits credits={credits} onClose={() => setShowCredits(false)} />}
       {layout === "classic" && <ClassicTour sides={sides} />}
@@ -2922,6 +3436,18 @@ export default function App() {
           it used to slide in beside the conversation and could end up behind
           or cramped in the advanced layout. Whatever was chosen in here is
           the answer now, so closing it rechecks. */}
+      {firstRun && (
+        <FirstRun
+          onDone={(source) => {
+            setFirstRun(false);
+            if (source) {
+              setModelsSource(source);
+              setShowModels(true);
+            }
+          }}
+        />
+      )}
+
       {showModels && (
         <Sheet
           size="mid"
@@ -2945,7 +3471,7 @@ export default function App() {
           </div>
           <div className="sheet-body">
             <Boundary what="The model picker">
-              <Models />
+              <Models initialSource={modelsSource} />
             </Boundary>
           </div>
         </Sheet>
@@ -2979,18 +3505,19 @@ export default function App() {
         >
           {LAYOUT_NAMES[layout]}
         </button>
-        {layout === "classic" && (
+        {provider && <Vitals embedded={false} only="activity" />}
+        {
           <button
-            className="status-icon"
-            data-tip="Debug log — what the model is sending back"
-            onClick={() => setShowWire(true)}
+            className={wireFlash ? "status-icon flashing" : "status-icon"}
+            data-tip={readTrouble ? troubleLine(readTrouble) : "Debug log — what the model is sending back"}
+            onClick={openWire}
           >
             <IconPulse />
           </button>
-        )}
-        {layout === "classic" && creditButton("status-icon")}
+        }
+        {creditButton("status-icon")}
         {provider && (
-          <Vitals embedded={provider.kind === "embedded"} onChanged={() => void recheck()} />
+          <Vitals only="run" embedded={provider.kind === "embedded"} onChanged={() => void recheck()} />
         )}
         {!digesting?.running && digesting?.last && readCost(digesting.last) && (
           <span className="read-cost" data-tip="What the last read cost, as the provider reported it">
@@ -2998,6 +3525,15 @@ export default function App() {
           </span>
         )}
         <span className="spacer" />
+        {readTrouble && (
+          <button
+            className="status-error read-trouble"
+            data-tip="Open the debug log"
+            onClick={openWire}
+          >
+            {troubleLine(readTrouble)}
+          </button>
+        )}
         {error && (
           <span className="status-error" style={{ color: "var(--danger)" }}>
             {wantsReasoning(error) ? REASONING_REFUSED : error}
@@ -3013,3 +3549,90 @@ export default function App() {
     </main>
   );
 }
+
+/**
+ * Read, in the conversations rail's head, where the folder's name is.
+ *
+ * It reads the conversations listed right under it, so it sits with them
+ * rather than in the top bar a screen away. Running, it shows how far the
+ * queue has got and takes you to the waiting page, which is where a read is
+ * now stopped — a stop is a decision, and it was on the same button as the
+ * one you press to start, one slip away from throwing away a read in flight.
+ *
+ * It keeps its own copy of the progress, because that is the part that moves
+ * twice a second: held in the app's own state, every tick of a byte counter
+ * drew the whole window again, and the app crawled for as long as a digest
+ * ran.
+ */
+const ReadButton = memo(function ReadButton({
+  folderUnread,
+  pending,
+  busy,
+  running,
+  onOpen,
+}: {
+  folderUnread: number;
+  pending: number;
+  busy: boolean;
+  /** What the app knows, so the button is right before its first event. */
+  running: boolean;
+  onOpen: () => void;
+}) {
+  const [prog, setProg] = useState<ExtractionProgress | null>(null);
+  useEffect(() => {
+    void extractionProgress().then(setProg).catch(() => {});
+    const p = onExtractionProgress(setProg);
+    return () => {
+      void p.then((un) => un());
+    };
+  }, []);
+  const r = prog?.running ?? null;
+  const live = r !== null || (running && prog === null);
+  /**
+   * How much of the queue is behind us.
+   *
+   * Conversations finished, and nothing else. It used to add a quarter for
+   * each phase of the one in progress, which put the bar at 25% for the whole
+   * of a two-minute read and then jumped — a number that moves when nothing
+   * happened and sits still while everything does. How long one takes is not
+   * knowable in advance; how many are left is exact.
+   */
+  const pct = r && r.total > 0 ? Math.round((Math.max(0, r.index - 1) / r.total) * 100) : null;
+  return (
+    <button
+      className={live ? "digest-btn running" : "digest-btn"}
+      disabled={busy}
+      data-tip={
+        live
+          ? "See what is being read — and stop it there"
+          : folderUnread === 0 && pending > 0
+            ? `Nothing waiting here — ${pending} waiting in other folders`
+            : "Read the conversations waiting here for ideas"
+      }
+      // Reading is confirmed on the waiting page before a model spends
+      // minutes on it, and stopped from the same page once it has.
+      onClick={onOpen}
+    >
+      {live ? (
+        <>
+          <span className="digest-label">
+            {r && r.total > 1 && `${r.index} of ${r.total} · `}
+            {prog?.stopping
+              ? "stopping…"
+              : r
+                ? (pace(r) ?? PHASE_WORD[r.phase] ?? r.phase)
+                : "reading"}
+          </span>
+          <span className="digest-hover">Open</span>
+          {pct !== null && <span className="digest-fill" style={{ width: `${pct}%` }} />}
+        </>
+      ) : (
+        // The count is this folder's. The queue reads every folder, but a
+        // number beside this folder's name reads as this folder's backlog.
+        <span className="digest-label">
+          {folderUnread > 0 ? `Read (${folderUnread})` : "Read"}
+        </span>
+      )}
+    </button>
+  );
+});

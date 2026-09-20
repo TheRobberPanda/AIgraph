@@ -2,6 +2,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    // Started by an agent as an MCP server: stdin/stdout, no window.
+    if std::env::args().any(|a| a == "--mcp") {
+        if let Err(e) = aigraph_lib::mcp::serve() {
+            eprintln!("aigraph mcp: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     // WebKitGTK's DMA-BUF renderer paints nothing on a good many Linux setups —
     // the window comes up, the page loads, and every pixel stays the toolkit's
     // default grey. It looks exactly like a crash, which is how it cost an

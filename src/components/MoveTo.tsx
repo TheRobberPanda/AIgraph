@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createFolder, listFolders, moveSession, type Folder } from "../lib/folders";
 
 /**
@@ -29,6 +29,9 @@ export default function MoveTo({
   const ids = sessionIds ?? (sessionId !== undefined ? [sessionId] : []);
   const [folders, setFolders] = useState<Folder[]>([]);
   const [query, setQuery] = useState("");
+  // Only a press that started on the wash closes it; releasing a drag or a
+  // text selection out there does not.
+  const downOnWash = useRef(false);
   const [newName, setNewName] = useState("");
   const [error, setError] = useState<string | null>(null);
 
@@ -75,7 +78,13 @@ export default function MoveTo({
   );
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
+    <div
+      className="modal-overlay"
+      onMouseDown={(e) => { downOnWash.current = e.target === e.currentTarget; }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget && downOnWash.current) onClose();
+      }}
+    >
       <div className="modal folder-modal" onClick={(e) => e.stopPropagation()}>
         <h2 className="section">
           {title ??

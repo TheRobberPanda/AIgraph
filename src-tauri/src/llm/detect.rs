@@ -9,7 +9,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::anthropic::{Anthropic as AnthropicProvider, SUGGESTED as ANTHROPIC_MODELS};
-use super::claude_cli::ClaudeCli;
+use super::claude_cli::{ClaudeCli, Cli};
 use super::ollama::{Ollama, DEFAULT_HOST as OLLAMA_HOST};
 use super::openai_compat::{ModelInfo, ModelKind, OpenAiCompat, LM_STUDIO_HOST};
 use super::{ChatProvider, IdeaExtractor};
@@ -29,6 +29,10 @@ pub enum LocalKind {
     Embedded,
     Anthropic,
     ClaudeCli,
+    /// OpenAI's `codex` CLI, on a ChatGPT plan.
+    Codex,
+    /// Google's `gemini` CLI.
+    GeminiCli,
     /// One key, most of the models there are. Speaks the OpenAI API, so it is
     /// `OpenAiCompat` pointed somewhere else rather than a provider of its own.
     OpenRouter,
@@ -42,13 +46,22 @@ impl LocalKind {
             LocalKind::Embedded => "In the app",
             LocalKind::Anthropic => "Anthropic",
             LocalKind::ClaudeCli => "Claude CLI",
+            LocalKind::Codex => "Codex CLI",
+            LocalKind::GeminiCli => "Gemini CLI",
             LocalKind::OpenRouter => "OpenRouter",
         }
     }
 
     /// Does using this send your thinking off the machine?
     pub fn is_remote(self) -> bool {
-        matches!(self, LocalKind::Anthropic | LocalKind::ClaudeCli | LocalKind::OpenRouter)
+        matches!(
+            self,
+            LocalKind::Anthropic
+                | LocalKind::ClaudeCli
+                | LocalKind::Codex
+                | LocalKind::GeminiCli
+                | LocalKind::OpenRouter
+        )
     }
 }
 
@@ -230,21 +243,21 @@ pub async fn probe_local() -> Vec<Detected> {
         })
     };
 
-    let claude_cli = async {
-        // Off the async thread and bounded: it runs a process, and a slow one
-        // held every other probe in this join up with it.
+    // Off the async thread and bounded: it runs a process, and a slow one
+    // held every other probe in this join up with it.
+    let cli = |kind: LocalKind, which: Cli, models: &'static [&'static str]| async move {
         let there = tokio::time::timeout(
             REMOTE_LIST_TIMEOUT,
-            tokio::task::spawn_blocking(ClaudeCli::is_available),
+            tokio::task::spawn_blocking(move || ClaudeCli::has(which)),
         )
         .await;
         if !matches!(there, Ok(Ok(true))) {
             return None;
         }
         Some(Detected {
-            kind: LocalKind::ClaudeCli,
+            kind,
             host: String::new(),
-            models: ANTHROPIC_MODELS
+            models: models
                 .iter()
                 .map(|id| ModelInfo {
                     id: id.to_string(),
@@ -255,6 +268,10 @@ pub async fn probe_local() -> Vec<Detected> {
                 .collect(),
         })
     };
+    let claude_cli = cli(LocalKind::ClaudeCli, Cli::Claude, ANTHROPIC_MODELS);
+    // "default" is the CLI's own choice, whatever the account allows.
+    let codex = cli(LocalKind::Codex, Cli::Codex, &["default"]);
+    let gemini = cli(LocalKind::GeminiCli, Cli::Gemini, &["default"]);
 
     // Each probe bounded, so no one of them can leave the picker searching.
     let (e, a, b, c, d, f) = tokio::join!(
@@ -265,6 +282,10 @@ pub async fn probe_local() -> Vec<Detected> {
         async { tokio::time::timeout(PROBE_TIMEOUT, claude_cli).await.ok().flatten() },
         async { tokio::time::timeout(PROBE_TIMEOUT, openrouter).await.ok().flatten() },
     );
+    let (g, h) = tokio::join!(
+        async { tokio::time::timeout(PROBE_TIMEOUT, codex).await.ok().flatten() },
+        async { tokio::time::timeout(PROBE_TIMEOUT, gemini).await.ok().flatten() },
+    );
     // Servers with nothing usable are kept in the list so the UI can say
     // "running, but load a model" instead of "not found", which would send the
     // user hunting the wrong problem.
@@ -273,7 +294,7 @@ pub async fn probe_local() -> Vec<Detected> {
     // "the first usable one" therefore prefers it — which is the right default:
     // it is the one the app is responsible for and the one that needs nothing
     // else installed.
-    [e, a, b, c, d, f].into_iter().flatten().collect()
+    [e, a, b, c, d, f, g, h].into_iter().flatten().collect()
 }
 
 /// Build a chat provider.
@@ -286,8 +307,8 @@ pub fn chat_provider(kind: LocalKind, host: &str, model: &str) -> Arc<dyn ChatPr
             crate::secrets::get(crate::secrets::ANTHROPIC).unwrap_or_default(),
             model,
         )),
-        LocalKind::ClaudeCli => {
-            Arc::new(ClaudeCli::new((!model.is_empty()).then(|| model.to_string())))
+        LocalKind::ClaudeCli | LocalKind::Codex | LocalKind::GeminiCli => {
+            Arc::new(agent_cli(kind, model))
         }
         LocalKind::OpenRouter => Arc::new(OpenAiCompat::new(
             OPENROUTER_HOST,
@@ -309,8 +330,8 @@ pub fn extractor(kind: LocalKind, host: &str, model: &str) -> Arc<dyn IdeaExtrac
             crate::secrets::get(crate::secrets::ANTHROPIC).unwrap_or_default(),
             model,
         )),
-        LocalKind::ClaudeCli => {
-            Arc::new(ClaudeCli::new((!model.is_empty()).then(|| model.to_string())))
+        LocalKind::ClaudeCli | LocalKind::Codex | LocalKind::GeminiCli => {
+            Arc::new(agent_cli(kind, model))
         }
         LocalKind::OpenRouter => Arc::new(OpenAiCompat::new(
             OPENROUTER_HOST,
@@ -319,4 +340,14 @@ pub fn extractor(kind: LocalKind, host: &str, model: &str) -> Arc<dyn IdeaExtrac
             "openrouter",
         )),
     }
+}
+
+/// The agent CLI behind a kind, for the three that shell out to one.
+fn agent_cli(kind: LocalKind, model: &str) -> ClaudeCli {
+    let cli = match kind {
+        LocalKind::Codex => Cli::Codex,
+        LocalKind::GeminiCli => Cli::Gemini,
+        _ => Cli::Claude,
+    };
+    ClaudeCli::of(cli, (!model.is_empty() && model != "default").then(|| model.to_string()))
 }

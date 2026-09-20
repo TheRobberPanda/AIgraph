@@ -291,7 +291,7 @@ export default function Settings() {
               The map
             </Section>
             <div className="row">
-              {MAP_STYLES.map((m) => (
+              {MAP_STYLES.filter((m) => !m.hidden).map((m) => (
                 <button
                   key={m.value}
                   className={s.map_style === m.value ? "btn on" : "btn"}
@@ -367,8 +367,8 @@ export default function Settings() {
                 ref={scaleRef}
                 type="range"
                 className="scale-slider"
-                min={85}
-                max={160}
+                min={70}
+                max={130}
                 step={5}
                 value={s.ui_scale}
                 onChange={(e) => {
@@ -398,12 +398,12 @@ export default function Settings() {
             <Section
               hint={
                 <>
-                  In the advanced layout: which side the conversations sit on.
+                  In the Tryptich layout: which side the conversations sit on.
                   Make takes the other side; the thinking stays in the middle.
                 </>
               }
             >
-              Advanced layout sides
+              Tryptich layout sides
             </Section>
             <div className="row">
               <button
@@ -591,6 +591,24 @@ export default function Settings() {
                 onClick={() => void update({ helper: s.helper === false })}
               >
                 {s.helper !== false ? "On" : "Off"}
+              </button>
+            </div>
+            <Section
+              hint={
+                <>
+                  Talks with Bubik stay out of the digest unless this is on.
+                  Each one is read once.
+                </>
+              }
+            >
+              Read talks with Bubik
+            </Section>
+            <div className="row">
+              <button
+                className={s.digest_talks ? "btn on" : "btn"}
+                onClick={() => void update({ digest_talks: !s.digest_talks })}
+              >
+                {s.digest_talks ? "On" : "Off"}
               </button>
             </div>
             <Section

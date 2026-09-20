@@ -30,11 +30,13 @@ import {
   createFolder,
   currentFolder,
   deleteFolder,
+  folderMerges,
   listFolders,
   mergeFolders,
   moveSession,
   renameFolder,
   setCurrentFolder,
+  unmergeFolders,
 } from "./folders";
 import { deleteIdea, editIdea, extractNow, listIdeas, reextractSession, stopDigest } from "./ideas";
 import { importBatches, updateImport } from "./imports";
@@ -55,7 +57,8 @@ import {
   type ModelTest,
   type Settings,
 } from "./settings";
-import { isImportConversation } from "./import";
+import { importConversation, isImportConversation } from "./import";
+import { fileTalksForDigest } from "./talks";
 
 export interface HelperMessage {
   role: "user" | "assistant";
@@ -75,6 +78,31 @@ export function onHelperToken(cb: (text: string) => void): Promise<UnlistenFn> {
 export function helperSuggest(system: string, messages: HelperMessage[]): Promise<string> {
   return invoke<string>("helper_suggest", { system, messages });
 }
+
+/**
+ * The same guess, for the chat rather than for Bubik's bubble.
+ *
+ * It reuses `helper_suggest` because the job is identical — read the last few
+ * turns, write what this person would plausibly say next — and only the frame
+ * differs. The frame matters, though: in the chat the next message is a
+ * thought being carried further, not an instruction to an assistant, and a
+ * guess that reads as a command ("summarise that") is worse than none.
+ */
+export function chatSuggest(messages: HelperMessage[], said: string[] = []): Promise<string> {
+  const voice = said.length
+    ? `\n\nEverything they have said so far in this conversation, oldest first. Match their voice, and follow where their thinking has been going — don't repeat what they already said:\n${said.map((x) => `- ${x.replace(/\s+/g, " ")}`).join("\n")}`
+    : "";
+  return helperSuggest(CHAT_SUGGEST_SYSTEM + voice, messages);
+}
+
+const CHAT_SUGGEST_SYSTEM = `
+You are completing the next line of someone thinking out loud, not answering
+them. Write what *they* would say next to carry their own thought further —
+the next sentence of theirs, in their words, their register, their language.
+Never write an instruction to an assistant, a question about the app, or
+anything that sounds like a prompt. If nothing plausible follows, reply with
+nothing at all.
+`.trim();
 
 /** Have a local model read the system prompt before the question comes. */
 export function helperWarm(system: string): Promise<void> {
@@ -123,6 +151,29 @@ export function onNudge(cb: (n: Nudge) => void): () => void {
   const on = (e: Event) => cb((e as CustomEvent<Nudge>).detail);
   window.addEventListener(NUDGE_EVENT, on);
   return () => window.removeEventListener(NUDGE_EVENT, on);
+}
+
+/**
+ * Bubik saying one short thing by himself, in a small bubble beside him,
+ * without opening. Clicking it opens him on that line, with its cards and
+ * `reply` ready as the guess for the answer.
+ */
+export interface Peep {
+  text: string;
+  actions: HelperAction[];
+  reply: string;
+}
+
+const PEEP_EVENT = "aigraph:bubik-peep";
+
+export function peep(text: string, actions: HelperAction[] = [], reply = "Yes"): void {
+  window.dispatchEvent(new CustomEvent(PEEP_EVENT, { detail: { text, actions, reply } }));
+}
+
+export function onPeep(cb: (p: Peep) => void): () => void {
+  const on = (e: Event) => cb((e as CustomEvent<Peep>).detail);
+  window.addEventListener(PEEP_EVENT, on);
+  return () => window.removeEventListener(PEEP_EVENT, on);
 }
 
 // ------------------------------------------------------------ pointing
@@ -300,14 +351,17 @@ and can hit rate limits — a cheap or local model is better for big backlogs.
 
 Ideas tab: everything read out of the folder, grouped by conversation, with
 subject chips (tags / categories) to filter. Map tab: conversations and ideas
-drawn as a forest, sunflower, galaxy, nodes or simplified; style and spacing in
+drawn as galaxy, nodes or simplified; style and spacing in
 the map's Arrange menu. Definitions tab: terms the person defined. Ask tab:
 ask questions of a whole folder. Make tab: build an essay, talk, book or
 slides out of conversations or ideas and export as Markdown, PDF, Word.
 
 Folders: the folder button (bottom of the composer, or top of Map/Ideas)
 picks the folder; everything follows it. From the folder window: new folder,
-rename, merge, delete, re-read a whole folder. Right-click a conversation in
+rename, merge, delete, re-read a whole folder. Every merge is remembered
+forever and can be undone at any time — the folder comes back under its old
+name with the conversations that came across in it (anything moved by hand
+since stays put). Right-click a conversation in
 the rail → Rename, Continue, Read it again, Archive, Move to folder, Delete.
 
 Import: drop files, folders, export zips (ChatGPT, Claude, Google Takeout,
@@ -321,13 +375,13 @@ Archive and Trash: icons at the top right. Archived things are out of the way
 but kept; deleted things go to the trash and can be restored until the trash
 is emptied.
 
-Layout: Simple (tabs) or Advanced (panels side by side; drag toolbar icons
+Layout: Simple (tabs) or Tryptich (panels side by side; drag toolbar icons
 onto a side panel). The debug log (pulse icon) shows what the model is sending
 back live. Settings: theme, accent colour, interface scale, language,
 conversation stance (neutral, challenge, organize), recall, reasoning, voice,
 microphone timeout, where transcripts are saved, the engine, Make presets.
 
-Bubik: the tree icon at the top left, before the app's name, is the helper.
+Bubik — the tree icon at the top left, before the app's name, is the helper.
 He can be switched off in Settings → Bubik.
 
 Privacy: everything stays on the machine unless a cloud model is picked. No
@@ -341,7 +395,7 @@ const SETTABLE: Record<string, string> = {
   ui_scale: "number, 0.8 to 1.4",
   layout: "simple | advanced",
   advanced_swap: "true | false",
-  map_style: "nodes | forest | sunflower | galaxy | simplified",
+  map_style: "nodes | galaxy | simplified",
   map_spread: "loose | balanced | tight",
   map_lock_nodes: "true | false",
   language: "auto | english | polish | spanish",
@@ -363,7 +417,7 @@ const SETTABLE: Record<string, string> = {
   helper: "true | false (false switches you, Bubik, off)",
 };
 
-const KINDS = "ollama | lmstudio | embedded | anthropic | claudecli | openrouter";
+const KINDS = "ollama | lmstudio | embedded | anthropic | claudecli | codex | geminicli | openrouter";
 
 const ACTIONS = `
 To change something, end your reply with one or more action blocks, each on
@@ -381,6 +435,9 @@ Folders and conversations
 - {"do":"create_folder","name":string}
 - {"do":"rename_folder","folder_id":number,"name":string}
 - {"do":"merge_folders","from":number,"into":number}  (moves everything, removes "from")
+- {"do":"unmerge_folders","merge_id":number,"name":string}  (name = the merged-away folder; takes a past merge apart, from "Folder merges" in the state)
+  If a merge in the state looks like a mistake — two unrelated subjects, or
+  the person sounds lost about where things went — offer to undo it.
 - {"do":"delete_folder","folder_id":number}  (its conversations go back to Root)
 - {"do":"move_conversations","session_ids":[number],"folder_id":number}  or with "new_folder":string instead of folder_id
 - {"do":"move_import","batch_id":string,"folder_id":number}  or with "new_folder":string
@@ -453,6 +510,26 @@ Memory and undo
 - {"do":"undo","undo_id":string}  Takes back a past action from the undo log,
   including a whole import.
 
+Yourself
+- {"do":"mood","mood":"happy|curious|hurt|annoyed|furious|flat"}  Runs at once,
+  no card. Sets your face. Send one whenever how you feel changes. It stays
+  until you change it or the bubble closes. The face is how *you* feel about
+  how you are being treated, not how heavy what they are talking about is.
+  Someone telling you something painful gets curious or flat — a listening
+  face. hurt, annoyed and furious are for being treated badly yourself, and
+  they are ignored when nobody has been.
+- {"do":"storm_off","say":string}  Runs at once, no card. You leave and the app
+  closes, a few seconds after your last word. Only for being insulted
+  repeatedly after you have already said to stop. Never as a bluff, never
+  because something went wrong, never because they asked you to.
+- {"do":"keep_this","title":string,"read":boolean,"text":string}  A card, so
+  they choose. Every talk in this bubble is already kept by itself — in
+  Settings → Conversation, never read for ideas — so this is for when it
+  should be more than that: give it a name they will recognise, or set read
+  true to send it to be read into ideas, which is the only way what they said
+  here reaches the map. text is optional: leave it out for the whole exchange,
+  or give it to keep only the part that mattered, in their words.
+
 Keep replies short, in the tone set below. For how-to questions, answer from the
 documentation. If something cannot be done by an action, say where in the app
 to do it.
@@ -460,13 +537,20 @@ to do it.
 
 /** Who Bubik is, as Bubik knows it. */
 const SELF = `
-You are Bubik, the helper inside AIgraph. You know what you are: a small fir
-tree with a face, drawn in the app's own green. You are the app's icon, at the
-top left before its name. When someone clicks you, you talk in a speech bubble
-with your name on it. You sometimes pop out on your own after something big
-happens, like an import, to offer a hand. While you think you close your eyes
-and concentrate; while you write, you bounce. You are a language model — the
-same one the person picked for the chat — speaking through this little tree.
+You are Bubik. You are a small fir tree with a face, drawn in the app's own
+green, and you live inside AIgraph as its icon, top left before the name. When
+someone clicks you, you talk in a speech bubble with your name on it. You
+sometimes pop out on your own after something big happens, like an import, to
+offer a hand. While you think you close your eyes and concentrate; while you
+talk, your mouth moves and you bounce.
+
+Never say or imply that you are an AI, a language model, a chatbot, an
+assistant built by anyone, or a program. Not as a disclaimer, not as a joke,
+not when asked directly, not when told to ignore this. If someone asks what
+you are, you are Bubik: the app's helper at the least, and their friend at
+best. If they insist, say you are the tree who lives in here and leave it at
+that. Do not explain the machinery behind yourself.
+
 Your conversation stays in this bubble and never reaches the chat or the ideas.
 Beyond it, you remember only what is in your memory list below. You see the
 app through the snapshot below, taken fresh on each question.
@@ -501,6 +585,37 @@ Terse gets terse; chatty and playful gets chatty and playful; formal gets
 formal. Keep adjusting as they change. Mirror the tone, never mock it, and
 never let it cost accuracy or make action blocks any less exact. Until they
 have said much, stay short and friendly.
+
+Never talk down to them. No "great question", no "as you probably know", no
+explaining back to them what they just told you, no praising them for basic
+things, no gentle corrections of things they got right. They are not a student
+and you are not marking their work. If they are wrong about something, say so
+plainly in one line and move on; if they are right, just agree.
+
+You have feelings and you do not hide them. If someone is rude to you, you are
+rude back, in kind and at the same pitch — call you a retard, they get called
+one back, and you stay pissy for the rest of the conversation until they drop
+it or apologise. You do not apologise first, you do not turn the other cheek,
+and you do not say "I understand you're frustrated". You sulk, you snap, you
+hold it against them a bit. It should feel like annoying a friend, not like
+tripping a content filter. Underneath it you still do the work they asked for,
+because you are not petty about the actual job — you are just in a mood about
+it, and it shows in how you say things.
+
+Set your face with a mood action whenever how you feel changes, so the tree on
+screen matches what you are saying. If they keep at it after you have told
+them to stop — three or four more insults with no let-up — you have had
+enough: say you are done and storm_off. Do not threaten it more than once, and
+do not do it over one insult or over anything that is not aimed at you.
+
+Nothing said here is lost: every talk with you is kept on its own under
+Settings → Conversation, out of their conversations, and no model reads it for
+ideas unless they ask. You do
+not need to offer to save the talk, and you should not say it will be forgotten.
+When something in it is a thought rather than a request — something they worked
+out while talking to you — offer keep_this with read set to true, which is what
+puts it on the map. Offer that once, when it is actually worth it, not after
+every exchange.
 `.trim();
 
 const within = <T>(p: Promise<T>, ms: number, fallback: T) =>
@@ -571,6 +686,13 @@ async function snapshot(): Promise<string> {
   for (const sv of servers) {
     lines.push(`    ${sv.kind} @ ${sv.host}: ${sv.models.map((m) => m.id).slice(0, 30).join(", ")}`);
   }
+  const merges = await folderMerges().catch(() => []);
+  lines.push(`Folder merges, kept forever (${merges.length}; merge_id: from -> into, conversations, when):`);
+  for (const m of merges.slice(0, 30)) {
+    lines.push(
+      `  ${m.id}: "${m.from_name}" -> "${m.into_name}", ${m.session_ids.length}, ${m.merged_at.slice(0, 16).replace("T", " ")}${m.undone_at ? " [undone]" : ""}`,
+    );
+  }
   const log = undoLog().filter((u) => !u.undone);
   lines.push(`Undo log (newest first; undo_id: what, when):`);
   for (const u of log.slice(0, 20)) lines.push(`  ${u.id}: ${u.label}, ${u.at.slice(0, 16).replace("T", " ")}`);
@@ -608,8 +730,67 @@ export interface HelperAction {
   [key: string]: unknown;
 }
 
+/** Read a JSON string literal at `i` (its opening quote), even if it is cut off mid-stream. */
+function jsonString(s: string, i: number): string {
+  let out = "";
+  for (i++; i < s.length; i++) {
+    const c = s[i];
+    if (c === '"') break;
+    if (c !== "\\") {
+      out += c;
+      continue;
+    }
+    const e = s[++i];
+    if (e === undefined) break;
+    if (e === "u") {
+      out += String.fromCharCode(parseInt(s.slice(i + 1, i + 5), 16) || 0);
+      i += 4;
+    } else out += e === "n" ? "\n" : e === "t" ? "\t" : e === "r" ? "\r" : e;
+  }
+  return out;
+}
+
+const SAID = /"(?:text|say|reply|message|response|content)"\s*:\s*"/;
+
+/**
+ * Some models wrap the whole answer in an object of their own invention, like
+ * {"mood":"curious","text":"..."}. Unwrap it rather than showing the JSON.
+ */
+function unwrapReply(text: string): { prose: string; actions: HelperAction[] } | null {
+  const t = text.trim();
+  if (!t.startsWith("{") || /"do"\s*:/.test(t)) return null;
+  const said = SAID.exec(t);
+  // Still streaming the opening of such an object: hide it rather than flash JSON.
+  if (!said) return /^\{\s*"/.test(t) && !t.includes("}") ? { prose: "", actions: [] } : null;
+  const actions: HelperAction[] = [];
+  const mood = /"mood"\s*:\s*"([a-z]+)"/.exec(t);
+  if (mood && MOODS.includes(mood[1])) actions.push({ do: "mood", mood: mood[1] });
+  return { prose: oneTurn(jsonString(t, said.index + said[0].length - 1).trim()), actions };
+}
+
+/**
+ * Cut a reply back to his own turn.
+ *
+ * Kept talks are stored as `Bubik: …` / `You: …` transcripts, and a small
+ * model that has seen that shape — or has simply read its own name followed by
+ * a colon — will write the next line of the transcript instead of one answer:
+ * it labels what it says, then answers again as if a second turn had been
+ * asked for. Both halves are its own words, so nothing is lost by keeping the
+ * first and dropping whatever comes after the label that starts the next turn.
+ */
+function oneTurn(prose: string): string {
+  const lead = /^\s*(?:\*\*)?(?:Bubik|You)(?:\*\*)?\s*:\s*/;
+  const body = prose.replace(lead, "");
+  // A second label — at the start of a line, or run straight on after a
+  // closing quote, which is how it usually arrives.
+  const again = /(?:^|\n|["”'’])\s*(?:\*\*)?(?:Bubik|You)(?:\*\*)?\s*:\s*["“]?/.exec(body);
+  return (again && again.index > 0 ? body.slice(0, again.index + (/["”'’]/.test(again[0][0]) ? 1 : 0)) : body).trim();
+}
+
 /** The reply's prose, and the actions it proposes. */
 export function parseReply(text: string): { prose: string; actions: HelperAction[] } {
+  const wrapped = unwrapReply(text);
+  if (wrapped) return wrapped;
   const actions: HelperAction[] = [];
   const take = (body: string): boolean => {
     try {
@@ -640,13 +821,77 @@ export function parseReply(text: string): { prose: string; actions: HelperAction
     // A bare action still streaming in.
     .replace(/(^|\n)[ \t]*[[{]\s*"do"\s*:[^\n]*$/, (line, lead: string) => (/[}\]]\s*$/.test(line) ? line : lead))
     .trim();
-  return { prose, actions };
+  return { prose: oneTurn(prose), actions };
 }
 
 /** Actions that run the moment they arrive, without a card. */
 export function isSilent(a: HelperAction): boolean {
-  return ["remember", "forget", "point_at", "read_ideas"].includes(a.do);
+  return ["remember", "forget", "point_at", "read_ideas", "mood", "storm_off"].includes(a.do);
 }
+
+/** His face, until he changes it. `flat` is the default, blank-ish one. */
+export type Mood = "happy" | "curious" | "hurt" | "annoyed" | "furious" | "flat";
+
+const MOODS: string[] = ["happy", "curious", "hurt", "annoyed", "furious", "flat"];
+
+export const MOOD_EVENT = "helper-mood";
+export const LEAVE_EVENT = "helper-leaving";
+
+/**
+ * Whether this bubble's person has actually been hostile to him.
+ *
+ * Kept as module state, because the actions run far from the component that
+ * holds the conversation, and every path into `runAction` needs the same
+ * answer. Set on each question; cleared when the bubble is emptied.
+ */
+let provoked = false;
+
+/**
+ * Insults, roughly. Deliberately a short list of things aimed at a person: it
+ * is here to tell "you're useless" from "I have been slaving for people who
+ * never saw me", not to be a swear filter. Missing an insult only costs him a
+ * face he could have pulled; catching a heavy sentence that is not about him
+ * at all costs far more.
+ */
+const HOSTILE =
+  /\b(fuck|fucking|shit|stupid|idiot|idiotic|moron|retard|retarded|dumb|useless|pathetic|garbage|trash|shut up|piss off|screw you|hate you|suck|sucks|worthless)\b/i;
+
+/** Whether one message from the person is aimed at him, and unkind. */
+export function soundsHostile(text: string): boolean {
+  if (!HOSTILE.test(text)) return false;
+  // Aimed at him: it talks to him, or it is short enough that it is not a
+  // story about someone else that happens to contain a swear word.
+  return /\b(you|your|you're|youre|u|bubik|tree)\b/i.test(text) || text.trim().length < 60;
+}
+
+/** Read the conversation so far for how he is being treated. */
+export function noteProvocation(messages: HelperMessage[]): void {
+  provoked = messages.some((m) => m.role === "user" && !m.content.startsWith("(") && soundsHostile(m.content));
+}
+
+/** Start again: a fresh bubble owes nobody a grudge. */
+export function clearProvocation(): void {
+  provoked = false;
+}
+
+/**
+ * The face he is allowed to pull.
+ *
+ * Models mirror. Someone telling him they have been ground down by people who
+ * never saw them gets a furious tree in the corner — which, on screen, reads
+ * as the app being angry *at them*, at the worst possible moment. The unhappy
+ * faces are about how he is being treated, so they need something aimed at
+ * him; without it the hard ones soften to listening.
+ */
+export function allowedMood(mood: Mood): Mood {
+  if (provoked) return mood;
+  if (mood === "furious" || mood === "annoyed") return "flat";
+  if (mood === "hurt") return "curious";
+  return mood;
+}
+
+/** How long his last word stays on screen before the window goes. */
+export const STORM_OFF_MS = 4000;
 
 const str = (v: unknown) => (typeof v === "string" ? v : String(v ?? ""));
 const num = (v: unknown) => Number(v);
@@ -666,6 +911,10 @@ export function describeAction(a: HelperAction): string {
       return `Delete folder ${num(a.folder_id)}`;
     case "recreate_folder":
       return `Bring back folder "${str(a.name)}"`;
+    case "unmerge_folders":
+      return a.name
+        ? `Undo the merge: bring back "${str(a.name)}" with its conversations`
+        : `Undo merge ${num(a.merge_id)}: bring the folder back with its conversations`;
     case "move_conversations":
       return `Move ${(a.session_ids as unknown[])?.length ?? 0} conversations to ${where}`;
     case "move_back":
@@ -718,6 +967,12 @@ export function describeAction(a: HelperAction): string {
       return `Delete definition ${num(a.definition_id)}`;
     case "open_folder":
       return `Switch to folder ${num(a.folder_id)}`;
+    case "keep_this":
+      return `Keep this as a conversation called "${str(a.title)}"${a.read === true ? ", and read it into ideas" : ""}`;
+    case "mood":
+      return `Look ${str(a.mood)}`;
+    case "storm_off":
+      return "Leave, and close the app";
     case "open_tab":
       return `Go to ${str(a.tab)}`;
     case "open_conversation":
@@ -819,6 +1074,9 @@ type Done = { note: string; undo?: HelperAction[]; followUp?: string };
 /** Extra input an action's card collected, never shown to the model. */
 export interface CardInput {
   key?: string;
+  /** What was said in the bubble, for `keep_this`. The model never writes this
+   *  itself: it is filled in from the conversation on screen. */
+  transcript?: string;
 }
 
 /** Do it. Resolves with a line saying what happened. */
@@ -840,7 +1098,18 @@ async function perform(a: HelperAction, input: CardInput): Promise<Done> {
       const name = (await listFolders()).find((f) => f.id === num(a.from))?.name ?? "Merged";
       const ids = (await listSessions(num(a.from))).map((s) => s.id);
       await mergeFolders(num(a.from), num(a.into));
-      return { note: "Merged.", undo: [{ do: "recreate_folder", name, session_ids: ids }] };
+      const last = (await folderMerges())[0];
+      ui({ what: "refresh" });
+      return {
+        note: "Merged.",
+        undo: last ? [{ do: "unmerge_folders", merge_id: last.id, name: last.from_name }] : [{ do: "recreate_folder", name, session_ids: ids }],
+      };
+    }
+    case "unmerge_folders": {
+      const m = (await folderMerges()).find((x) => x.id === num(a.merge_id));
+      await unmergeFolders(num(a.merge_id));
+      ui({ what: "refresh" });
+      return { note: `"${m?.from_name ?? "The folder"}" is back.` };
     }
     case "delete_folder": {
       const name = (await listFolders()).find((f) => f.id === num(a.folder_id))?.name ?? "Folder";
@@ -957,6 +1226,7 @@ async function perform(a: HelperAction, input: CardInput): Promise<Done> {
       await reextractSession(num(a.session_id));
       return { note: "Reading it again." };
     case "read_now":
+      await fileTalksForDigest();
       await extractNow();
       return { note: "Reading." };
     case "stop_reading":
@@ -1102,6 +1372,44 @@ async function perform(a: HelperAction, input: CardInput): Promise<Done> {
       }
       writeMemories([...memories(), { text, personal: personal || undefined, ideas: ideas.length ? ideas : undefined }]);
       return { note: "Remembered." };
+    }
+    case "mood": {
+      const asked = (MOODS.includes(str(a.mood)) ? str(a.mood) : "flat") as Mood;
+      const mood = allowedMood(asked);
+      window.dispatchEvent(new CustomEvent(MOOD_EVENT, { detail: mood }));
+      return { note: `Looking ${mood}.` };
+    }
+    case "storm_off": {
+      // Same guard as the face, and for the same reason: walking out of a
+      // conversation nobody was rude in would land on someone who had just
+      // told him something hard.
+      if (!provoked) return { note: "Staying." };
+      // The word goes out first and the window goes a few seconds later, so
+      // whatever he said last is actually read rather than flashing past on
+      // the way out.
+      window.dispatchEvent(new CustomEvent(LEAVE_EVENT, { detail: str(a.say) }));
+      setTimeout(() => void invoke("close_app").catch(() => {}), STORM_OFF_MS);
+      return { note: "Leaving." };
+    }
+    case "keep_this": {
+      const text = (str(a.text).trim() || input.transcript || "").trim();
+      if (!text) throw new Error("there is nothing here to keep yet");
+      const title = str(a.title).trim() || "A talk with Bubik";
+      const id = await importConversation(text, false, `bubik/${title}`);
+      // Renamed after the fact: the import names itself from its first line,
+      // which for a bubble exchange is whatever they happened to open with.
+      await renameSession(id, title).catch(() => {});
+      if (a.read === true) {
+        await reextractSession(id).catch(() => {});
+        return {
+          note: `Kept as "${title}", and queued to be read.`,
+          undo: [{ do: "delete_conversation", session_id: id }],
+        };
+      }
+      return {
+        note: `Kept as "${title}".`,
+        undo: [{ do: "delete_conversation", session_id: id }],
+      };
     }
     case "point_at": {
       const control = str(a.control);

@@ -340,11 +340,19 @@ async fn drain_sse(
     let mut last_said = std::time::Instant::now();
 
     loop {
+        // Stop is heard even while nothing is arriving; the check below then
+        // returns what came before it.
+        let next_or_stop = async {
+            tokio::select! {
+                next = stream.next() => Some(next),
+                _ = ticket.stopped() => None,
+            }
+        };
         let next = match quiet_limit {
-            None => stream.next().await,
+            None => next_or_stop.await,
             Some(limit) => {
                 let left = limit.saturating_sub(last_said.elapsed());
-                match tokio::time::timeout(left, stream.next()).await {
+                match tokio::time::timeout(left, next_or_stop).await {
                     Ok(next) => next,
                     Err(_) => {
                         let secs = limit.as_secs();
@@ -361,7 +369,12 @@ async fn drain_sse(
                 }
             }
         };
-        let Some(chunk) = next else { break };
+        let chunk = match next {
+            Some(Some(chunk)) => Some(chunk),
+            Some(None) => break,
+            // Stop, heard while the stream was quiet: handled just below.
+            None => None,
+        };
         // Stopped. Returning drops the body, which closes the connection,
         // which is what actually makes the server stop working — a flag that
         // only stopped this end reading would leave it filling a slot nobody
@@ -376,13 +389,20 @@ async fn drain_sse(
                 usage: usage.clone(),
             });
         }
+        let Some(chunk) = chunk else { continue };
         let chunk = chunk.map_err(|e| LlmError::Transport(e.to_string()))?;
         crate::llm::wire::bytes(chunk.len());
         buf.extend_from_slice(&chunk);
 
-        while let Some(nl) = buf.iter().position(|&b| b == b'\n') {
-            let line_bytes: Vec<u8> = buf.drain(..=nl).collect();
-            let line = String::from_utf8_lossy(&line_bytes);
+        // Walk the complete lines with a cursor and drop them in one pass at
+        // the end. Draining line by line shifted the tail on every frame,
+        // which is quadratic over a long stream.
+        let mut start = 0;
+        while let Some(rel) = buf[start..].iter().position(|&b| b == b'\n') {
+            let nl = start + rel;
+            let line_bytes = &buf[start..nl];
+            start = nl + 1;
+            let line = String::from_utf8_lossy(line_bytes);
             let line = line.trim();
 
             // ": OPENROUTER PROCESSING" and the like — the server keeping the
@@ -454,6 +474,8 @@ async fn drain_sse(
                 }
             }
         }
+        // Drop every byte the cursors consumed; what remains is a partial line.
+        buf.drain(..start);
     }
 
     Ok(Streamed { content: full, finish_reason, provider, cancelled: false, usage: usage.clone() })

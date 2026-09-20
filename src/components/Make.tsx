@@ -1,6 +1,6 @@
 import BookWriter from "./BookWriter";
 import Boundary from "./Boundary";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
 import Sheet from "./Sheet";
 import {
@@ -109,8 +109,7 @@ function isUnread(c: { extract_state: string }): boolean {
   return c.extract_state === "pending" || c.extract_state === "extracting";
 }
 
-export default function Make({ folder, compact = false }: { folder: number | null; /** In the advanced layout's narrow panel the titles fold away; simple mode shows them. */ compact?: boolean }) {
-  const [packed, setPacked] = useState<Packed | null>(null);
+function Make({ folder, compact = false }: { folder: number | null; /** In the advanced layout's narrow panel the titles fold away; simple mode shows them. */ compact?: boolean }) {  const [packed, setPacked] = useState<Packed | null>(null);
   const [presets, setPresets] = useState<Preset[]>([]);
   const [folders, setFolders] = useState<Folder[]>([]);
   const [thread, setThread] = useState<Exchange[]>([]);
@@ -183,6 +182,9 @@ export default function Make({ folder, compact = false }: { folder: number | nul
   const [adding, setAdding] = useState(false);
   /** The prompt helper is open: an instruction written from an example. */
   const [aiWriting, setAiWriting] = useState(false);
+  /** The "Preset" dropdown: the saved instructions hide behind it. */
+  const [presetOpen, setPresetOpen] = useState(false);
+  const presetRef = useRef<HTMLDivElement>(null);
   const [newName, setNewName] = useState("");
   const [newPrompt, setNewPrompt] = useRememberedText("draft.make.newPrompt");
   const [newFormat, setNewFormat] = useState<OutputFormat>("markdown");
@@ -256,6 +258,20 @@ export default function Make({ folder, compact = false }: { folder: number | nul
       .then(setThreads)
       .catch(() => setThreads([]));
   }, [folder]);
+
+  useEffect(() => {
+    if (!presetOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (presetRef.current && !presetRef.current.contains(e.target as Node)) setPresetOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setPresetOpen(false);
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [presetOpen]);
 
   useEffect(() => {
     const p = onComposeToken((text) =>
@@ -588,22 +604,45 @@ export default function Make({ folder, compact = false }: { folder: number | nul
             you cannot see. */}
         {bookMode ? null : (
         <div className="make-presets">
-          {presets.map((p) => (
+          {/* The saved instructions hide behind this one button; picking one is
+              the same as the old row — it opens the preview to argue over
+              before anything is sent. */}
+          <div className="pick make-preset-pick" ref={presetRef}>
             <button
-              key={p.id}
-              className="btn"
-              disabled={busy || !packed || nothing}
-              data-tip={nothing ? "Nothing is chosen to make this out of" : p.prompt}
-              // Not straight to the model. What a button asks for is the thing
-              // most worth arguing with, and it used to be invisible until you
-              // opened Settings in another tab to read it.
-              onClick={() => setPreviewing(p)}
+              className={presetOpen ? "pick-head open" : "pick-head"}
+              onClick={() => setPresetOpen((o) => !o)}
+              aria-haspopup="listbox"
+              aria-expanded={presetOpen}
+              data-tip="A saved instruction — make something from it"
             >
-              {p.name}
-              {/* What it will come out as, on the button that makes it. */}
-              <span className="make-format">{formatLabel(p.format ?? "markdown")}</span>
+              <span className="pick-label">{presets.length === 0 ? "Presets" : `Presets (${presets.length})`}</span>
+              <span className="pick-caret" aria-hidden="true" />
             </button>
-          ))}
+            {presetOpen && (
+              <ul className="pick-list make-preset-list" role="listbox">
+                {presets.length === 0 && (
+                  <li className="muted make-preset-empty">No saved instructions yet.</li>
+                )}
+                {presets.map((p) => (
+                  <li key={p.id}>
+                    <button
+                      className="pick-option"
+                      role="option"
+                      disabled={busy || !packed || nothing}
+                      data-tip={nothing ? "Nothing is chosen to make this out of" : p.prompt}
+                      onClick={() => {
+                        setPresetOpen(false);
+                        setPreviewing(p);
+                      }}
+                    >
+                      <span className="pick-label">{p.name}</span>
+                      <span className="make-format">{formatLabel(p.format ?? "markdown")}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
           {/* One preset ships. This is how the rest arrive — written by whoever
               is going to press them, which is the only way the wording ends up
               sounding like anything in particular. */}
@@ -1091,3 +1130,7 @@ export default function Make({ folder, compact = false }: { folder: number | nul
     </div>
   );
 }
+
+// Memoised: its props are primitives, so it does not need to re-render on
+// every App render (each keystroke and each streamed token).
+export default memo(Make);

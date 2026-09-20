@@ -254,6 +254,18 @@ genuinely load-bearing. It is not a critique quota.
 
 - Record the ideas that carry weight. A ten-minute stretch of thinking usually
   holds three to seven, not thirty. Skip pleasantries and logistics.
+- **Only what was actually asserted.** An idea is a position the USER lines
+  take — something they say is true, should be, or they believe. A bare
+  question is not a position: "What is it like to catch a shooting star?"
+  asserts nothing, so it yields no idea. Neither does a greeting, a request,
+  or a single line with no stance in it. Never read a stance into words that
+  do not state one — no "treats X as if…", no "implies that…", no guessing
+  what they meant or were hinting at.
+- **Fewer is better than invented.** Few words, few ideas: a line or two of
+  USER text holds at most one, and usually none. When in doubt, leave it out.
+  An empty list is the correct answer for a short or question-only transcript.
+- Never write about the answer, the reply, or what has or has not been
+  explained yet. Only the USER lines' own thinking counts.
 - Merge restatements of one idea into a single entry.
 - Where a view was revised mid-conversation, record the idea as it was LEFT, and
   quote the revision rather than the first version.
