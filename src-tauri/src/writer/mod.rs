@@ -690,6 +690,7 @@ mod tests {
             session_id: 1,
             title: String::new(),
             started_at: String::new(),
+            subtags: Vec::new(),
             turns: vec![
                 ("user".into(), "yes".into()),
                 ("assistant".into(), long.clone()),

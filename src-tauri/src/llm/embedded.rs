@@ -197,6 +197,9 @@ pub struct EmbeddedStatus {
     pub server_path: Option<String>,
     /// Which build was installed, if it was installed by us.
     pub server_build: Option<String>,
+    /// The flavours with a working install, and the one that would run now.
+    pub flavours: Vec<String>,
+    pub flavour: Option<String>,
     /// Whether a vendor-neutral GPU build exists for this platform.
     pub vulkan_available: bool,
     /// Whether a prebuilt CUDA `llama-server` exists for this platform.
@@ -319,7 +322,7 @@ impl Embedded {
         // install "succeeded" into a mixture of two builds.
         //
         // Staged, a failure anywhere leaves the working install untouched.
-        let dir = self.engine_dir();
+        let dir = self.flavour_dir(flavour);
         let staging = dir.with_extension("new");
         wipe(&staging)?;
         std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
@@ -383,6 +386,9 @@ impl Embedded {
         std::fs::rename(&staging, &dir).map_err(|e| {
             format!("the new engine could not be moved into place: {e} — try again in a moment")
         })?;
+        // A fresh install becomes the running choice, as it always did — the
+        // picker can move off it afterwards.
+        let _ = self.set_preferred_flavour(flavour);
         Ok(())
     }
 
@@ -490,7 +496,7 @@ impl Embedded {
                 return Err(format!("the CUDA build failed:\n{}", tail_of(&compile.stderr)));
             }
 
-            let dir = self.engine_dir();
+            let dir = self.flavour_dir("cuda");
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             copy_dir_contents(&build.join("bin"), &dir)?;
@@ -511,14 +517,83 @@ impl Embedded {
     }
 
     /// Where an engine we installed lives. Its own directory, apart from the
-    /// weights, so replacing it never touches a multi-gigabyte download.
+    /// weights, so replacing it never touches a multi-gigabyte download. Each
+    /// flavour gets its own — cuda, vulkan, cpu — so an installed one survives
+    /// installing another, and the picker below can move between them. The
+    /// flat `engine/` directory is the legacy single-flavour layout.
     fn engine_dir(&self) -> PathBuf {
         self.root.join("engine")
     }
 
+    fn flavour_dir(&self, flavour: &str) -> PathBuf {
+        self.engine_dir().join(flavour)
+    }
+
+    /// The flavour the person picked, kept in a marker file beside the engine
+    /// directories — a setting would drag the whole Settings struct into it
+    /// for one string.
+    fn preferred_flavour(&self) -> Option<String> {
+        std::fs::read_to_string(self.root.join("engine.preferred"))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Run the engine of this flavour from now on. Also used by the install,
+    /// which makes its own flavour the running choice.
+    pub fn set_preferred_flavour(&self, flavour: &str) -> Result<(), String> {
+        std::fs::write(self.root.join("engine.preferred"), flavour).map_err(|e| e.to_string())
+    }
+
+    /// Every flavour we have a working install for, oldest (the flat legacy
+    /// layout) under whatever its build.txt says.
+    pub fn installed_flavours(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let flat = self.engine_dir().join(server_name());
+        if flat.is_file() {
+            // Read the build note directly — server_build() asks
+            // current_flavour(), which asks us: a loop.
+            let note = std::fs::read_to_string(self.engine_dir().join("build.txt")).unwrap_or_default();
+            let name = note
+                .split('·')
+                .nth(1)
+                .unwrap_or("cpu")
+                .trim()
+                .split_whitespace()
+                .next()
+                .unwrap_or("cpu")
+                .to_string();
+            out.push(name);
+        }
+        for f in ["cuda", "vulkan", "cpu"] {
+            if self.flavour_dir(f).join(server_name()).is_file() && !out.iter().any(|x| x == f) {
+                out.push(f.to_string());
+            }
+        }
+        out
+    }
+
+    /// The flavour that would run now: the pick, else the legacy flat layout,
+    /// else the first installed.
+    pub fn current_flavour(&self) -> Option<String> {
+        let installed = self.installed_flavours();
+        if let Some(pick) = self.preferred_flavour() {
+            if installed.iter().any(|f| *f == pick) {
+                return Some(pick);
+            }
+        }
+        installed.first().cloned()
+    }
+
     /// Which build is installed, for the UI to name.
     pub fn server_build(&self) -> Option<String> {
-        std::fs::read_to_string(self.engine_dir().join("build.txt")).ok()
+        let mut own = self.engine_dir().join("build.txt");
+        if !own.is_file() {
+            if let Some(f) = self.current_flavour() {
+                own = self.flavour_dir(&f).join("build.txt");
+            }
+        }
+        std::fs::read_to_string(own).ok()
     }
 
     /// A `llama-server` to drive, if there is one.
@@ -529,8 +604,14 @@ impl Embedded {
         if let Some(found) = which_on_path("llama-server") {
             return Some(found);
         }
-        let own = self.engine_dir().join(server_name());
-        own.is_file().then_some(own)
+        if let Some(f) = self.current_flavour() {
+            let own = self.flavour_dir(&f).join(server_name());
+            if own.is_file() {
+                return Some(own);
+            }
+        }
+        let legacy = self.engine_dir().join(server_name());
+        legacy.is_file().then_some(legacy)
     }
 
     pub fn status(&mut self) -> EmbeddedStatus {
@@ -540,6 +621,8 @@ impl Embedded {
             server_ready: server.is_some(),
             server_path: server.map(|p| p.display().to_string()),
             server_build: self.server_build(),
+            flavours: self.installed_flavours(),
+            flavour: self.current_flavour(),
             vulkan_available: vulkan_available(),
             cuda_available: cuda_available(),
             cuda_setup_available: cuda_setup_available(),
@@ -640,7 +723,20 @@ impl Embedded {
             .server_binary()
             .ok_or("no llama-server found — install one below, or put llama-server on PATH")?;
 
-        let mut cmd = std::process::Command::new(bin);
+        let mut cmd = std::process::Command::new(&bin);
+        // The binary loads its libraries from beside itself, but "beside" is
+        // only found automatically for the loader's default paths — an install
+        // that keeps its `.so`s in a `lib/` subdir (as some builds do) died
+        // with "cannot open shared object file" before this said where they
+        // live. Both spellings are offered; the loader ignores what is not
+        // there.
+        if let Some(dir) = bin.parent() {
+            let lib = dir.join("lib");
+            cmd.env(
+                "LD_LIBRARY_PATH",
+                format!("{}:{}", dir.display(), lib.display()),
+            );
+        }
         cmd.arg("-m")
             .arg(&model)
             .arg("--host")
@@ -943,8 +1039,24 @@ pub fn cuda_setup_available() -> bool {
 /// repository is added, which is a decision about someone's system this app
 /// should not make for them — so there the install fails and says so.
 fn toolkit_install_script() -> Option<&'static str> {
-    if which_on_path("apt-get").is_some() {
-        Some("apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y nvidia-cuda-toolkit cmake build-essential")
+    // Which manager by which distribution, not by what happens to be on PATH:
+    // a Fedora box can have apt installed (someone added a Debian repo), and
+    // handing that system to apt-get fails before a package is even named.
+    if std::path::Path::new("/etc/fedora-release").exists() || std::path::Path::new("/etc/redhat-release").exists() {
+        which_on_path("dnf").map(|_| "dnf install -y cuda-toolkit cmake gcc-c++")
+    } else if std::path::Path::new("/etc/SUSE-brand").exists() || std::path::Path::new("/etc/SuSE-release").exists() {
+        which_on_path("zypper").map(|_| "zypper --non-interactive install cuda-toolkit cmake gcc-c++")
+    } else if std::path::Path::new("/etc/debian_version").exists() {
+        // A third-party repository failing its signature must not stop the
+        // install — `update` is only a cache refresh; `install` still works
+        // from the cached lists.
+        which_on_path("apt-get").map(|_| {
+            "apt-get update || true; DEBIAN_FRONTEND=noninteractive apt-get install -y nvidia-cuda-toolkit cmake build-essential"
+        })
+    } else if std::path::Path::new("/etc/arch-release").exists() {
+        which_on_path("pacman").map(|_| "pacman -S --needed --noconfirm cuda cmake base-devel")
+    } else if which_on_path("apt-get").is_some() {
+        Some("apt-get update || true; DEBIAN_FRONTEND=noninteractive apt-get install -y nvidia-cuda-toolkit cmake build-essential")
     } else if which_on_path("pacman").is_some() {
         Some("pacman -S --needed --noconfirm cuda cmake base-devel")
     } else if which_on_path("dnf").is_some() {

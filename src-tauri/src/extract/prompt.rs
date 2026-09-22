@@ -185,9 +185,10 @@ For each idea return:
   USER. Find it above and copy it across rather than writing it from memory.
   Do not paraphrase, trim, fix typos, or join separated fragments. If no exact
   span supports the claim, omit the idea entirely.
-- "category": two or three words for the subject, in the language named in
-  "language" above. Lowercase. Prefer a category
-  already in use over coining a near-synonym.
+- "category": a short lowercase tag for the subject, in the language named in
+  "language" above — a grouping label many ideas about the same thing share,
+  however many words that takes. Prefer a category already in use over coining
+  a near-synonym. Every idea is given one: never empty, never a whole sentence.
 - "reasoning": two or three sentences, in the language named in "language"
   above, that answer the question the title itself poses. "Language mastery is
   unrelated to emotional stability" poses "Why is language mastery unrelated
@@ -305,9 +306,17 @@ sentence, in their words as far as possible, in the language named in
 as an idea's quote). Most conversations define nothing; return an empty list
 then.
 
-Return JSON: {{"language": "...", "title": "...", "ideas": [...],
+Also return "subtags": two to five lowercase labels, each of at most two words,
+in the language named in "language", naming what is concretely in this
+conversation — its topics, the things, concepts, places and names it deals
+with. Unlike the ideas' categories these may be two words and should be
+specific: they are retrieval keys a model reads later to find what this
+conversation holds, not labels a person scans. "central bank policy" is right
+where a display tag would say only "economics".
+
+Return JSON: {{"language": "...", "title": "...", "subtags": [...], "ideas": [...],
 "definitions": [...], "conversation": {{"notes": [...]}}}}.
-Return {{"language": "...", "title": "...", "ideas": []}} if nothing substantive
+Return {{"language": "...", "title": "...", "subtags": [], "ideas": []}} if nothing substantive
 was said.
 {known_block}
 --- TRANSCRIPT ---
@@ -320,6 +329,8 @@ was said.
 struct Envelope {
     #[serde(default)]
     title: String,
+    #[serde(default)]
+    subtags: Vec<String>,
     #[serde(default)]
     ideas: Vec<RawIdea>,
     #[serde(default)]
@@ -343,6 +354,8 @@ pub struct RawDefinition {
 #[derive(Debug, Clone, Default)]
 pub struct Extracted {
     pub title: String,
+    /// Retrieval keys for what is in the conversation, at most two words each.
+    pub subtags: Vec<String>,
     pub ideas: Vec<RawIdea>,
     pub conversation: ConversationNotes,
     pub definitions: Vec<RawDefinition>,
@@ -360,6 +373,7 @@ pub fn parse(raw: &str) -> Result<Extracted, LlmError> {
     if let Ok(env) = serde_json::from_str::<Envelope>(text) {
         return Ok(Extracted {
             title: env.title,
+            subtags: env.subtags,
             ideas: env.ideas,
             conversation: env.conversation,
             definitions: env.definitions,
@@ -373,6 +387,7 @@ pub fn parse(raw: &str) -> Result<Extracted, LlmError> {
             if let Ok(env) = serde_json::from_str::<Envelope>(&text[s..=e]) {
                 return Ok(Extracted {
                     title: env.title,
+                    subtags: env.subtags,
                     ideas: env.ideas,
                     conversation: env.conversation,
                     definitions: env.definitions,
@@ -391,6 +406,7 @@ pub fn parse(raw: &str) -> Result<Extracted, LlmError> {
             tracing::warn!("extraction output was truncated; salvaged what completed");
             return Ok(Extracted {
                 title: env.title,
+                subtags: env.subtags,
                 ideas: env.ideas,
                 conversation: env.conversation,
                 definitions: env.definitions,
@@ -465,6 +481,16 @@ fn lenient(v: &serde_json::Value) -> Option<Extracted> {
         .unwrap_or_default();
     Some(Extracted {
         title: text(obj.get("title")),
+        subtags: obj
+            .get("subtags")
+            .and_then(|s| s.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|s| s.as_str().map(|s| s.trim().to_string()))
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default(),
         ideas,
         conversation: ConversationNotes { notes: notes_from(obj.get("conversation")) },
         definitions,

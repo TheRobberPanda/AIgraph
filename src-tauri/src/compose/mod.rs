@@ -77,6 +77,14 @@ pub fn pack(conversations: &[Recorded]) -> Packed {
         block.push_str(" · ");
         block.push_str(talk.started_at.split('T').next().unwrap_or(&talk.started_at));
         block.push_str(" =====\n");
+        // The read's retrieval labels, above what was said: they tell the
+        // model what is inside without it having to read the whole block to
+        // find out — the reason they exist.
+        if !talk.subtags.is_empty() {
+            block.push_str("about: ");
+            block.push_str(&talk.subtags.join(", "));
+            block.push('\n');
+        }
 
         let mut shortened = 0;
         for (role, said) in &talk.turns {
@@ -283,6 +291,7 @@ mod tests {
             session_id: id,
             title: title.into(),
             started_at: format!("2026-08-{id:02}T10:00:00+00:00"),
+            subtags: Vec::new(),
             turns: turns.into_iter().map(|(r, t)| (r.to_string(), t.to_string())).collect(),
         }
     }

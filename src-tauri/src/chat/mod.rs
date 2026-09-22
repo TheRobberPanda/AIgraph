@@ -126,6 +126,182 @@ pub fn strip_markers(text: &str) -> String {
     strip_open_marker(&strip_recall_markers(text))
 }
 
+/// How long a run of their own words a reply has to repeat before it is read
+/// as the message being handed back rather than as a reply that quotes it.
+///
+/// Well past any quotation a reply makes on purpose — a line it argues with,
+/// a phrase it picks up — and well inside the restatements that gave rise to
+/// this: a weak model writing the whole message out again, or its points one
+/// after another with an answer wedged between them.
+const ECHO_RUN: usize = 240;
+
+/// How many words of the person's message have to match before a run is worth
+/// measuring — the k-gram the scan looks for a place to start from.
+const ECHO_ANCHOR: usize = 6;
+
+/// Take the person's own words back out of a reply.
+///
+/// A model given one long message and several things to do with it sometimes
+/// answers by writing the message back first — in one run, or in pieces with
+/// its own sentences in between — and the person reads their own words before
+/// they read anything of the answer. The prompt asks for this never to happen
+/// (see [`style::SYSTEM_PROMPT`]); this is what makes it so when the model is
+/// too weak to follow it, which is the case that matters: the smaller the
+/// model, the more likely it is to repeat, and the more a person needs the
+/// answer to be an answer.
+///
+/// Nothing is lost. Their message stands in the conversation above the reply,
+/// whole, and it is their own: what the reply keeps is what it says about it.
+/// Runs shorter than [`ECHO_RUN`] are left alone, so a reply that quotes a
+/// line to disagree with it still can.
+pub fn drop_echoed_text(reply: &str, person: &str) -> String {
+    // Words with the text that follows each one, so removing a run leaves the
+    // reply's own paragraphs, bullets and line breaks where they were.
+    let split = |s: &str| -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        let mut word = String::new();
+        for c in s.chars() {
+            if c.is_whitespace() {
+                if word.is_empty() {
+                    if let Some(last) = out.last_mut() {
+                        last.1.push(c);
+                    } else {
+                        out.push((String::new(), c.to_string()));
+                    }
+                } else {
+                    out.push((std::mem::take(&mut word), c.to_string()));
+                }
+            } else {
+                word.push(c);
+            }
+        }
+        if !word.is_empty() {
+            out.push((word, String::new()));
+        }
+        out
+    };
+    let theirs = split(person);
+    let mine = split(reply);
+    if theirs.len() < ECHO_ANCHOR || mine.len() < ECHO_ANCHOR {
+        return reply.to_string();
+    }
+    let words: Vec<String> = theirs.iter().map(|(w, _)| w.to_lowercase()).collect();
+    // Where each word of theirs stands, for the anchor word to start from.
+    let mut starts: std::collections::HashMap<&str, Vec<usize>> = std::collections::HashMap::new();
+    for (i, w) in words.iter().enumerate() {
+        starts.entry(w.as_str()).or_default().push(i);
+    }
+
+    let mut keep = vec![true; mine.len()];
+    let mut i = 0;
+    let mut dropped = false;
+    while i + ECHO_ANCHOR <= mine.len() {
+        let anchor = mine[i].0.to_lowercase();
+        let Some(places) = starts.get(anchor.as_str()) else {
+            i += 1;
+            continue;
+        };
+        let mut best: Option<(usize, usize)> = None;
+        for &j in places {
+            let mut n = 0;
+            while i + n < mine.len()
+                && j + n < words.len()
+                && mine[i + n].0.to_lowercase() == words[j + n]
+            {
+                n += 1;
+            }
+            if n >= ECHO_ANCHOR && best.map(|(_, b)| n > b).unwrap_or(true) {
+                best = Some((j, n));
+            }
+        }
+        let Some((_, n)) = best else {
+            i += 1;
+            continue;
+        };
+        // Length in characters, whitespace and all, is what the run is judged
+        // by: six words of a list of titles is not a restatement, six words of
+        // a paragraph usually is.
+        let chars: usize =
+            mine[i..i + n].iter().map(|(w, s)| w.chars().count() + s.chars().count()).sum();
+        if chars >= ECHO_RUN {
+            for k in i..i + n {
+                keep[k] = false;
+            }
+            dropped = true;
+            i += n;
+        } else {
+            i += 1;
+        }
+    }
+    if !dropped {
+        return reply.to_string();
+    }
+
+    let mut out = String::new();
+    let mut pending = String::new();
+    for (k, (word, after)) in mine.iter().enumerate() {
+        if keep[k] {
+            out.push_str(&pending);
+            pending.clear();
+            out.push_str(word);
+            out.push_str(after);
+        } else {
+            // The gap the dropped words stood in is kept, so what is left
+            // either side of them is not run together into one sentence. The
+            // words themselves are not: that is the whole point.
+            pending.push_str(after);
+        }
+    }
+    // A run that ended the reply leaves nothing behind it; one that began it
+    // must not leave the reply opening on a blank.
+    let trimmed = out.trim();
+    if trimmed.is_empty() {
+        return reply.to_string();
+    }
+    trimmed.to_string()
+}
+
+#[cfg(test)]
+mod echo_tests {
+    use super::drop_echoed_text;
+
+    #[test]
+    fn a_reply_that_hands_the_message_back_is_cut_to_its_own_words() {
+        let person = "The premise is that power moves quietly. \
+                      Nobody announces it while it happens, and the structures that carry it \
+                      were built long before anyone looked, which is why the moment it becomes \
+                      visible is already too late to do anything about the shape of it.";
+        let reply = format!(
+            "{person} What that leaves out is who pays for the silence while it holds. \
+             **Power moves before it is named** — this extends it, because both depend on the lag."
+        );
+        let out = drop_echoed_text(&reply, person);
+        assert!(!out.contains("Nobody announces it"), "{out}");
+        assert!(out.contains("What that leaves out is who pays"), "{out}");
+        assert!(out.contains("this extends it"), "{out}");
+    }
+
+    #[test]
+    fn a_reply_in_the_model_s_own_words_is_left_exactly_as_it_was() {
+        let person = "Talk about how institutions keep a problem at arm's length.";
+        let reply = "Institutions usually have a queue, and the queue is the policy.";
+        assert_eq!(drop_echoed_text(reply, person), reply);
+    }
+
+    #[test]
+    fn a_short_quotation_inside_a_reply_survives() {
+        let person = "The economy has been slowing since the spring, and the numbers the \
+                      ministry publishes are revised upwards every quarter, which nobody \
+                      outside the ministry believes any more.";
+        let reply = "You say the numbers are \"revised upwards every quarter\". \
+                     That is the part worth pressing on — a revision schedule is a \
+                     statement about who is allowed to be wrong in public.";
+        let out = drop_echoed_text(reply, person);
+        assert!(out.contains("revised upwards every quarter"), "{out}");
+        assert!(out.contains("who is allowed to be wrong"), "{out}");
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Conversation {
     model: String,

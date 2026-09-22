@@ -16,14 +16,14 @@
 // None of these is one of the accents Settings offers (coral, gold, verdant,
 // haze, rose, iris, or a theme's own blue): those belong to conversations.
 const CATEGORY_COLORS = [
-  "#d49ad8", // orchid
-  "#8fbfae", // verdigris
-  "#e0e090", // primrose
-  "#b8b86a", // olive
-  "#6fb3b8", // teal
-  "#d6c49a", // sand
-  "#a88a7a", // taupe
-  "#b5d06b", // lime
+  "#cf93d6", // orchid
+  "#a393d1", // violet
+  "#7f9fd0", // slate blue
+  "#5fb3a6", // teal
+  "#96c46f", // green
+  "#d9c25f", // yellow
+  "#d99a55", // ochre
+  "#cd7f86", // dusty red
 ];
 
 /** The colour for an uncategorised idea — deliberately unremarkable. */

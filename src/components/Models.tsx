@@ -91,6 +91,9 @@ const isRemote = (kind: string) =>
   kind === "geminicli" ||
   kind === "openrouter";
 
+/** Where OpenRouter lives, for a picker drawn before any key could name it. */
+const OPENROUTER_HOST = "https://openrouter.ai/api/v1";
+
 /** Tell the top bar which model was just picked, ahead of the backend. */
 export const MODEL_PICKED = "aigraph:model-picked";
 type Picked = { kind: LocalKind; label: string; model: string } | null;
@@ -338,7 +341,7 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
     if (k.startsWith("sk-or-")) {
       return {
         kind: "openrouter" as const,
-        host: "https://openrouter.ai/api/v1",
+        host: OPENROUTER_HOST,
         label: "OpenRouter",
         blurb:
           "OpenRouter key — one key for Claude, GPT, Gemini, Llama and the rest. Checked, then stored in the system keychain.",
@@ -514,8 +517,16 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
   async function runEmbedded(file?: string) {
     setStarting(true);
     setError(null);
+    const stopping = !!embedded?.running;
+    // The model is on its way the moment this is clicked, not once the
+    // engine has finished loading it. Otherwise the top bar sits on the
+    // old provider — or "no model" — while the weights come up.
+    if (!stopping) {
+      const f = file ?? chosenFile;
+      if (f) announcePick({ kind: "embedded", label: serverName("embedded"), model: f });
+    }
     try {
-      if (embedded?.running) await stopEmbedded();
+      if (stopping) await stopEmbedded();
       else await startEmbedded(file ?? chosenFile);
       setEmbedded(await embeddedStatus());
       await refresh();
@@ -658,7 +669,26 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
 
   /** Key-gated providers, detected only once usable — the cloud pickers. */
   const agentModels = servers.filter((s) => isAgent(s.kind) && chatModels(s).length > 0);
-  const remote = servers.filter((s) => isRemote(s.kind) && !isAgent(s.kind) && chatModels(s).length > 0);
+  const probedRemote = servers.filter((s) => isRemote(s.kind) && !isAgent(s.kind) && chatModels(s).length > 0);
+  /**
+   * OpenRouter's picker is offered whether or not the probe listed it.
+   *
+   * Its listing is public, so the app fetches it as the catalogue and can draw
+   * the whole picker without a key being reachable. Gating the section on the
+   * probe meant one short answer — a key not saved yet, a rejected key, one
+   * timeout — dropped it entirely, and with it the catalogue fetch: the price
+   * and Structured filters then had nothing to filter, which reads as "no
+   * models load" however often they are clicked.
+   */
+  const openrouter: Detected = useMemo(() => {
+    const found = servers.find((s) => s.kind === "openrouter");
+    return found && chatModels(found).length > 0
+      ? found
+      : { kind: "openrouter", host: found?.host || OPENROUTER_HOST, models: found?.models ?? [] };
+  }, [servers]);
+  const remote = probedRemote.some((s) => s.kind === "openrouter")
+    ? probedRemote
+    : [...probedRemote, openrouter];
 
   /** One save path for whatever provider the pasted key belongs to. */
   async function saveDetectedKey() {
@@ -1007,6 +1037,29 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
                       <ul className="model-list compact">
                         {shown.map(routerRow)}
                       </ul>
+                      {/* Empty is two different things, and saying which is the
+                          only way to tell a filter from a fetch that never
+                          arrived. */}
+                      {shown.length === 0 && !catalogBusy && (
+                        <p className="empty">
+                          {catalog && catalog.length > 0 ? (
+                            <>
+                              <strong>Nothing matches these filters.</strong>
+                              <span className="empty-hint">
+                                The catalogue holds {catalog.length} models — Free, Structured, price
+                                and window each narrow it.
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <strong>OpenRouter's catalogue could not be read.</strong>
+                              <span className="empty-hint">
+                                Its listing is public and needs no key — reopen this tab to try again.
+                              </span>
+                            </>
+                          )}
+                        </p>
+                      )}
                       {rows.length > shown.length && (
                         <p className="blurb">
                           {rows.length - shown.length} more — narrow it with the filters above.
@@ -1344,21 +1397,17 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
             {detectedProvider && <p className="blurb">{detectedProvider.blurb}</p>}
           </section>
 
-          {/* Whatever the saved keys can reach, as pickers. The lists arrive
-              from startup() the same way the local ones do — a provider is
-              only detected once it is usable, so an empty list here means the
-              key is missing or was rejected. */}
-          {remote.length > 0 && (
-            <>
-              {remote.map(remoteSection)}
-            </>
-          )}
+          {/* The lists arrive from startup() the same way the local ones do.
+              OpenRouter's is drawn from its public catalogue, so it is here
+              whether or not a key reached the probe; this only says whether a
+              key is saved, which is what using any of it needs. */}
+          {remote.map(remoteSection)}
 
-          {looked && remote.length === 0 && (
+          {looked && !keys?.openrouter && !keys?.anthropic && (
             <p className="empty">
-              <strong>No cloud model connected.</strong>
+              <strong>No key saved yet.</strong>
               <span className="empty-hint">
-                Save a key above — the models it can reach appear here, ready to pick.
+                The list below is OpenRouter's public catalogue — save a key above to use it.
               </span>
             </p>
           )}

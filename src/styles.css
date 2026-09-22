@@ -662,7 +662,9 @@ input, textarea {
   transform: translateY(-50%);
 }
 
-/* Before a word is said, where it will be filed is the decision on screen. */
+/* Where it will be filed, above the chat. Before a word is said it is shown
+   large — it is the decision on screen. Once a conversation is under way it
+   shrinks to a compact row so it stays out of the way while the chat fills. */
 .folder-banner {
   display: flex;
   align-items: center;
@@ -697,6 +699,21 @@ input, textarea {
   white-space: nowrap;
 }
 .folder-banner-change { margin-left: auto; font-size: 0.72rem; }
+/* Compact: a single row, in command of its space. */
+.folder-banner.compact {
+  gap: 0.5rem;
+  padding: 0.3rem 0.7rem;
+  border-style: solid;
+  border-radius: 8px;
+}
+.folder-banner.compact .folder-banner-text {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 0.4rem;
+}
+.folder-banner.compact .folder-banner-label { font-size: 0.5rem; flex: none; }
+.folder-banner.compact .folder-banner-name { font-size: 0.82rem; }
+.folder-banner.compact .folder-banner-change { font-size: 0.68rem; flex: none; }
 
 /* ---- The no-model screen ---- */
 
@@ -897,6 +914,13 @@ input, textarea {
   font-size: 0.6rem;
   color: var(--muted);
 }
+/* The category dropdown in the search row. */
+.rail-find-cat {
+  flex: none;
+  max-width: 9rem;
+  font-size: 0.72rem;
+  padding: 0.1rem 0.3rem;
+}
 /* One scroller for every section, so a long list scrolls instead of being
    clipped by the rail's overflow: hidden. */
 .rail-scroll {
@@ -915,6 +939,7 @@ input, textarea {
 }
 .rail-item {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   gap: 0.15rem;
   padding: 0.35rem 0.35rem 0.35rem 0.55rem;
@@ -937,7 +962,9 @@ input, textarea {
   cursor: pointer;
 }
 .rail-name {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
   font-size: 0.8rem;
   font-weight: 600;
   line-height: 1.35;
@@ -945,6 +972,9 @@ input, textarea {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* The title gives what it can; the tag after it keeps its width. */
+.rail-name .rail-title-text { flex: 0 1 auto; min-width: 0; }
+.rail-name .rail-tag { flex: none; margin-top: 0; }
 .rail-row:hover .rail-name { color: var(--accent); }
 .rail-title-text { overflow: hidden; text-overflow: ellipsis; }
 /* The open conversation, on the accent. */
@@ -1443,7 +1473,6 @@ input, textarea {
 .folder-pop {
   position: fixed;
   z-index: 40;
-  background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 10px;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
@@ -1455,7 +1484,30 @@ input, textarea {
   overflow-y: auto;
   font-size: 0.82rem;
 }
-.folder-pop > .section { font-size: 0.72rem; }
+/* The picker paints its own frost: WebKitGTK has no backdrop-filter, so a
+   still copy of the page behind sits under the list, blurred. The layers are
+   portalled to the body (fixed inside the popup lands elsewhere in WebKitGTK)
+   and the move-transform lives on a wrapper of its own — the same element as
+   the blur filter would drop the transform. The tint is the same folder-
+   colour wash the banner carries. */
+.folder-pop-body { position: relative; z-index: 2; display: flex; flex-direction: column; gap: 0.5rem; }
+.folder-pop-frost {
+  position: fixed;
+  z-index: 39;
+  overflow: hidden;
+  border-radius: 10px;
+  pointer-events: none;
+}
+.folder-pop-frost-copy { position: absolute; left: 0; top: 0; width: 100vw; height: 100vh; }
+.folder-pop-frost-blur { position: absolute; inset: 0; filter: blur(6px) brightness(0.45); }
+.folder-pop-tint {
+  position: fixed;
+  z-index: 39;
+  background: color-mix(in srgb, var(--folder-color, var(--accent)) 14%, transparent);
+  border-radius: 10px;
+  pointer-events: none;
+}
+.folder-pop .section { font-size: 0.72rem; }
 .folder-pop .folder-list { gap: 0.1rem; }
 .folder-pop .folder-row { font-size: 0.82rem; }
 .folder-pop-tip {
@@ -1464,7 +1516,7 @@ input, textarea {
   left: 16px;
   width: 10px;
   height: 10px;
-  background: var(--surface);
+  background: color-mix(in srgb, var(--folder-color, var(--accent)) 14%, transparent);
   transform: rotate(45deg);
   border-right: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
@@ -1496,7 +1548,7 @@ input, textarea {
   text-align: left;
   cursor: pointer;
 }
-.folder-row:hover { background: var(--surface); }
+.folder-row:hover { background: color-mix(in srgb, var(--folder-color, var(--accent)) 35%, transparent); }
 .folder-row.on { border-color: var(--accent); color: var(--fg); }
 .folder-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The count is the only thing that belongs on the right; the name stays beside
@@ -4836,6 +4888,18 @@ blockquote {
   text-transform: uppercase; color: var(--muted);
 }
 .graph-arrange-row { display: flex; gap: 0.3rem; flex-wrap: wrap; }
+/* The engine picker in settings reuses the arrange-row look. */
+.seg { display: inline-flex; gap: 0.3rem; }
+.seg-btn {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  padding: 0.15rem 0.5rem;
+  cursor: pointer;
+}
+.seg-btn:hover { color: var(--fg); }
+.seg-btn.on { color: var(--fg); border-color: var(--accent); }
 .graph-arrange-row button {
   font: inherit; font-size: 0.76rem; cursor: pointer;
   padding: 0.24rem 0.55rem; border-radius: 7px;
@@ -5984,9 +6048,60 @@ textarea.field.book-ch-plan { margin-top: 0.35rem; font-size: 0.8rem; color: var
 @media (prefers-reduced-motion: reduce) { .helper-big .helper-tree-svg { animation: none; } }
 .helper-input { display: flex; gap: 0.4rem; padding: 0.6rem 0.7rem 0.7rem; }
 .helper-input .field { flex: 1; min-width: 0; }
-.helper-field { position: relative; flex: 1; min-width: 0; display: flex; }
-.helper-field .field { width: 100%; }
-.helper-ghost { position: absolute; inset: 0; display: flex; align-items: center; gap: 0; padding: 0 calc(0.6rem + 1px); color: var(--muted); pointer-events: none; white-space: pre; overflow: hidden; font-size: 0.82rem; z-index: 1; }
+.helper-field {
+  position: relative; flex: 1; min-width: 0; display: flex;
+  /* The room the dictate button occupies at the box's right end: the button's
+     own offset, the widest the button ever gets, and a breath of gap. The input
+     and the ghost both stop this far from the right edge — without it typed
+     text and the guess ran underneath the glyph, which sat on the words instead
+     of beside them. The wide case is the recording pill (a red dot, the glyph
+     and its own padding), so the reserve is sized to that and the idle icon
+     simply sits inside it; change .helper-mic's `right` or the `.on` pill's
+     padding and this must follow, which is why both read the one value. */
+  --mic-slot: calc(0.45rem + 2.64rem + 0.35rem);
+}
+.helper-field .field { width: 100%; padding-right: var(--mic-slot); }
+/* The dictate button, inside the box at its right end. */
+.helper-mic {
+  position: absolute;
+  right: 0.45rem;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  z-index: 2;
+}
+/* Bubik's dictate button is just the mic: no status dot — the bubble has no
+   room for recording states, and the red dot read as an error. */
+.helper-mic .mic-dot { display: none; }
+/* In the box it is an icon, not a button: no border, no padding, the box's
+   own height, and no timeout picker — that lives in the composer's. */
+.btn.mic.compact {
+  width: 1.55rem;
+  height: 1.55rem;
+  padding: 0;
+  justify-content: center;
+  background: none;
+  border: 0;
+}
+.btn.mic.compact svg { width: 0.95rem; height: 0.95rem; }
+.btn.mic.compact .mic-dot { width: 5px; height: 5px; }
+.btn.mic.compact .spinner { width: 8px; height: 8px; }
+/* While dictation is live, Bubik's button steps up to the full look — the
+   red-edged, tinted button the composer's mic wears — so a running mic is
+   never a quiet ghost icon. The dot comes back too: red, it is the point. */
+.helper-mic .btn.mic.compact.on {
+  width: auto;
+  height: auto;
+  padding: 0.2rem 0.45rem;
+  border: 1px solid var(--danger);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--fg);
+}
+.helper-mic .btn.mic.compact.on svg { color: var(--fg); stroke: currentColor; }
+.helper-mic .btn.mic.compact.on .mic-dot { display: block; background: var(--danger); }
+.helper-ghost { position: absolute; inset: 0; display: flex; align-items: center; gap: 0; padding: 0 var(--mic-slot, 2.35rem) 0 calc(0.6rem + 1px); color: var(--muted); pointer-events: none; white-space: pre; overflow: hidden; font-size: 0.82rem; z-index: 1; }
 .helper-ghost-typed { visibility: hidden; }
 .helper-ghost-run { display: inline-flex; align-items: center; white-space: pre; will-change: transform; }
 /* A guess too wide for the box rocks end to end, waiting a beat at each end. */
@@ -6222,6 +6337,19 @@ textarea.field.book-ch-plan { margin-top: 0.35rem; font-size: 0.8rem; color: var
    lived conversation's head and turns carry. */
 .chat-file.imported .chat-file-title { border-left: none; padding-left: 0; }
 .chat-file .import-note { flex: none; margin-right: 0; align-self: center; }
+/* The read's retrieval labels in the conversation's own head: quieter than
+   the tag beside them, because they are for the model, kept legible on
+   request. */
+.chat-subtags {
+  flex: none;
+  align-self: center;
+  font-size: 0.72rem;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 20rem;
+}
 .stream.imported .turn.user { border-left-color: transparent; }
 .chat-file-rename { flex: 1; font-size: 0.82rem; padding: 0.15rem 0.35rem; }
 /* The head names the conversation; the stream's own top padding then reads as
@@ -6267,6 +6395,21 @@ textarea.field.book-ch-plan { margin-top: 0.35rem; font-size: 0.8rem; color: var
   color: var(--muted);
   width: max-content;
 }
+
+/* The group as a dot in the group's colour, ahead of the name — the same
+   colour the map paints the group with. The name rides on the hover hint. */
+.group-dot {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  cursor: default;
+}
+.group-dot i {
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+  display: block;
+}
 .tag-menu {
   z-index: 125;
   display: flex;
@@ -6301,6 +6444,7 @@ textarea.field.book-ch-plan { margin-top: 0.35rem; font-size: 0.8rem; color: var
 .tag-menu-item.on { color: var(--accent); }
 .tag-menu-check { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 0.9rem; height: 0.9rem; }
 .tag-menu-check svg { width: 0.9rem; height: 0.9rem; }
+.tag-dot { flex: none; width: 0.55rem; height: 0.55rem; border-radius: 50%; border: 1px solid var(--line); }
 .tag-menu-add { display: flex; gap: 0.3rem; padding: 0.15rem; }
 .tag-menu-add .field { flex: 1; min-width: 0; }
 .tag-menu-new {
@@ -6319,6 +6463,25 @@ textarea.field.book-ch-plan { margin-top: 0.35rem; font-size: 0.8rem; color: var
 }
 .tag-menu-new:hover { color: var(--accent); }
 .tag-menu-new svg { width: 0.9rem; height: 0.9rem; }
+/* Foot row: new category on the left, delete-armed trash on the right. */
+.tag-menu-foot { display: flex; align-items: center; justify-content: space-between; }
+.tag-menu-foot .tag-menu-new { flex: 1; border-top: none; }
+.tag-menu-trash {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.4rem 0.5rem;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+.tag-menu-trash svg { width: 0.9rem; height: 0.9rem; }
+.tag-menu-trash:hover, .tag-menu-trash.on { color: var(--danger); }
+/* Armed, the row under the pointer wears the danger it is one click away from. */
+.tag-menu-item-armed:hover { background: color-mix(in srgb, var(--danger) 12%, transparent); }
 
 /* A conversation's name in its file's head, level with the Back button, with
    the same marks the rail gives it. */
@@ -6438,8 +6601,16 @@ mark.repeated-word {
   white-space: nowrap;
 }
 
-/* A conversation of only a few turns: the imported mark, in grey. */
-.import-note.short-note { color: var(--muted); border-color: color-mix(in srgb, var(--muted) 45%, transparent); }
+/* A conversation of only a few turns: the imported mark, in grey, kept to an
+   icon so it takes less than the word ever did. */
+.import-note.short-note {
+  color: var(--muted);
+  border-color: color-mix(in srgb, var(--muted) 45%, transparent);
+  display: inline-flex;
+  align-items: center;
+  padding: 0.05rem 0.3rem;
+}
+.import-note.short-note svg { width: 0.8rem; height: 0.8rem; }
 
 /* Behind a row's actions opened over its title: the rest of the window goes dark. */
 .context-dim { position: fixed; z-index: 119; border-radius: 6px; background: rgba(0, 0, 0, 0.7); }
@@ -6516,6 +6687,42 @@ mark.repeated-word {
   padding: 0.35rem 0 0.05rem;
 }
 .rail-menu-sep { flex: none; width: 0.4rem; }
+/* Ghost copies in the "Likely repeated" section: the same rows, drawn faint
+   and leaning, because the real ones live on in their own sections below —
+   this is only a look-over, not where they were filed. */
+.rail-section.repeats .rail-row { opacity: 0.55; }
+.rail-section.repeats .rail-name { color: var(--muted); font-style: italic; }
+.rail-section.repeats .rail-row:hover,
+.rail-section.repeats .rail-row:focus-visible { opacity: 1; }
+.rail-section.repeats .rail-row:hover .rail-name,
+.rail-section.repeats .rail-row:focus-visible .rail-name { color: var(--accent); font-style: normal; }
+/* The menu's slot beneath its row: closed it takes nothing, opened it grows
+   downward and pushes the rows below along — animated with max-height, which
+   WebKitGTK animates where grid-template-rows it does not. */
+.rail-menu-drop {
+  /* Full width, so it breaks to its own line under the row instead of
+     standing beside it — the item is a flex row and the menu is a child.
+     Sorted after the row's own buttons, so the "open on its own" arrow and
+     the repeat mark keep their place on the first line. */
+  flex: 1 1 100%;
+  order: 10;
+  overflow: hidden;
+  max-height: 0;
+  opacity: 0;
+  animation: rail-menu-open 0.18s ease forwards;
+}
+@keyframes rail-menu-open {
+  to { max-height: 4rem; opacity: 1; }
+}
+/* The unfolded actions read as their own thing, not a second row of the
+   conversation: inset from the row, on their own panel, under a hairline. */
+.rail-menu-drop .rail-menu {
+  margin: 0.3rem 0 0.35rem;
+  padding: 0.3rem;
+  background: var(--surface-lift);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
 .menu-btn {
   flex: none;
   width: 1.6rem;
@@ -6541,6 +6748,21 @@ mark.repeated-word {
   color: #fff;
   border-color: var(--danger);
 }
+/* The arrow that folds the menu back: a bare arrow, no button box — it is not
+   one of the actions, it just puts the row's words back. Parked at the end of
+   the action row, on the actions' centre line. */
+.rail-menu-collapse {
+  flex: none;
+  margin-left: auto;
+  align-self: center;
+  padding: 0 0.15rem;
+  border: none;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+.rail-menu-collapse svg { width: 14px; height: 14px; display: block; }
+.rail-menu-collapse:hover { color: var(--accent); }
 
 /* A conversation in the Ideas tab not read for ideas yet, opened. */
 .tree-undigested { display: flex; align-items: center; gap: 0.6rem; padding: 0.4rem 0 0.4rem 1.6rem; color: var(--muted); font-size: 0.85rem; }

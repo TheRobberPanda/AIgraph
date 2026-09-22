@@ -81,6 +81,25 @@ person said.
 
 ---
 
+## 5. A "professional" build for the corporate sector
+
+Asked for on 2026-09-20. A second version of the app — same engine, dressed up:
+a more conventional, corporately presentable look and feel (restraint where the
+current one has personality, admin-facing polish: onboarding, accounts,
+licensing, support expectations) aimed at selling seats rather than individuals.
+
+Where the decision sits: `businessmodel.md` currently says the opposite — "sell
+to individuals, not corporates" — and the monetisation plan has no licensing
+track. Corporate sales usually mean per-seat licensing, SSO, audit trails and a
+support burden the current single-developer shape does not carry. Before any
+skin is designed, decide whether this is a fork, a theme/skin on the same
+build, or a change to the business model itself — and whether the "professional"
+ask is really about looks or about the service wrapper around them. Worth a
+throwaway branch and a real folder of thinking first; a reskin without the
+sales story behind it will not land.
+
+---
+
 ## T1. Deductive mode: one node everything hangs from
 
 Right now the map is flat: every idea is a peer, and structure comes from

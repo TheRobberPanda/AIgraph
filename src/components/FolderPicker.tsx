@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { onEscapeLayer } from "../lib/escape";
 import {
   createFolder,
@@ -25,6 +26,7 @@ export default function FolderPicker({
   onPick,
   onClose,
   anchor,
+  color,
 }: {
   current: number;
   onPick: (id: number) => void;
@@ -32,6 +34,8 @@ export default function FolderPicker({
   /** When set, opens upward from the folder button instead of as a window over
    *  everything. Used from the chat's folder button. */
   anchor?: { x: number; y: number; w: number } | null;
+  /** The anchored popup's folder colour, to wash its background in. */
+  color?: string;
 }) {
   const [folders, setFolders] = useState<Folder[]>([]);
   const [name, setName] = useState("");
@@ -58,6 +62,40 @@ export default function FolderPicker({
   const refresh = () => listFolders().then(setFolders).catch((e) => setError(String(e)));
   /** The popup's own element, to tell a click inside it from one outside. */
   const popRef = useRef<HTMLDivElement>(null);
+  /** Where the blurred copy of the page behind goes. WebKitGTK has no
+   *  backdrop-filter, so the frost is painted by hand: a still clone of the
+   *  app, blurred, laid back exactly where the real page is. The popup is
+   *  portalled next to it — fixed inside the popup lands elsewhere, and a
+   *  filter on the same element as its move-transform is dropped. */
+  const frostRef = useRef<HTMLDivElement>(null);
+  /** Where the popup ended up on screen, so the frost matches its rectangle. */
+  const [frost, setFrost] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
+
+  useEffect(() => {
+    if (!anchor || !popRef.current) return;
+    const r = popRef.current.getBoundingClientRect();
+    if (!(frost && frost.x === r.left && frost.y === r.top && frost.w === r.width && frost.h === r.height)) {
+      setFrost({ x: r.left, y: r.top, w: r.width, h: r.height });
+    }
+    if (!frostRef.current || frostRef.current.hasChildNodes()) return;
+    const src = document.querySelector("main.app, .app") ?? document.body;
+    const copy = src.cloneNode(true) as HTMLElement;
+    copy.querySelectorAll(".folder-pop").forEach((n) => n.remove());
+    // cloneNode does not copy scroll positions; the copy would show every
+    // scrolled region from the top.
+    const walk: [Node, Node][] = [[src, copy]];
+    while (walk.length) {
+      const [a, b] = walk.pop()!;
+      if (a instanceof HTMLElement && b instanceof HTMLElement) {
+        b.scrollTop = a.scrollTop;
+        b.scrollLeft = a.scrollLeft;
+      }
+      const ca = a.childNodes;
+      const cb = b.childNodes;
+      for (let i = 0; i < Math.min(ca.length, cb.length); i++) walk.push([ca[i], cb[i]]);
+    }
+    frostRef.current.replaceChildren(copy);
+  }, [anchor, frost, folders, rereading, merging, note, error]);
 
   useEffect(() => {
     void refresh();
@@ -234,17 +272,56 @@ export default function FolderPicker({
   );
 
   if (anchor) {
-    // Attached to the folder button, growing upward so it never covers the
-    // button it came from.
+    // Attached to the folder button, growing upward from behind it, no wider
+    // than the button it came from.
     return (
-      <div
-        ref={popRef}
-        className="folder-pop"
-        style={{ left: anchor.x, bottom: `calc(100vh - ${anchor.y}px + 6px)`, minWidth: "17rem" }}
-      >
-        <div className="folder-pop-tip" aria-hidden="true" />
-        {body}
-      </div>
+      <>
+        <div
+          ref={popRef}
+          className="folder-pop"
+          style={{
+            left: anchor.x,
+            width: anchor.w,
+            bottom: `calc(100vh - ${anchor.y}px)`,
+            ...(color ? { "--folder-color": color } : {}),
+          } as React.CSSProperties}
+        >
+          <div className="folder-pop-body">{body}</div>
+          <div className="folder-pop-tip" aria-hidden="true" />
+        </div>
+        {frost &&
+          createPortal(
+            <>
+              <div
+                className="folder-pop-frost"
+                aria-hidden="true"
+                style={{ left: frost.x, top: frost.y, width: frost.w, height: frost.h }}
+              >
+                <div
+                  className="folder-pop-frost-copy"
+                  style={{ transform: `translate(${-frost.x}px, ${-frost.y}px)` }}
+                >
+                  <div ref={frostRef} className="folder-pop-frost-blur" />
+                </div>
+              </div>
+              <div
+                className="folder-pop-tint"
+                aria-hidden="true"
+                // Portalled beside the popup, so it does not inherit the
+                // popup's `--folder-color` — it carries its own, and without
+                // it the wash falls back to the accent, not the folder.
+                style={{
+                  left: frost.x,
+                  top: frost.y,
+                  width: frost.w,
+                  height: frost.h,
+                  ...(color ? { "--folder-color": color } : {}),
+                } as React.CSSProperties}
+              />
+            </>,
+            document.body,
+          )}
+      </>
     );
   }
 

@@ -111,6 +111,24 @@ export default function RecallHighlight({
     window.clearTimeout(closeTimer.current);
     const r = e.currentTarget.getBoundingClientRect();
     const width = Math.min(CARD_WIDTH, window.innerWidth * 0.8);
+    // Inside Bubik's bubble the card goes to the RIGHT of the chat, level with
+    // the words hovered. His bubble is narrow and pinned to the window's left
+    // corner: a card opening above or below a highlight landed on top of the
+    // conversation being read, while the whole right-hand side of the window
+    // holds nothing. The bubble's own edge is the anchor, not the highlight's,
+    // so the card never covers the reply it belongs to.
+    const bubble = e.currentTarget.closest(".helper-bubble");
+    if (bubble) {
+      const br = bubble.getBoundingClientRect();
+      const left = Math.max(8, Math.min(br.right + 8, window.innerWidth - width - 8));
+      setPlace(
+        r.top + r.height / 2 < window.innerHeight / 2
+          ? { left, top: r.top }
+          : { left, bottom: window.innerHeight - r.bottom },
+      );
+      void load();
+      return;
+    }
     const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
     // Near the top of the window a card opening upwards has nowhere to go.
     setPlace(

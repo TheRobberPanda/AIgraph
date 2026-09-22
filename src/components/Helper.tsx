@@ -11,6 +11,7 @@ import {
   helperWarm,
   isDangerous,
   isSilent,
+  isBulk,
   noteProvocation,
   nudge,
   onHelperToken,
@@ -24,6 +25,7 @@ import {
   type Mood,
   parseReply,
   runAction,
+  stopBulk,
   type HelperAction,
   type HelperMessage,
 } from "../lib/helper";
@@ -31,8 +33,12 @@ import { keepTalk, migrateTalks, transcriptOf, unweighed, weighTalk, type Talk }
 import { onEscapeLayer } from "../lib/escape";
 import { extractionProgress, onExtractionProgress } from "../lib/ideas";
 import { getSettings, onSettingsChanged } from "../lib/settings";
+import { currentFolder } from "../lib/folders";
+import { listSessions } from "../lib/chat";
+import { tagOf } from "../lib/tags";
 import Markdown from "./Markdown";
 import ContextMenu from "./ContextMenu";
+import Mic from "./Mic";
 
 /**
  * What his face does, apart from what he is doing with it right now.
@@ -118,6 +124,20 @@ const STILL_MS = 60_000;
 /** Nothing touched for this long and the app counts as free. */
 const QUIET_MS = 90_000;
 
+/** How often he may offer to tidy up names and tags at most. */
+const TIDY_EVERY_MS = 24 * 60 * 60 * 1000;
+const TIDY_KEY = "bubik.tidyAt";
+
+/** Shown to him as the person's message when he pops out to offer a tidy. */
+const TIDY_ASK =
+  "(The person is away and the app has been quiet. Look at the conversations " +
+  "in the state: some have no tag, and some titles may not say what the " +
+  "conversation is about. If a handful would be helped by it, offer to sort " +
+  "them out — one short line saying what you propose, with a " +
+  "rename_conversations or retag_conversations card (or both) naming the " +
+  "actual conversations from the state. If nothing is worth changing, say one " +
+  "short warm line and no cards.)";
+
 /** Said for him when he is opened knowing nothing personal yet: he starts. */
 const OPENER =
   "(The person just opened you and has not said anything. You know nothing personal about them yet. " +
@@ -172,6 +192,8 @@ const actionBlock = (a: HelperAction) => "```action\n" + JSON.stringify(a) + "\n
  */
 function Helper() {
   const [enabled, setEnabled] = useState(true);
+  /** Seconds of silence before dictation stops itself; kept with the chat's. */
+  const [micTimeout, setMicTimeout] = useState(30);
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState<HelperMessage[]>([]);
   /** Per assistant message index: its action cards. */
@@ -214,7 +236,11 @@ function Helper() {
   const quietStall = useRef<number | null>(null);
   // Thinking until the first word arrives; only then does he bounce, and only
   // while words are still arriving — a stale talk reads as playback, not life.
-  const mood = live === null ? "idle" : live === "" || !talking ? "thinking" : "talking";
+  // The mouth also waits for words, not tokens: a reply that streams only an
+  // action block (a card, no prose) has tokens arriving but nothing said, and
+  // a tree mouthing silently at a card is a bug.
+  const liveProse = live === null ? "" : parseReply(live).prose;
+  const mood = live === null ? "idle" : !liveProse || !talking ? "thinking" : "talking";
 
   useEffect(() => {
     const face = (e: Event) => setFeeling((e as CustomEvent<Mood>).detail ?? "flat");
@@ -292,13 +318,17 @@ function Helper() {
     window.addEventListener("keydown", touch, true);
     const tick = async () => {
       if (busy || open || writing || Date.now() - touched < QUIET_MS) return;
-      const next = unweighed()[0];
-      if (!next) return;
       busy = true;
       try {
         const p = await extractionProgress().catch(() => null);
         if (p?.running) return;
-        await weighTalk(next);
+        const next = unweighed()[0];
+        if (next) {
+          await weighTalk(next);
+          return;
+        }
+        // Nothing to weigh: every once in a while he offers to tidy up.
+        await maybeOfferTidy();
       } catch {
         // It stays unweighed and comes round again.
       } finally {
@@ -320,9 +350,15 @@ function Helper() {
 
   useEffect(() => {
     void getSettings()
-      .then((s) => setEnabled(s.helper !== false))
+      .then((s) => {
+        setEnabled(s.helper !== false);
+        setMicTimeout(s.mic_timeout_seconds ?? 30);
+      })
       .catch(() => {});
-    const un = onSettingsChanged((s) => setEnabled(s.helper !== false));
+    const un = onSettingsChanged((s) => {
+      setEnabled(s.helper !== false);
+      setMicTimeout(s.mic_timeout_seconds ?? 30);
+    });
     return () => void un.then((f) => f());
   }, []);
 
@@ -473,6 +509,16 @@ function Helper() {
     ]);
   }
 
+  /** Every once in a while, quietly, offer to name and tag the pile. */
+  async function maybeOfferTidy(): Promise<void> {
+    if (Date.now() - (Number(localStorage.getItem(TIDY_KEY)) || 0) < TIDY_EVERY_MS) return;
+    const here = await currentFolder().catch(() => 1);
+    const sessions = await listSessions(here).catch(() => []);
+    if (sessions.length < 8 || sessions.filter((s) => !tagOf(s.id)).length < 5) return;
+    localStorage.setItem(TIDY_KEY, String(Date.now()));
+    nudge("", [], TIDY_ASK);
+  }
+
   async function reply(history: HelperMessage[], opts: { quiet?: boolean; depth?: number; note?: string } = {}): Promise<boolean> {
     let more: string | null = null;
     let next: HelperMessage[] = history;
@@ -582,14 +628,19 @@ function Helper() {
 
   async function undo(at: number, i: number) {
     const card = cards[at]?.[i];
-    if (!card?.undoId) return;
+    if (!card?.undoId) {
+      // Never a silent nothing: a card that cannot be taken back says so.
+      patch(at, i, { note: "Nothing recorded to undo on this card." });
+      return;
+    }
     try {
       const r = await runAction({ do: "undo", undo_id: card.undoId });
       patch(at, i, { state: "undone", note: r.note });
       system.current = null;
       setMessages((m) => [...m, { role: "user", content: `(Undone: ${describeAction(card.action)})` }]);
     } catch (e) {
-      patch(at, i, { note: String(e) });
+      // The card stays undoable — the note carries what went wrong, in full.
+      patch(at, i, { note: `Undo failed: ${String(e)}` });
     }
   }
 
@@ -746,9 +797,12 @@ function Helper() {
                     });
                   }}
                 >
-                  <Markdown>{parseReply(m.content).prose || "Here:"}</Markdown>
+                  {parseReply(m.content).prose && <Markdown>{parseReply(m.content).prose}</Markdown>}
                   {cards[at]?.map((c, i) => (
                     <div key={i} className={`helper-card ${c.state}`}>
+                      {/* While the card is running, a spinner rides beside what
+                          it is doing — the action is happening right now. */}
+                      {c.state === "running" && <span className="spinner" aria-label="Working" />}
                       <span>{describeAction(c.action)}</span>
                       {c.state === "done" || c.state === "failed" || c.state === "undone" ? (
                         <span className="helper-card-end">
@@ -771,13 +825,19 @@ function Helper() {
                               onChange={(e) => patch(at, i, { input: e.target.value })}
                             />
                           )}
-                          <button
-                            className={isDangerous(c.action) ? "btn danger" : "btn btn-send"}
-                            disabled={c.state === "running"}
-                            onClick={() => void press(at, i)}
-                          >
-                            {c.state === "running" ? "Doing it…" : "Do it"}
-                          </button>
+                          {c.state === "running" && isBulk(c.action) ? (
+                            <button className="btn" onClick={() => stopBulk()}>
+                              Stop
+                            </button>
+                          ) : (
+                            <button
+                              className={isDangerous(c.action) ? "btn danger" : "btn btn-send"}
+                              disabled={c.state === "running"}
+                              onClick={() => void press(at, i)}
+                            >
+                              {c.state === "running" ? "Doing it…" : "Do it"}
+                            </button>
+                          )}
                         </span>
                       )}
                     </div>
@@ -833,6 +893,14 @@ function Helper() {
                   }
                 }}
               />
+              <span className="helper-mic">
+                <Mic
+                  compact
+                  onPhrase={(text) => setDraft((d) => (d ? `${d.trimEnd()} ${text}` : text))}
+                  timeoutSeconds={micTimeout}
+                  onTimeoutChange={() => {}}
+                />
+              </span>
             </span>
             <button className="btn btn-send" type="submit" disabled={!draft.trim() || writing}>
               Ask

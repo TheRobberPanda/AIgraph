@@ -192,6 +192,16 @@ export function IconTrash(props: SVGProps<SVGSVGElement>) {
   );
 }
 
+/** The enter/return key — sending the line. */
+export function IconReturn(props: SVGProps<SVGSVGElement>) {
+  return (
+    <Base {...props}>
+      <path d="M9 13l-4-4 4-4" />
+      <path d="M5 9h11a3 3 0 0 1 3 3v7" />
+    </Base>
+  );
+}
+
 /** A counter-clockwise arrow — rewinding the conversation to before a turn. */
 export function IconRewind(props: SVGProps<SVGSVGElement>) {
   return (
@@ -522,6 +532,30 @@ export function IconTag(props: SVGProps<SVGSVGElement>) {
     <Base width="15" height="15" {...props}>
       <path d="M3 12V4a1 1 0 0 1 1-1h8l9 9-9 9z" />
       <circle cx="8" cy="8" r="1.4" />
+    </Base>
+  );
+}
+
+/** A conversation's group: a cluster — one shape, three dots, many of a kind. */
+export function IconGroup(props: SVGProps<SVGSVGElement>) {
+  return (
+    <Base {...props}>
+      {/* Centred in the 24x24 box: the first draft sat its circles in the
+          top-left corner, and the icon read as empty at menu size. */}
+      <circle cx="7.5" cy="8" r="2.8" />
+      <circle cx="16.5" cy="8" r="2.8" />
+      <circle cx="12" cy="16" r="2.8" />
+    </Base>
+  );
+}
+
+/** A conversation of only a few turns: an hourglass, little time spent in it. */
+export function IconShort(props: SVGProps<SVGSVGElement>) {
+  return (
+    <Base width="14" height="14" {...props}>
+      <path d="M7 3h10M7 21h10" />
+      <path d="M8 3v2.5c0 2 4 3.5 4 6.5s-4 4.5-4 6.5V21" />
+      <path d="M16 3v2.5c0 2-4 3.5-4 6.5s4 4.5 4 6.5V21" />
     </Base>
   );
 }

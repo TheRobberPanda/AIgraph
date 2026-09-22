@@ -569,6 +569,9 @@ export function openrouterCredits(): Promise<RouterCredits | null> {
 export interface EmbeddedStatus {
   /** Which build we installed, if we installed it. */
   server_build?: string | null;
+  /** The engine flavours with a working install, and the one that would run. */
+  flavours?: string[];
+  flavour?: string | null;
   /** Whether a vendor-neutral GPU build exists for this platform. */
   vulkan_available?: boolean;
   /** Whether a CUDA llama-server can be installed: a prebuilt archive on
@@ -590,6 +593,12 @@ export interface EmbeddedStatus {
 
 export function embeddedStatus(): Promise<EmbeddedStatus> {
   return invoke<EmbeddedStatus>("embedded_status");
+}
+
+/** Run the installed engine of this flavour from now on. A running server is
+ *  stopped, so the next start picks the new one up. */
+export function setEngineFlavour(flavour: string): Promise<void> {
+  return invoke("set_engine_flavour", { flavour });
 }
 
 export function downloadEmbeddedModel(): Promise<void> {

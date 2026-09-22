@@ -100,6 +100,15 @@ pub struct SessionSummary {
     /// The conversation's subject, set while it is being had and re-told when
     /// it is digested. It is the whole of what a lived-in title shows up top.
     pub tag: String,
+    /// The conversation's identity, given once and never changed by anything:
+    /// renaming, retagging, moving, reading again — none of it touches this.
+    /// Recall bookkeeping keys on it, so none of those can cut what a
+    /// conversation recalled loose from it.
+    pub uid: String,
+    /// What the read says is concretely in the conversation — its topics,
+    /// things, concepts. Up to two words each, kept for the model to find
+    /// ideas with; shown only where a person asks for the detail.
+    pub subtags: Vec<String>,
     pub archived: bool,
     pub folder_id: i64,
     /// How many turns the last read covered. Fewer than `turn_count` on a
@@ -183,6 +192,9 @@ pub struct Recorded {
     pub session_id: i64,
     pub title: String,
     pub started_at: String,
+    /// The read's retrieval labels for what is in the conversation, if any —
+    /// shown to the model with the conversation, never to the person.
+    pub subtags: Vec<String>,
     /// `(role, text)` in the order they were said.
     pub turns: Vec<(String, String)>,
 }
@@ -714,8 +726,8 @@ impl Store {
         let tx = self.conn.transaction()?;
         tx.execute(
             "INSERT INTO sessions
-               (started_at, ended_at, md_path, transcript, model, extract_state, ai_profile)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6)",
+               (uid, started_at, ended_at, md_path, transcript, model, extract_state, ai_profile)
+             VALUES (lower(hex(randomblob(16))), ?1, ?2, ?3, ?4, ?5, 'pending', ?6)",
             params![
                 started_at.to_rfc3339(),
                 ended_at.to_rfc3339(),
@@ -886,7 +898,7 @@ impl Store {
                               ORDER BY t.ord LIMIT 1), ''),
                     s.title, s.archived, s.folder_id, s.digested_turns,
                     (SELECT COALESCE(SUM(LENGTH(t.text)), 0) FROM turns t WHERE t.session_id = s.id),
-                    s.tag
+                    s.tag, s.subtags, s.uid
              FROM sessions s
              WHERE (?2 IS NULL OR s.folder_id = ?2)
              ORDER BY s.started_at DESC
@@ -910,6 +922,13 @@ impl Store {
                 digested_turns: r.get(12)?,
                 text_chars: r.get(13)?,
                 tag: r.get(14)?,
+                subtags: r
+                    .get::<_, String>(15)?
+                    .split(',')
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty())
+                    .collect(),
+                uid: r.get(16)?,
             })
         })?;
 
@@ -1865,7 +1884,7 @@ impl Store {
     /// the phrasing, the digressions, and the order things arrived in.
     pub fn folder_turns(&self, folder: Option<i64>) -> Result<Vec<Recorded>> {
         let mut stmt = self.conn.prepare(
-            "SELECT s.id, COALESCE(s.title, ''), s.started_at, t.role, t.text
+            "SELECT s.id, COALESCE(s.title, ''), s.started_at, s.subtags, t.role, t.text
              FROM sessions s JOIN turns t ON t.session_id = s.id
              WHERE s.archived = 0 AND (?1 IS NULL OR s.folder_id = ?1)
              ORDER BY s.started_at, s.id, t.ord",
@@ -1877,14 +1896,26 @@ impl Store {
                 r.get::<_, String>(2)?,
                 r.get::<_, String>(3)?,
                 r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
             ))
         })?;
 
         let mut out: Vec<Recorded> = Vec::new();
         for row in rows {
-            let (id, title, started_at, role, text) = row?;
+            let (id, title, started_at, subtags, role, text) = row?;
             if out.last().map(|c: &Recorded| c.session_id != id).unwrap_or(true) {
-                out.push(Recorded { session_id: id, title, started_at, turns: Vec::new() });
+                out.push(Recorded {
+                    session_id: id,
+                    title,
+                    started_at,
+                    subtags: subtags
+                        .split(',')
+                        .map(|t| t.trim())
+                        .filter(|t| !t.is_empty())
+                        .map(|t| t.to_string())
+                        .collect(),
+                    turns: Vec::new(),
+                });
             }
             out.last_mut().expect("just pushed").turns.push((role, text));
         }
@@ -2516,8 +2547,22 @@ impl Store {
              GROUP BY tag ORDER BY c DESC, tag
              LIMIT 40",
         )?;
-        let rows = stmt.query_map([folder], |r| r.get(0))?;
-        rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
+        let rows =
+            stmt.query_map([folder], |r| Ok((r.get::<_, String>(0)?, r.get::<_, usize>(1)?)))?;
+        // A conversation may wear several, in one comma-joined field, so the
+        // rows are combinations: what the picker offers is the categories in
+        // them, each counted once per conversation that wears it, commonest
+        // first.
+        let mut count: std::collections::HashMap<String, usize> = Default::default();
+        for row in rows {
+            let (stored, uses) = row?;
+            for t in split_session_tags(&stored) {
+                *count.entry(t).or_default() += uses.max(1);
+            }
+        }
+        let mut out: Vec<(String, usize)> = count.into_iter().collect();
+        out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        Ok(out.into_iter().map(|(t, _)| t).take(40).collect())
     }
 
     /// Every idea with its stored vector, for shortlisting.
@@ -3244,11 +3289,22 @@ impl Store {
 
     /// Keep messages taken out of the live conversation, by deleting one or
     /// rewinding past it. They show in the bin under Messages.
-    /// The earlier ideas a reply tied the conversation to.
+    /// A conversation's identity, read by id. The live conversation carries
+    /// its own copy so bookkeeping recorded while it is being had matches
+    /// what it is filed as, whatever its name, tag or digest state is by then.
+    pub fn session_uid(&self, session_id: i64) -> Result<String> {
+        self.conn
+            .query_row("SELECT uid FROM sessions WHERE id = ?1", [session_id], |r| r.get(0))
+            .map_err(Into::into)
+    }
+
+    /// What a reply tied the conversation to, kept for the threads and the
+    /// mention counts: the earlier ideas it recalled, under the conversation
+    /// it was said in.
     pub fn record_recall(
         &mut self,
         idea_ids: &[i64],
-        conversation_started_at: Option<&str>,
+        conversation_uid: Option<&str>,
         session_id: Option<i64>,
     ) -> Result<()> {
         if idea_ids.is_empty() {
@@ -3258,9 +3314,9 @@ impl Store {
         let tx = self.conn.transaction()?;
         for id in idea_ids {
             tx.execute(
-                "INSERT INTO recall_mentions (idea_id, conversation_started_at, session_id, created_at)
+                "INSERT INTO recall_mentions (idea_id, conversation_uid, session_id, created_at)
                  SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM ideas WHERE id = ?1)",
-                params![id, conversation_started_at, session_id, now],
+                params![id, conversation_uid, session_id, now],
             )?;
         }
         tx.commit()?;
@@ -3268,11 +3324,29 @@ impl Store {
     }
 
     /// A live conversation was filed: its recalls now belong to the session.
-    pub fn file_recall_mentions(&mut self, started_at: &str, session_id: i64) -> Result<()> {
+    ///
+    /// Matched on the conversation's own identifier, carried unchanged from
+    /// the first message to the filing — so renaming, retagging, moving or
+    /// reading the conversation again between the two changes nothing, and a
+    /// clock that does not round-trip through a restart cannot either. Filed
+    /// rows are then stamped with the session's own identifier, the one the
+    /// sync layer gave it, so everything said here stays tied to it whatever
+    /// its name, tag or digest state is called later. The started-at fallback
+    /// catches rows recorded before identifiers existed.
+    pub fn file_recall_mentions(
+        &mut self,
+        conversation_uid: &str,
+        started_at: Option<&str>,
+        session_id: i64,
+    ) -> Result<()> {
         self.conn.execute(
-            "UPDATE recall_mentions SET session_id = ?2
-              WHERE session_id IS NULL AND conversation_started_at = ?1",
-            params![started_at, session_id],
+            "UPDATE recall_mentions
+                SET session_id = ?3,
+                    conversation_uid = (SELECT uid FROM sessions WHERE id = ?3)
+              WHERE session_id IS NULL
+                AND (conversation_uid = ?1
+                     OR (?2 <> '' AND conversation_started_at = ?2))",
+            params![conversation_uid, started_at, session_id],
         )?;
         Ok(())
     }
@@ -3324,21 +3398,24 @@ impl Store {
         }
         {
             let mut stmt = self.conn.prepare(
-                "SELECT idea_id, session_id, COALESCE(conversation_started_at, '') FROM recall_mentions",
+                "SELECT idea_id, session_id, conversation_uid FROM recall_mentions",
             )?;
             let rows = stmt.query_map([], |r| {
                 Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, String>(2)?))
             })?;
             for row in rows {
-                let (idea, session, started) = row?;
+                let (idea, session, uid) = row?;
                 // Only ideas this folder holds; a recall reaching outside it
                 // is not part of any thread here.
                 if !titles.contains_key(&idea) {
                     continue;
                 }
-                let key = match session {
-                    Some(id) => format!("s{id}"),
-                    None => format!("r{started}"),
+                // The conversation's own identifier first; the started-at
+                // string only where an old row never got one.
+                let key = match (session, uid.is_empty()) {
+                    (Some(id), _) => format!("s{id}"),
+                    (None, false) => format!("u{uid}"),
+                    (None, true) => continue,
                 };
                 units.entry(key).or_insert((session, BTreeSet::new())).1.insert(idea);
             }
@@ -3810,19 +3887,96 @@ impl Store {
         title: &str,
         tag: &str,
     ) -> Result<()> {
+        // The tag here is a guess made from the first words. Where the person
+        // has already filed the conversation under more than one category
+        // themselves, the guess does not get to undo it: the title is still
+        // written, the categories are left as they are.
+        let keep = self.session_tag_list(session_id)?.len() > 1;
         self.conn.execute(
-            "UPDATE sessions SET tag = ?2,
+            "UPDATE sessions SET tag = CASE WHEN ?4 THEN tag ELSE ?2 END,
                     title = CASE WHEN title_locked = 0 THEN ?3 ELSE title END
               WHERE id = ?1",
-            params![session_id, tag, title],
+            params![session_id, tag, title, keep],
         )?;
         Ok(())
     }
 
     /// Give a session its subject alone, as a digest decides what it was about.
+    ///
+    /// A conversation may wear several categories — the person can file it
+    /// under as many as [`crate::store::MAX_SESSION_TAGS`], and the rail's
+    /// picker offers all of them. The app's own filing, whether from the first
+    /// words or from one read, is a guess; where the person has already filed
+    /// a conversation under more than one category, that guess is not evidence
+    /// enough to undo their choice, so the app leaves it alone. One category
+    /// or none, and it still corrects it.
     pub fn set_session_tag(&mut self, session_id: i64, tag: &str) -> Result<()> {
+        if self.session_tag_list(session_id)?.len() > 1 {
+            return Ok(());
+        }
+        self.write_session_tags(session_id, &[tag.to_string()])
+    }
+
+    /// Set exactly the categories a session wears, primary first — what the
+    /// person's own picker writes.
+    pub fn set_session_tags(&mut self, session_id: i64, tags: &[String]) -> Result<()> {
+        self.write_session_tags(session_id, tags)
+    }
+
+    /// Add a category to a session, keeping the ones it already wears and the
+    /// order they are in. Used where a read has evidence of one more thing a
+    /// conversation is about, not of what it is *not*.
+    pub fn add_session_tag(&mut self, session_id: i64, tag: &str) -> Result<()> {
+        let mut list = self.session_tag_list(session_id)?;
+        if list.iter().any(|t| t == tag) {
+            return Ok(());
+        }
+        list.push(tag.to_string());
+        list.truncate(MAX_SESSION_TAGS);
+        self.write_session_tags(session_id, &list)
+    }
+
+    fn write_session_tags(&mut self, session_id: i64, tags: &[String]) -> Result<()> {
+        // One field, comma-joined: a category is one word and never holds a
+        // comma, so the separator is unambiguous, and the sessions query keeps
+        // reading it as one column.
+        let joined = tags
+            .iter()
+            .map(|t| t.trim())
+            .filter(|t| !t.is_empty())
+            .take(MAX_SESSION_TAGS)
+            .collect::<Vec<_>>()
+            .join(",");
         self.conn
-            .execute("UPDATE sessions SET tag = ?2 WHERE id = ?1", params![session_id, tag])?;
+            .execute("UPDATE sessions SET tag = ?2 WHERE id = ?1", params![session_id, joined])?;
+        Ok(())
+    }
+
+    /// The group a conversation already wears, if any — read before the digest
+    /// decides whether this read may give it its first group.
+    pub fn session_tag(&self, session_id: i64) -> Result<Option<String>> {
+        self.conn
+            .query_row("SELECT tag FROM sessions WHERE id = ?1", [session_id], |r| r.get(0))
+            .map_err(Into::into)
+    }
+
+    /// The categories a conversation wears, primary first.
+    pub fn session_tag_list(&self, session_id: i64) -> Result<Vec<String>> {
+        let stored: String = self
+            .conn
+            .query_row("SELECT tag FROM sessions WHERE id = ?1", [session_id], |r| r.get(0))
+            .unwrap_or_default();
+        Ok(split_session_tags(&stored))
+    }
+
+    /// The read's retrieval labels for what is in the conversation. Written
+    /// whole on each full read — the newest read has seen the whole of what
+    /// the conversation now is, so its word is the one kept.
+    pub fn set_session_subtags(&mut self, session_id: i64, subtags: &[String]) -> Result<()> {
+        self.conn.execute(
+            "UPDATE sessions SET subtags = ?2 WHERE id = ?1",
+            params![session_id, subtags.join(", ")],
+        )?;
         Ok(())
     }
 
@@ -4698,10 +4852,70 @@ fn collapse_repeated_ideas(g: &mut Graph) {
     }
 }
 
+/// An idea's category, tidied: lowercase, one line, no trailing punctuation.
+/// No head-word cut and no length cap — the extraction prompt asks for a short
+/// tag but lets it take however many words the subject needs, and cutting
+/// "central bank policy" to "central" threw the subject away.
 fn normalize_category(raw: &str) -> String {
-    let cleaned: String =
-        raw.trim().to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
-    cleaned.chars().take(40).collect()
+    raw.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+        .trim_end_matches(&['.', '!', '?', ',', ':'][..])
+        .to_string()
+}
+
+/// Subtags as the read returned them: lowercase labels of at most two words,
+/// comma-joined for storage, trimmed of punctuation and duplicates. They are
+/// retrieval keys the model composes with, so two words are allowed — this is
+/// the one place the one-word tag rule does not reach.
+pub fn normalize_subtags(raw: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for tag in raw {
+        let clean = tag
+            .trim()
+            .trim_matches(|c| c == '"' || c == '\'')
+            .trim_end_matches(&['.', '!', '?', ',', ':'][..])
+            .to_lowercase();
+        let words: Vec<&str> = clean.split_whitespace().collect();
+        if words.is_empty() || words.len() > 2 {
+            continue;
+        }
+        let clean = words.join(" ");
+        if !out.contains(&clean) {
+            out.push(clean);
+        }
+        if out.len() >= 5 {
+            break;
+        }
+    }
+    out
+}
+
+/// The most categories one conversation may wear. Past a handful the map's
+/// colour stops meaning anything and the picker's list stops being a glance.
+/// Kept here as well as in the rail's own cache (`MAX_CATEGORIES`) because the
+/// store is what a second window, the assistant and the digest read.
+pub const MAX_SESSION_TAGS: usize = 4;
+
+/// The categories a conversation wears, out of the one field they are stored
+/// in — comma-joined, primary first, as `set_session_tags` writes them.
+///
+/// One word each: the one-word rule is what makes a comma an unambiguous
+/// separator, and it is also why a stray older label that spans whitespace is
+/// dropped rather than offered as a category.
+pub fn split_session_tags(stored: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for part in stored.split(',') {
+        let w = part.split_whitespace().next().unwrap_or_default().to_lowercase();
+        if !w.is_empty() && !out.contains(&w) && !w.contains(char::is_whitespace) {
+            out.push(w);
+        }
+        if out.len() >= MAX_SESSION_TAGS {
+            break;
+        }
+    }
+    out
 }
 
 /// A conversation's name: what was said first.
@@ -5142,6 +5356,7 @@ mod tests {
             retried: false,
             conversation: Default::default(),
             title: String::new(),
+            subtags: vec![],
             definitions: vec![],
         };
         store.save_extraction(session_id, &extraction, "test", "m").unwrap();
@@ -5190,6 +5405,7 @@ mod tests {
                     retried: false,
                     conversation: Default::default(),
                     title: String::new(),
+                    subtags: vec![],
                     definitions: vec![],
                 },
                 "t",
@@ -5794,6 +6010,7 @@ mod tests {
                     retried: false,
                     conversation: Default::default(),
                     title: String::new(),
+                    subtags: Vec::new(),
                     definitions: vec![],
                 },
                 "test",
@@ -5968,6 +6185,7 @@ mod tests {
                     retried: false,
                     conversation: Default::default(),
                     title: String::new(),
+                    subtags: vec![],
                     definitions: vec![],
                 },
                 "test",

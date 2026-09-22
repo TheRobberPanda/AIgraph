@@ -33,6 +33,7 @@ export default function Mic({
   disabled,
   timeoutSeconds,
   onTimeoutChange,
+  compact,
 }: {
   onPhrase: (text: string) => void;
   /** Whether anything is being said right now, for whoever is drawing it. */
@@ -41,6 +42,9 @@ export default function Mic({
   /** Seconds of silence before listening stops itself. 0 means never. */
   timeoutSeconds: number;
   onTimeoutChange: (seconds: number) => void;
+  /** Inside a text box: icon only, no timeout dropdown — the timeout comes
+   *  from the shared setting, changed in the composer's own picker. */
+  compact?: boolean;
 }) {
   const [installed, setInstalled] = useState<boolean | null>(null);
   const [downloadMb, setDownloadMb] = useState(0);
@@ -209,25 +213,50 @@ export default function Mic({
     );
   }
 
+  const tip = active
+    ? speaking
+      ? "Hearing you — click to stop"
+      : "Listening. Speak, or click to stop"
+    : phase === "starting"
+      ? "Loading the speech model…"
+      : phase === "stopping"
+        ? "Stopping…"
+        : "Dictate";
+
+  if (compact) {
+    // No room for the status line or the timeout picker inside a text box:
+    // errors and the state go on the hover instead.
+    return (
+      <button
+        type="button"
+        className={`btn mic compact${active ? " on" : ""}${busy ? " busy" : ""}`}
+        onClick={toggle}
+        disabled={disabled}
+        data-tip={error ? `${tip} — ${error}` : tip}
+        aria-label={active ? "Stop dictating" : "Dictate"}
+        aria-pressed={active}
+        aria-busy={busy}
+      >
+        {busy ? (
+          <span className="spinner" aria-hidden="true" />
+        ) : (
+          <span className={`mic-dot${active ? " rec" : ""}${speaking ? " live" : ""}`} aria-hidden="true" />
+        )}
+        <IconMic />
+      </button>
+    );
+  }
+
   return (
     <>
       {error && <span className="mic-status error">{error}</span>}
       <span className="idle-pick" ref={timeoutMenuRef}>
         <button
+          type="button"
           className={`btn mic${active ? " on" : ""}${busy ? " busy" : ""}`}
           onClick={toggle}
           disabled={disabled}
-          data-tip={
-            active
-              ? speaking
-                ? "Hearing you — click to stop"
-                : "Listening. Speak, or click to stop"
-              : phase === "starting"
-                ? "Loading the speech model…"
-                : phase === "stopping"
-                  ? "Stopping…"
-                  : "Dictate"
-          }
+          data-tip={tip}
           aria-label={active ? "Stop dictating" : "Dictate"}
           aria-pressed={active}
           aria-busy={busy}
@@ -243,6 +272,7 @@ export default function Mic({
             side of the button that does the listening, so choosing "never"
             doesn't require starting to dictate first. */}
         <button
+          type="button"
           className="mic-caret"
           aria-expanded={showTimeouts}
           aria-label="Dictation timeout"
@@ -259,6 +289,7 @@ export default function Mic({
             {TIMEOUTS.map((secs) => (
               <li key={secs}>
                 <button
+                  type="button"
                   className={timeoutSeconds === secs ? "pick-option on" : "pick-option"}
                   onClick={() => {
                     onTimeoutChange(secs);

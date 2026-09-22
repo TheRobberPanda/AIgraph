@@ -335,6 +335,12 @@ pub fn migrate(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
         // the derived list of idea subjects still rides on `SessionSummary.tags`.
         conn.execute_batch("ALTER TABLE sessions ADD COLUMN tag TEXT NOT NULL DEFAULT '';")?;
     }
+    if !session_cols.iter().any(|c| c == "subtags") {
+        // The read's own labels for what is concretely in the conversation —
+        // up to two words each, unlike `tag`, because these are retrieval keys
+        // the model composes with rather than labels a person scans.
+        conn.execute_batch("ALTER TABLE sessions ADD COLUMN subtags TEXT NOT NULL DEFAULT '';")?;
+    }
 
     let columns: Vec<String> = conn
         .prepare("SELECT name FROM pragma_table_info('embeddings')")?
@@ -761,6 +767,38 @@ fn sync_tracking(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
                  INSERT INTO sync_log (tbl, uid, op, at) VALUES ('{t}', OLD.uid, 'delete', {NOW});
              END;"
         ))?;
+    }
+
+    // Recall bookkeeping carries the same identifier the sync layer gives
+    // every conversation — given once, never derived from anything that
+    // changes — so renaming, retagging, moving or reading a conversation
+    // again cannot cut what it recalled loose from it. Filled in from the
+    // conversations that already own the mentions: by session where one was
+    // recorded, by the started-at match the filing used before otherwise.
+    if conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'recall_mentions'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+        > 0
+    {
+        let recall_cols: Vec<String> = conn
+            .prepare("SELECT name FROM pragma_table_info('recall_mentions')")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        if !recall_cols.iter().any(|c| c == "conversation_uid") {
+            conn.execute_batch(
+                "ALTER TABLE recall_mentions ADD COLUMN conversation_uid TEXT NOT NULL DEFAULT '';
+                 UPDATE recall_mentions SET conversation_uid = COALESCE(
+                     (SELECT s.uid FROM sessions s WHERE s.id = recall_mentions.session_id),
+                     (SELECT s.uid FROM sessions s
+                       WHERE s.started_at = recall_mentions.conversation_started_at
+                       LIMIT 1))
+                  WHERE conversation_uid = '';",
+            )?;
+        }
     }
     Ok(())
 }

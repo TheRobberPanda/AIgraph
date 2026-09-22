@@ -36,12 +36,24 @@ pub struct ActiveSession {
     pub title: Option<String>,
     /// The conversation's subject, told while it is being had.
     pub tag: Option<String>,
+    /// The conversation's identity, drawn once when it starts and carried
+    /// unchanged to its filing — through renames, retags, re-reads, and the
+    /// restart that loses the clock. Recall bookkeeping keys on it, so none
+    /// of those can cut what the conversation recalled loose from it.
+    pub uid: String,
 }
 
 impl ActiveSession {
     pub fn new(model: impl Into<String>) -> Self {
         let now = Utc::now();
-        Self { started_at: now, last_activity: now, model: model.into(), title: None, tag: None }
+        Self {
+            started_at: now,
+            last_activity: now,
+            model: model.into(),
+            title: None,
+            tag: None,
+            uid: format!("c-{}", uuid::Uuid::new_v4()),
+        }
     }
 
     pub fn touch(&mut self) {

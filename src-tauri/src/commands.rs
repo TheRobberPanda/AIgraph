@@ -16,8 +16,8 @@ use crate::reconcile;
 use crate::session::{ActiveSession, EndReason};
 use crate::settings::{ModelChoice, Settings};
 use crate::store::{
-    ConversationView, Diagnostics, Graph, IdeaView, SessionSummary, SourceView, Store, StoredIdea,
-    StoredTurn,
+    normalize_subtags, ConversationView, Diagnostics, Graph, IdeaView, SessionSummary, SourceView,
+    Store, StoredIdea, StoredTurn,
 };
 use crate::stt::capture::{Dictation, Event as SttEvent};
 use crate::stt::model::{DownloadProgress, Models};
@@ -611,7 +611,16 @@ pub async fn send_message(
             Some(s) => s.touch(),
             None => {
                 let model = state.active.lock().await.as_ref().map(|a| a.model.clone());
-                *session = Some(ActiveSession::new(model.unwrap_or_default()));
+                let mut active = ActiveSession::new(model.unwrap_or_default());
+                // Growing an old conversation rather than starting one: it
+                // keeps the identity that conversation was born with, so what
+                // its replies recall stays tied to it whatever happens after.
+                if let Some(id) = state.continuing.lock().await.clone() {
+                    if let Ok(uid) = state.store.lock().await.session_uid(id) {
+                        active.uid = uid;
+                    }
+                }
+                *session = Some(active);
             }
         }
     }
@@ -711,13 +720,20 @@ pub async fn send_message(
     // this one window. A stored turn that opens with `[[open:…]]` is worse
     // than noise: the model reads its own past answers, and starts offering
     // to open things nobody asked to see.
-    let archived = crate::chat::strip_markers(&reply);
+    // Markers out, then the person's own words out of it: a reply that
+    // hands the message back is not a reply. See `drop_echoed_text`.
+    let archived = crate::chat::drop_echoed_text(&crate::chat::strip_markers(&reply), &text);
     let recalled = crate::chat::recall_ids(&reply);
     if !recalled.is_empty() {
-        let started = state.session.lock().await.as_ref().map(|s| s.started_at.to_rfc3339());
+        // By the conversation's own identifier, carried unchanged from its
+        // first message to its filing — nothing mutable in between.
+        let uid = state.session.lock().await.as_ref().map(|s| s.uid.clone());
         let continuing = *state.continuing.lock().await;
-        if let Err(e) =
-            state.store.lock().await.record_recall(&recalled, started.as_deref(), continuing)
+        if let Err(e) = state
+            .store
+            .lock()
+            .await
+            .record_recall(&recalled, uid.as_deref(), continuing)
         {
             tracing::error!(error = %e, "could not record what a reply recalled");
         }
@@ -819,21 +835,23 @@ async fn annotate_live(
         format!(
             "\nTags already in use in this folder. If this is about one of \
              them, reuse it exactly as written. If none fits, make a new tag \
-             (still 1-3 short words — never a sentence):\n{}",
+             (still exactly one broad word — never a phrase):\n{}",
             known.iter().map(|c| format!("  {c}")).collect::<Vec<_>>().join("\n")
         )
     };
 
-    // `tag` is a grouping label, so it must stay a few short words. Left to
-    // itself the model drifts into a clause or a whole sentence.
+    // `tag` is the conversation's group, so it must stay a single broad word.
+    // Left to itself the model drifts into a clause or a whole sentence.
     let instruction = format!(
         "Give this message from the person a short name for the \
          conversation it starts. Return JSON only, nothing else, on one line: \
          {{\"title\":\"...\",\"tag\":\"...\"}}. title: a working name for the \
          conversation, 2-5 words, title case, no punctuation, naming the subject. \
-         tag: 1-3 short lowercase words for the broad subject, a grouping tag \
-         and never a sentence or clause, so a conversation about the same thing \
-         can be grouped by it.{known_block}"
+         tag: exactly ONE short lowercase word for what the conversation ITSELF IS \
+         — NOT what it is about; broad enough that many conversations of the same kind share \
+         it, and never a phrase, clause or \
+         specific subject, so conversations can be sorted by it at a glance. \
+         Choose ONLY from the categories already in use; if none fits, leave the tag out.{known_block}"
     );
 
     let req = ChatRequest {
@@ -851,9 +869,15 @@ async fn annotate_live(
     }
     // Only the first message may name the conversation; later ones just refresh
     // the subject, so a name already settled is not overwritten mid-thought.
+    // A group is only filled in while there is none: once the person (or a
+    // earlier guess) has grouped it, that stands.
+    let has_tag = {
+        let session = state.session.lock().await;
+        session.as_ref().and_then(|s| s.tag.as_deref()).map_or(true, str::is_empty)
+    };
     let parsed = SessionAnnotation {
         title: if do_title { parsed.title } else { None },
-        tag: parsed.tag.map(sanitize_tag),
+        tag: if has_tag { parsed.tag.map(sanitize_tag) } else { None },
     };
 
     {
@@ -903,19 +927,20 @@ fn parse_annotation(reply: &str) -> SessionAnnotation {
     SessionAnnotation { title: field("title"), tag: field("tag") }
 }
 
-/// A model's free-answer "tag" collapsed into the tag it was asked for: a few
-/// short lowercase words, never a sentence. Most of the length is a drifted
-/// model wrapping a subject in a clause ("things I want to remember about my
-/// health") — cut to its head words and kept usable as a group label.
+/// A model's free-answer "tag" collapsed into the tag it was asked for: a
+/// single short lowercase word, never a phrase. A conversation tag is a broad
+/// grouping label, so a drifted model wrapping a subject in a clause ("things
+/// I want to remember about my health") is cut to its head word — and a
+/// two- or three-word label ("personal finance") loses everything past the
+/// first, which is what keeps the number of conversation tags small.
 fn sanitize_tag(raw: String) -> String {
-    let words: Vec<&str> = raw.split_whitespace().collect();
-    if words.is_empty() {
-        return String::new();
-    }
-    let tail = if words.len() > 3 { &words[..3] } else { &words[..] };
-    let mut tag = tail.join(" ");
-    tag = tag.trim_end_matches(&['.', '!', '?', ',', ':'][..]).to_lowercase();
-    tag.split_whitespace().collect::<Vec<_>>().join(" ")
+    raw.trim()
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(&['.', '!', '?', ',', ':'][..])
+        .to_lowercase()
+        .to_string()
 }
 
 /// One line per reply in the log, naming where the time went.
@@ -995,7 +1020,9 @@ pub async fn answer_turn(
         .chat_stream(&request, &|_: ChunkKind, _: &str| {})
         .await
         .map_err(|e| e.to_string())?;
-    let archived = crate::chat::strip_markers(&reply);
+    // Markers out, then the person's own words out of it: a reply that
+    // hands the message back is not a reply. See `drop_echoed_text`.
+    let archived = crate::chat::drop_echoed_text(&crate::chat::strip_markers(&reply), &text);
     {
         let mut guard = state.conversation.lock().await;
         let answered = guard.as_mut().is_some_and(|c| c.answer_at(at, &text, &archived));
@@ -1365,9 +1392,15 @@ pub async fn end_session_inner(
         }
     };
 
-    if let Err(e) =
-        state.store.lock().await.file_recall_mentions(&started_at.to_rfc3339(), session_id)
-    {
+    // The live conversation's own identifier and clock, read before the state
+    // clears: the mentions recorded while it was being had match the filing
+    // on the identifier, whatever became of name, tag or digest by now.
+    let uid = state.session.lock().await.as_ref().map(|s| s.uid.clone()).unwrap_or_default();
+    if let Err(e) = state.store.lock().await.file_recall_mentions(
+        &uid,
+        Some(&started_at.to_rfc3339()),
+        session_id,
+    ) {
         tracing::error!(error = %e, "could not file what this conversation recalled");
     }
 
@@ -1693,11 +1726,32 @@ pub async fn extract_session_inner(
                     state.store.lock().await.set_session_title_ai(session_id, &extraction.title);
             }
 
+            // The read's retrieval labels for what is in the conversation,
+            // written whole on a full read — the newest read has seen all of
+            // what the conversation now is. A failure is logged, not fatal.
+            if !partial && !extraction.subtags.is_empty() {
+                let subtags = normalize_subtags(&extraction.subtags);
+                if let Err(e) = state.store.lock().await.set_session_subtags(session_id, &subtags)
+                {
+                    tracing::warn!(error = %e, "could not save subtags");
+                }
+            }
+
             // The digest re-assigns the conversation's subject from what it
             // actually turned out to be about: the category the model gave the
             // most ideas. The message-time tag was a guess on the first words;
-            // this is the same subject read over the whole thing.
+            // this is the same subject read over the whole thing. A conversation
+            // with no group at all is grouped here too — the first real group
+            // in a folder has to be allowed to exist, or a quiet folder never
+            // autogroups anything.
             if !partial {
+                let current = state
+                    .store
+                    .lock()
+                    .await
+                    .session_tag(session_id)
+                    .unwrap_or_default()
+                    .unwrap_or_default();
                 let mut counts: std::collections::HashMap<String, usize> = Default::default();
                 for i in &extraction.ideas {
                     let c = i.raw.category.trim().to_ascii_lowercase();
@@ -1706,12 +1760,21 @@ pub async fn extract_session_inner(
                     }
                 }
                 if let Some((tag, _)) = counts.into_iter().max_by_key(|(_, n)| *n) {
-                    // Only a subject a conversation here already wears is taken,
-                    // so the tag stays on the same list the rail's picker
-                    // offers, never a fresh one pulled in from the ideas.
                     let tag = sanitize_tag(tag);
-                    let used = state.store.lock().await.session_tags_in(folder).unwrap_or_default();
-                    if !tag.is_empty() && used.into_iter().any(|t| t == tag) {
+                    if tag.is_empty() {
+                        // Nothing usable fell out of the read.
+                    } else if !current.is_empty() {
+                        // A group already set only moves to a subject this
+                        // folder already wears, so the tag stays on the list
+                        // the rail's picker offers, never a fresh one pulled
+                        // in from the ideas.
+                        let used = state.store.lock().await.session_tags_in(folder).unwrap_or_default();
+                        if used.into_iter().any(|t| t == tag) {
+                            let _ = state.store.lock().await.set_session_tag(session_id, &tag);
+                        }
+                    } else {
+                        // No group yet: this read is the conversation's first
+                        // real evidence of what it is, so take it as the group.
                         let _ = state.store.lock().await.set_session_tag(session_id, &tag);
                     }
                 }
@@ -2064,6 +2127,12 @@ pub async fn stop_digest(app: tauri::AppHandle, state: State<'_, AppState>) -> R
         return Ok(());
     }
     *state.stop_drain.lock().await = true;
+    // Cancel every model stream in flight right now. The extraction's own loop
+    // also watches `stop_drain` and aborts its work future, but the reads that
+    // happen after that — condensing replies, breaking paragraphs — run outside
+    // that loop. They stream on tickets, so cancelling the tickets is what
+    // makes Stop land immediately instead of letting the current call finish.
+    crate::llm::cancel::stop_all();
     // Emitted with the flag set, so the button can say a stop is coming. It
     // used to send the snapshot back unchanged, which told the screen nothing
     // had happened — which is exactly what pressing it looked like.
@@ -2320,8 +2389,12 @@ async fn reconcile_and_save(
         .save_rejections(session_id, extraction, partial)
         .map_err(|e| e.to_string())?;
 
-    condense_replies(state, session_id, adjudicator.as_ref(), model).await;
-    break_paragraphs(state, session_id, adjudicator.as_ref(), model).await;
+    if !*state.stop_drain.lock().await {
+        condense_replies(state, session_id, adjudicator.as_ref(), model).await;
+    }
+    if !*state.stop_drain.lock().await {
+        break_paragraphs(state, session_id, adjudicator.as_ref(), model).await;
+    }
     Ok(())
 }
 
@@ -2819,6 +2892,25 @@ pub async fn embedded_status(
     state: State<'_, AppState>,
 ) -> Result<crate::llm::embedded::EmbeddedStatus, String> {
     Ok(state.embedded.lock().await.status())
+}
+
+/// Run the installed engine of this flavour from now on. A running server is
+/// stopped, so the next start picks the new one up.
+#[tauri::command]
+pub async fn set_engine_flavour(
+    state: State<'_, AppState>,
+    flavour: String,
+) -> Result<(), String> {
+    if !["cuda", "vulkan", "cpu"].contains(&flavour.as_str()) {
+        return Err(format!("there is no \"{flavour}\" engine"));
+    }
+    let data_dir = state.data_dir.clone();
+    let embedded = crate::llm::embedded::Embedded::new(&data_dir);
+    if !embedded.installed_flavours().iter().any(|f| *f == flavour) {
+        return Err(format!("the {flavour} engine is not installed"));
+    }
+    state.embedded.lock().await.stop().map_err(|e| e.to_string())?;
+    embedded.set_preferred_flavour(&flavour)
 }
 
 /// Fetch the weights, reporting progress on the same channel dictation uses.
@@ -4363,7 +4455,31 @@ pub async fn set_session_tag(
     session_id: i64,
     tag: String,
 ) -> Result<(), String> {
-    state.store.lock().await.set_session_tag(session_id, tag.trim()).map_err(|e| e.to_string())?;
+    state.store.lock().await.set_session_tag(session_id, &tag.trim().split_whitespace().next().unwrap_or_default().to_lowercase()).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// File a conversation under the categories the person picked, primary first —
+/// what the rail's picker writes. Written whole, because this is the person
+/// saying what the conversation is: unlike the app's own filing, it may take a
+/// category away as well as give one.
+#[tauri::command]
+pub async fn set_session_tags(
+    state: State<'_, AppState>,
+    session_id: i64,
+    tags: Vec<String>,
+) -> Result<(), String> {
+    let clean: Vec<String> = tags
+        .iter()
+        .map(|t| t.trim().split_whitespace().next().unwrap_or_default().to_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect();
+    state
+        .store
+        .lock()
+        .await
+        .set_session_tags(session_id, &clean)
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -4743,7 +4859,7 @@ pub async fn reextract_all(
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         let state = handle.state::<AppState>();
-        drain_pending(&handle, &state).await;
+        drain_pending_in(&handle, &state, folder).await;
     });
     Ok(sessions.len())
 }
@@ -6212,11 +6328,16 @@ mod annotation_tests {
     }
 
     #[test]
-    fn a_long_sentence_tag_is_cut_to_a_few_words() {
+    fn a_long_sentence_tag_is_cut_to_one_word() {
         assert_eq!(
             sanitize_tag("Things I want to remember about my health and diet".into()),
-            "things i want".to_string(),
-            "a drifted sentence collapses to its first few words"
+            "things".to_string(),
+            "a drifted sentence collapses to its head word"
+        );
+        assert_eq!(
+            sanitize_tag("Personal Finance".into()),
+            "personal",
+            "a multi-word subject keeps only its first word"
         );
         assert_eq!(sanitize_tag("  Money .".into()), "money", "punctuation and case are cleaned");
         assert_eq!(sanitize_tag("work".into()), "work", "a clean tag passes through");

@@ -317,7 +317,13 @@ impl Ollama {
         let mut thinking = String::new();
         let mut buf = String::new();
         let mut stream = resp.bytes_stream();
-        while let Some(chunk) = stream.next().await {
+        // Stop is heard even while the stream is quiet, so pressing Stop lands
+        // immediately instead of waiting for the model to finish writing.
+        let ticket = crate::llm::cancel::start();
+        while let Some(chunk) = tokio::select! {
+            next = stream.next() => next,
+            _ = ticket.stopped() => return Ok((content, thinking)),
+        } {
             let bytes = chunk.map_err(|e| LlmError::Transport(e.to_string()))?;
             crate::llm::wire::bytes(bytes.len());
             buf.push_str(&String::from_utf8_lossy(&bytes));

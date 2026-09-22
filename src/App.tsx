@@ -18,7 +18,7 @@ import {
   IconModels,
   IconBrain,
   IconSettings,
-  IconSend,
+  IconReturn,
   IconMinimize,
   IconMaximize,
   IconClose,
@@ -2346,15 +2346,6 @@ export default function App() {
             </span>
             {annotation?.tag && <span className="chat-file-tag">{annotation.tag}</span>}
           </span>
-          <button
-            className="btn folder-btn chat-file-folder"
-            style={{ "--folder-color": folderColor(folderName) } as React.CSSProperties}
-            onClick={openFolderPicker}
-            data-tip={tr("chat_folder_tip")}
-          >
-            <FolderMark name={folderName} id={folderId} />
-            {folderName}
-          </button>
           <span className="chat-file-date">
             {longDate(new Date().toISOString())}
             <span className="chat-file-time">{timeOnly(new Date().toISOString())}</span>
@@ -2401,15 +2392,6 @@ export default function App() {
               {resumed.tag && <span className="chat-file-tag">{resumed.tag}</span>}
             </span>
           )}
-          <button
-            className="btn folder-btn chat-file-folder"
-            style={{ "--folder-color": folderColor(folderName) } as React.CSSProperties}
-            onClick={openFolderPicker}
-            data-tip={tr("chat_folder_tip")}
-          >
-            <FolderMark name={folderName} id={folderId} />
-            {folderName}
-          </button>
           {resumed.started_at && (
             <span className="chat-file-date">
               {longDate(resumed.started_at)}
@@ -2417,6 +2399,14 @@ export default function App() {
             </span>
           )}
           {isImportConversation(resumed.model) && <ImportNote />}
+          {/* The read's retrieval labels — two-word keys the model composes
+              with, kept visible here so a person can look for them, but
+              quieter than the tag: they are not filing, they are a summary. */}
+          {resumed.subtags.length > 0 && (
+            <span className="chat-subtags" data-tip={resumed.subtags.join(", ")}>
+              {resumed.subtags.join(" · ")}
+            </span>
+          )}
           {/* One tag, like an idea: a conversation's subject is what most of
               its ideas are about. The rest stay searchable, just not shown. */}
           {resumed.tags[0] && resumed.tags[0] !== resumed.tag && (
@@ -2789,23 +2779,22 @@ export default function App() {
       </div>
 
       <div className="composer">
-        {turns.length === 0 && (
-          // Before anything is said, the folder is the decision — shown large,
-          // above the box. Once the conversation is under way it steps aside
-          // to the conversation's heading.
-          <button
-            className="folder-banner"
-            style={{ "--folder-color": folderColor(folderName) } as React.CSSProperties}
-            onClick={openFolderPicker}
-          >
-            <FolderMark name={folderName} id={folderId} size={20} />
-            <span className="folder-banner-text">
-              <span className="folder-banner-label">{tr("chat_folder_label")}</span>
-              <span className="folder-banner-name">{folderName}</span>
-            </span>
-            <span className="folder-banner-change">{tr("chat_folder_change")}</span>
-          </button>
-        )}
+        {/* The folder stays a decision even as the chat fills: it says which
+            folder this conversation is talking to, above the box, whether or
+            not anything has been said yet. Once a conversation is under way it
+            shrinks to a compact row so it gets out of the way. */}
+        <button
+          className={`folder-banner${turns.length > 0 ? " compact" : ""}`}
+          style={{ "--folder-color": folderColor(folderName) } as React.CSSProperties}
+          onClick={openFolderPicker}
+        >
+          <FolderMark name={folderName} id={folderId} size={20} />
+          <span className="folder-banner-text">
+            <span className="folder-banner-label">{tr("chat_folder_label")}</span>
+            <span className="folder-banner-name">{folderName}</span>
+          </span>
+          <span className="folder-banner-change">{tr("chat_folder_change")}</span>
+        </button>
         <div className="composer-box">
         <div className="composer-field">
           {/* Behind the box, in the same metrics, so the grey text wraps
@@ -2869,7 +2858,7 @@ export default function App() {
               disabled={!draft.trim()}
               data-tip={tr("chat_send_tip")}
             >
-              <IconSend />
+              <IconReturn />
               <span className="btn-label">Send</span>
             </button>
           )}
@@ -2993,17 +2982,7 @@ export default function App() {
               data-tip={provider ? "Which model is answering" : "Nothing to talk to yet — pick a model"}
               onClick={() => setShowModels((v) => !v)}
             >
-              {provider ? (
-                sideOf(provider.kind) === "mcp" ? (
-                  <IconPlug className="nav-icon" />
-                ) : sideOf(provider.kind) === "cloud" ? (
-                  <IconCloud className="nav-icon" />
-                ) : (
-                  <IconComputer className="nav-icon" />
-                )
-              ) : (
-                <IconModels className="nav-icon" />
-              )}
+              <IconModels className="nav-icon" />
               <span>{provider
                   ? modelName(provider.model)
                   : waitingMcp
@@ -3126,7 +3105,17 @@ export default function App() {
             data-tip={provider ? `Which model is answering — ${modelName(provider.model)}` : "Nothing to talk to yet — pick a model"}
             onClick={() => setShowModels((v) => !v)}
           >
-            <IconBrain />
+            {provider ? (
+              sideOf(provider.kind) === "mcp" ? (
+                <IconPlug />
+              ) : sideOf(provider.kind) === "cloud" ? (
+                <IconCloud />
+              ) : (
+                <IconComputer />
+              )
+            ) : (
+              <IconBrain />
+            )}
           </button>
           <span className="ribbon-divider" aria-hidden="true" />
           {RIBBON_PLACES.map((kind) => {
@@ -3325,6 +3314,7 @@ export default function App() {
         <FolderPicker
           current={folderId}
           anchor={folderAnchor}
+          color={folderColor(folderName)}
           onPick={(id) => {
             setFolderId(id);
             void setCurrentFolder(id);

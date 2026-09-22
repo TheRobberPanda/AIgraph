@@ -15,7 +15,7 @@ import { loadGraph, type GraphNode } from "../lib/graph";
 import { deleteIdea, onIdeasChanged, reextractSession } from "../lib/ideas";
 import { deleteSession, setSessionArchived } from "../lib/chat";
 import ContextMenu from "./ContextMenu";
-import { categoryColors, UNCATEGORISED } from "../lib/categories";
+import { categoryColor, categoryColors, UNCATEGORISED } from "../lib/categories";
 import {
   getSettings,
   onSettingsChanged,
@@ -29,7 +29,10 @@ import { ConversationFile, IdeaFile } from "./Deep";
 import FilePanel from "./FilePanel";
 import Resolve from "./Resolve";
 import { IconFit, IconZoomIn, IconZoomOut } from "./Icons";
-import { onTagsChanged, tags as allTags } from "../lib/tags";
+// `tagMap`: each conversation's primary category, which is what the map
+// colours a node by and gathers it with. The rest of what it wears is on the
+// rail.
+import { onTagsChanged, tagMap as allTags } from "../lib/tags";
 
 /**
  * The map, drawn on a 2D canvas over a live force simulation.
@@ -335,8 +338,10 @@ interface Placed {
   /** Rings to draw, as hub and radius. Galaxy only. */
   rings: { hub: Node; radius: number }[];
   /** Each galaxy's own ellipse about the galactic centre: where it starts and
-   *  how far its two axes reach. Galaxy only. */
-  hubOrbits: Map<Node, { a: number; b: number; phase: number }>;
+   *  how far its two axes reach. Galaxy only. Grouped by category the axes are
+   *  zero and the offset is the hub's place in the packing, so the whole
+   *  packing turns as one and its groups keep their distances. */
+  hubOrbits: Map<Node, { a: number; b: number; phase: number; ox?: number; oy?: number }>;
   orbits: Orbiting[];
   roots: ForestRoot[];
   limbs: ForestLimb[];
@@ -567,12 +572,124 @@ function ringRadius(r: number, inner: number): number {
   return (96 + r * 62) * inner;
 }
 
+/** How far a packed category's disc stands clear of its neighbours. */
+const GROUP_GAP = 90;
+
+/** What a category's disc is drawn past its furthest member: room for the
+ *  label a node wears. The one figure the paint pass, the separating force and
+ *  the packing all measure a group by. */
+const DISC_PAD = 30;
+
+/** The galactic centre's radius: what every orbit, and every packed disc,
+ *  has to keep clear of. The same figure the centre is drawn at, below. */
+const GALACTIC_CLEAR = 120;
+
+/**
+ * Where each category's conversations stand, when the galaxy is grouped.
+ *
+ * One disc per category, packed around the centre largest first, each holding
+ * that category's own conversations with their ideas: the discs then clear
+ * each other by `GROUP_GAP`, so the colour ring drawn around a group says what
+ * is in it and nothing else — where the ungrouped galaxy spreads its systems
+ * by size alone, two conversations tagged the same could sit on opposite sides
+ * of the map and their two discs would overlap over everything between them.
+ *
+ * Inside a group its systems sit in the same golden-angle spiral the whole
+ * galaxy used to, each clear of the last by the radius the other needs.
+ *
+ * The places come back relative to the centre of the group's own disc, so the
+ * caller can turn the whole packing as one and no group can drift into
+ * another however long the map is left running.
+ */
+function packCategoryGroups(
+  groups: Node[][],
+  size: Map<Node, number>,
+  rings: Map<Node, Node[][]>,
+  inner: number,
+): { at: Map<Node, { x: number; y: number }>; reach: number } {
+  const at = new Map<Node, { x: number; y: number }>();
+  const discs = groups.map((hubs) => {
+    const offs: { x: number; y: number }[] = [];
+    let reach = 0;
+    hubs.forEach((hub, i) => {
+      const s = size.get(hub) ?? 30;
+      if (i > 0) reach += (size.get(hubs[i - 1]) ?? 30) + s + 18;
+      const a = i * 2.399963;
+      offs.push({ x: Math.cos(a) * reach, y: Math.sin(a) * reach });
+    });
+    // The circle a group is PAINTED with, measured here rather than assumed:
+    // centred on the mean of every member (the conversations and the ideas
+    // ringing them, the same set the disc is drawn around) and reaching the
+    // furthest of them plus the paint's pad. Reserving the hub layout's own
+    // circle instead left the groups overlapping — the mean sits between the
+    // hubs, so the painted circle reaches further than the layout's centre
+    // does, and two groups whose conversations were merely close painted
+    // discs that intersected.
+    const members: { x: number; y: number }[] = [];
+    hubs.forEach((hub, i) => {
+      members.push(offs[i]);
+      (rings.get(hub) ?? []).forEach((ring, r) => {
+        const radius = ringRadius(r, inner);
+        ring.forEach((_, k) => {
+          const a = (k / ring.length) * Math.PI * 2 + r * 1.1;
+          members.push({
+            x: offs[i].x + Math.cos(a) * radius,
+            y: offs[i].y + Math.sin(a) * radius,
+          });
+        });
+      });
+    });
+    let mx = 0;
+    let my = 0;
+    for (const m of members) {
+      mx += m.x;
+      my += m.y;
+    }
+    mx /= members.length;
+    my /= members.length;
+    let r = 0;
+    for (const m of members) r = Math.max(r, Math.hypot(m.x - mx, m.y - my));
+    return { hubs, offs, r: Math.max(28, r) + DISC_PAD, dx: mx, dy: my };
+  });
+
+  // Largest first, each set down at the first place walking out from the
+  // centre on the golden angle that clears every disc already there.
+  discs.sort((x, y) => y.r - x.r);
+  const laid: { cx: number; cy: number; r: number }[] = [];
+  for (const disc of discs) {
+    const start = GALACTIC_CLEAR + disc.r + GROUP_GAP;
+    let cx = Math.cos(0) * start;
+    let cy = Math.sin(0) * start;
+    for (let step = 0; step < 4000; step++) {
+      const d = start + step * Math.max(12, disc.r * 0.5);
+      const t = step * 2.399963;
+      cx = Math.cos(t) * d;
+      cy = Math.sin(t) * d;
+      const clash = laid.some((p) => Math.hypot(cx - p.cx, cy - p.cy) < disc.r + p.r + GROUP_GAP);
+      if (!clash) break;
+    }
+    laid.push({ cx, cy, r: disc.r });
+    // The painted centre is what lands on the packed place, so the circle
+    // reserved is the circle seen, whatever the pad and the members do to its
+    // middle.
+    disc.hubs.forEach((hub, i) => {
+      at.set(hub, {
+        x: cx - disc.dx + disc.offs[i].x,
+        y: cy - disc.dy + disc.offs[i].y,
+      });
+    });
+  }
+  const reach = laid.reduce((m, p) => Math.max(m, Math.hypot(p.cx, p.cy) + p.r), 0);
+  return { at, reach };
+}
+
 /** Ideas in orbit around the conversation they came from. */
 function arrangeGalaxy(
   nodes: Node[],
   links: Link[],
   spread: MapSpread = "balanced",
   flat = 1,
+  tagOf?: Map<Node, string>,
 ): Placed {
   const { hubs, ideasOf, loose } = hubsAndTheirIdeas(nodes, links);
   const placed = emptyPlaced();
@@ -588,6 +705,60 @@ function arrangeGalaxy(
     const rings = ringsOf(ideasOf.get(hub) ?? [], links);
     ringsByHub.set(hub, rings);
     size.set(hub, (rings.length ? ringRadius(rings.length - 1, inner) : 0) + hub.r + 24);
+  }
+
+  // A conversation's ideas, ringing it, wherever it ended up.
+  const placeIdeas = (hub: Node) => {
+    (ringsByHub.get(hub) ?? []).forEach((ring, r) => {
+      const radius = ringRadius(r, inner);
+      placed.rings.push({ hub, radius });
+      ring.forEach((idea, k) => {
+        // Offset per ring so neighbouring orbits do not line their nodes up
+        // into spokes.
+        const angle = (k / ring.length) * Math.PI * 2 + r * 1.1;
+        placed.orbits.push({ node: idea, hub, radius, angle });
+        idea.x = (hub.x ?? 0) + Math.cos(angle) * radius;
+        idea.y = (hub.y ?? 0) + Math.sin(angle) * radius;
+      });
+    });
+  };
+
+  // Grouped by category: the categories are the systems, each in a disc of its
+  // own, and it is the whole packing that turns.
+  if (tagOf && tagOf.size) {
+    const groups = new Map<string, Node[]>();
+    hubs.forEach((hub) => {
+      // A conversation with no category is not a system of its own: they would
+      // each get a disc, and the untagged few would be scattered as far as the
+      // tagged ones. They stand together instead, drawing no ring.
+      const t = tagOf.get(hub) ?? "\u0000none";
+      groups.set(t, [...(groups.get(t) ?? []), hub]);
+    });
+    const packed = packCategoryGroups([...groups.values()], size, ringsByHub, inner);
+    hubs.forEach((hub) => {
+      const p = packed.at.get(hub) ?? { x: 0, y: 0 };
+      hub.x = p.x;
+      hub.y = p.y;
+      hub.fx = p.x;
+      hub.fy = p.y;
+      // The orbit is the turn about the centre, its offset the hub's place in
+      // the packing: every group turns at the same rate from the same start,
+      // so their places relative to each other never change.
+      placed.hubOrbits.set(hub, { a: 0, b: 0, phase: 0, ox: p.x, oy: p.y });
+      placeIdeas(hub);
+    });
+    // An empty conversation is not a galaxy, so its orbit is not turned and
+    // gets no line; it simply stands where it was placed, clear of the rest.
+    placed.extent = grow(placed.extent, -packed.reach, -packed.reach, packed.reach, packed.reach);
+    loose.forEach((n, i) => {
+      const away = packed.reach + 60 + i * 26 * inner;
+      n.x = Math.cos(i * 2.399963) * away;
+      n.y = Math.sin(i * 2.399963) * away;
+      n.fx = n.x;
+      n.fy = n.y;
+      placed.extent = grow(placed.extent, n.x - 12, n.y - 12, n.x + 12, n.y + 12);
+    });
+    return placed;
   }
 
   // Nested elliptical orbits. Every conversation orbits the centre on its own
@@ -621,23 +792,10 @@ function arrangeGalaxy(
     const s = size.get(hub)!;
     outer = Math.max(outer, a + s);
     placed.extent = grow(placed.extent, -a - s, -b - s, a + s, b + s);
-    // An empty conversation is not a galaxy, so its orbit is not turned and
-    // gets no line; it simply stands where it was placed, clear of the rest.
     if ((ringsByHub.get(hub) ?? []).length) {
       placed.hubOrbits.set(hub, { a, b, phase });
     }
-    (ringsByHub.get(hub) ?? []).forEach((ring, r) => {
-      const radius = ringRadius(r, inner);
-      placed.rings.push({ hub, radius });
-      ring.forEach((idea, k) => {
-        // Offset per ring so neighbouring orbits do not line their nodes up
-        // into spokes.
-        const angle = (k / ring.length) * Math.PI * 2 + r * 1.1;
-        placed.orbits.push({ node: idea, hub, radius, angle });
-        idea.x = (hub.x ?? 0) + Math.cos(angle) * radius;
-        idea.y = (hub.y ?? 0) + Math.sin(angle) * radius;
-      });
-    });
+    placeIdeas(hub);
   });
 
   // Ideas whose conversation is gone drift around the outside of it all.
@@ -900,12 +1058,15 @@ const OBSIDIAN = { link: 110, linkStrength: 0.5, charge: -320, center: 0.06, col
 
 /** The neuron map is the same Obsidian look, but ideas pull together further
  *  and more loosely, so a conversation's ideas spread instead of kinking up in
- *  a knot at their source. */
-const NEURON = { link: 200, linkStrength: 0.28 };
+ *  a knot at their source. It carries its own push and label padding rather
+ *  than borrowing the forest's: the forest's weaker charge left the ideas
+ *  crowded against each other once framed, which is a hairball, not a map. */
+const NEURON = { link: 260, linkStrength: 0.28, charge: -300, chargeByRadius: 8, padding: 48 };
 
 function chargeOf(n: Node, width: number, style: MapStyle): number {
   if (tethered(n)) return 0;
   if (style === "simplified") return OBSIDIAN.charge;
+  if (style === "nodes") return NEURON.charge - n.r * NEURON.chargeByRadius;
   const rules = ruleset(width);
   return rules.charge - n.r * rules.chargeByRadius;
 }
@@ -914,6 +1075,7 @@ function collideOf(n: Node, width: number, style: MapStyle, spacing: number): nu
   if (tethered(n)) return n.r + 2;
   if (style === "simplified") return n.r + OBSIDIAN.collide;
   const rules = ruleset(width);
+  if (style === "nodes") return n.r + NEURON.padding * spacing + n.labelHalf * rules.labelShare;
   return n.r + rules.padding * spacing + n.labelHalf * rules.labelShare;
 }
 
@@ -2039,6 +2201,77 @@ function forceClusters(groups: Node[][], gapOf: () => number) {
     }
   };
 }
+
+/**
+ * Keep each category's disc clear of the next, as wholes.
+ *
+ * `forceTags` pulls a group's conversations together, which is what makes a
+ * group read as one — but two groups pulled that way can still settle on top
+ * of each other, and then their colour rings overlap: every idea near the seam
+ * sits inside the wrong one's ring. So every member of a group takes the same
+ * shove, exactly as `forceClusters` moves a conversation with its ideas: no
+ * group changes shape, only the distance between groups grows, until the discs
+ * the paint pass draws around them — the furthest member plus its pad — clear
+ * each other.
+ *
+ * An idea two conversations share is counted in neither, for the reason
+ * `clusterGroups` leaves one out: inside both radii, each push would stretch
+ * them by as much as it moved the groups, and the next push would be bigger.
+ */
+function forceTagGroups(tagOf: Map<Node, string>, links: Link[]) {
+  const owner = new Map<Node, string>();
+  for (const l of links) {
+    if (l.kind !== "from") continue;
+    const t = tagOf.get(l.source as Node);
+    if (!t) continue;
+    const idea = l.target as Node;
+    owner.set(idea, owner.has(idea) ? "\u0000shared" : t);
+  }
+  const members = new Map<string, Node[]>();
+  for (const [n, t] of tagOf) members.set(t, [...(members.get(t) ?? []), n]);
+  for (const [idea, t] of owner) members.get(t)?.push(idea);
+  const groups = [...members.values()];
+  return (alpha: number) => {
+    const info = groups.map((g) => {
+      let cx = 0;
+      let cy = 0;
+      for (const n of g) {
+        cx += n.x ?? 0;
+        cy += n.y ?? 0;
+      }
+      cx /= g.length;
+      cy /= g.length;
+      let r = 0;
+      for (const n of g) r = Math.max(r, Math.hypot((n.x ?? 0) - cx, (n.y ?? 0) - cy) + n.r);
+      // The pad the disc is drawn with, so what is kept apart is what is seen.
+      return { g, cx, cy, r: r + DISC_PAD };
+    });
+    for (let i = 0; i < info.length; i++) {
+      for (let j = i + 1; j < info.length; j++) {
+        const a = info[i];
+        const b = info[j];
+        const d = Math.hypot(b.cx - a.cx, b.cy - a.cy) || 1;
+        // The pad the discs are DRAWN with, plus the same clearance the packed
+        // (galaxy) arrangement keeps: drawn discs that merely touch read as
+        // overlapping, and the force settles a touch inside its target.
+        const need = a.r + b.r + GROUP_GAP;
+        if (d >= need) continue;
+        const push = ((need - d) / d) * alpha * 0.3;
+        const dx = (b.cx - a.cx) * push;
+        const dy = (b.cy - a.cy) * push;
+        for (const n of a.g) {
+          n.vx = (n.vx ?? 0) - dx;
+          n.vy = (n.vy ?? 0) - dy;
+        }
+        for (const n of b.g) {
+          n.vx = (n.vx ?? 0) + dx;
+          n.vy = (n.vy ?? 0) + dy;
+        }
+      }
+    }
+  };
+}
+
 /** What each spacing multiplies the room *between* clusters by — trees in a
  *  forest, flowers in a meadow, systems in a galaxy. Strong, because that gap
  *  is what the setting is named for, and the things either side of it keep
@@ -2224,6 +2457,11 @@ function Graph({
     }
   });
   const byTagRef = useRef(byTag);
+  /** When grouped by tag, the tag of each conversation, so the draw loop can
+   *  ring the ones that share one. Empty when grouping is off. */
+  const tagGroupsRef = useRef<[Node, string][]>([]);
+  /** Every conversation's group, by session id. */
+  const tagsBySessionRef = useRef<Map<number, string>>(new Map());
   /** What an arranged style worked out: rings to draw, orbits to turn,
    *  trunks to stand. Empty under `nodes`, which is laid out by force. */
   const placedRef = useRef<Placed>(NOTHING_PLACED);
@@ -2414,6 +2652,59 @@ function Graph({
     const O = paletteRef.current!.obsidian;
     ctx.fillStyle = O.bg;
     ctx.fillRect(0, 0, w, h);
+
+    // Group discs, Classic only — they belong to "Grouped by category", the
+    // arrangement setting, not to a button of their own. Each tagged
+    // conversation and the ideas that came out of it sit in one circle washed
+    // in the group's colour, so a group reads as a group before a single line
+    // is drawn over it.
+    if (byTagRef.current) {
+      const groups = new Map<string, Node[]>();
+      const tagOf = new Map<Node, string>();
+      for (const n of nodesRef.current) {
+        if (n.data.kind !== "conversation" || n.data.session_id == null) continue;
+        const t = tagsBySessionRef.current.get(n.data.session_id) ?? "";
+        if (!t) continue;
+        tagOf.set(n, t);
+        groups.set(t, [...(groups.get(t) ?? []), n]);
+      }
+      for (const l of linksRef.current) {
+        if (l.kind !== "from") continue;
+        const t = tagOf.get(l.source as Node);
+        if (t) groups.get(t)!.push(l.target as Node);
+      }
+      for (const [t, g] of groups) {
+        if (!g.length) continue;
+        let cx = 0;
+        let cy = 0;
+        const pts = g.map((n) => {
+          const s = toScreen(n, w, h);
+          cx += s.x;
+          cy += s.y;
+          return s;
+        });
+        cx /= g.length;
+        cy /= g.length;
+        // Clear the furthest member plus a fixed pad, as the tag rings do.
+        let R = 0;
+        for (const s of pts) R = Math.max(R, Math.hypot(s.x - cx, s.y - cy));
+        // The pad is a distance on the map, not on the glass: scaled with the
+        // view, the circle drawn is the circle the packing reserved, so two
+        // groups stay clear of each other at every zoom.
+        R = Math.max(28, R + DISC_PAD * viewRef.current.scale);
+        const col = categoryColor(t);
+        ctx.globalAlpha = 0.16;
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.arc(cx, cy, R, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 0.5;
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+    }
 
     const glow = glowRef.current;
     const hover = hoverRef.current;
@@ -2653,10 +2944,18 @@ function Graph({
         for (const [hub, orbit] of placed.hubOrbits) {
           // Very slow, and slower still further out — so the outer galaxies
           // drift while the inner ones do the moving, and nothing reads as a
-          // blur.
-          orbit.phase += dt * 0.003 * Math.max(0.3, Math.min(3, 700 / orbit.a));
-          hub.x = Math.cos(orbit.phase) * orbit.a;
-          hub.y = Math.sin(orbit.phase) * orbit.b;
+          // blur. (A guarded divisor: a grouped packing has no orbit to size
+          // the rate from, and its turn is the slowest there is.)
+          orbit.phase += dt * 0.003 * Math.max(0.3, Math.min(3, 700 / Math.max(1, orbit.a)));
+          const ca = Math.cos(orbit.phase);
+          const sa = Math.sin(orbit.phase);
+          // A grouped hub carries its place in the packed layout, turned with
+          // the orbit: the group it belongs to keeps its shape and its
+          // distance from every other group, at every angle.
+          const ox = orbit.ox ?? 0;
+          const oy = orbit.oy ?? 0;
+          hub.x = ca * orbit.a + ca * ox - sa * oy;
+          hub.y = sa * orbit.b + sa * oy + ca * ox;
           hub.fx = hub.x;
           hub.fy = hub.y;
         }
@@ -3162,6 +3461,60 @@ function Graph({
       });
     }
 
+    // Grouped by tag: ring every tag's conversations in a disc in the tag's
+    // own colour. The fill is a translucent wash, the rim a touch stronger,
+    // so a group is seen as a group even where the thin node colour alone
+    // would vanish into the ground. (Classic paints over this in its own
+    // pass and draws its group discs there instead — see drawObsidian.)
+    if (tagGroupsRef.current.length) {
+      const groups = new Map<string, Node[]>();
+      const tagOf = new Map<Node, string>();
+      for (const [n, t] of tagGroupsRef.current) {
+        tagOf.set(n, t);
+        groups.set(t, [...(groups.get(t) ?? []), n]);
+      }
+      // The ideas that came out of a tagged conversation belong in its disc:
+      // ringed around the conversation alone, a group's own ideas sat outside
+      // the circle drawn around them and read as another group's.
+      for (const l of linksRef.current) {
+        if (l.kind !== "from") continue;
+        const t = tagOf.get(l.source as Node);
+        if (t) groups.get(t)!.push(l.target as Node);
+      }
+      for (const [t, g] of groups) {
+        if (g.length < 1) continue;
+        let cx = 0;
+        let cy = 0;
+        const pts = g.map((n) => {
+          const s = toScreen(n, w, h);
+          cx += s.x;
+          cy += s.y;
+          return s;
+        });
+        cx /= g.length;
+        cy /= g.length;
+        // The disc has to clear the furthest conversation *and* the label it
+        // wears, so it is a fixed pad past the members rather than a snug fit.
+        let R = 0;
+        for (const s of pts) R = Math.max(R, Math.hypot(s.x - cx, s.y - cy));
+        // The pad is a distance on the map, not on the glass: scaled with the
+        // view, the circle drawn is the circle the packing reserved, so two
+        // groups stay clear of each other at every zoom.
+        R = Math.max(28, R + DISC_PAD * viewRef.current.scale);
+        const col = categoryColor(t);
+        ctx.beginPath();
+        ctx.arc(cx, cy, R, 0, Math.PI * 2);
+        ctx.globalAlpha = 0.16;
+        ctx.fillStyle = col;
+        ctx.fill();
+        ctx.globalAlpha = 0.5;
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = col;
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+    }
+
     for (const n of nodesRef.current) {
       const s = toScreen(n, w, h);
       const r = drawnRadius(n.r, k, w, style);
@@ -3582,10 +3935,13 @@ function Graph({
       builtStyleRef.current === styleRef.current ? nodesRef.current.map((n) => [n.data.id, n]) : [],
     );
     builtStyleRef.current = styleRef.current;
+    const tagMap = allTags();
     let nodes: Node[] = data.nodes.map((d) => {
       const old = previous.get(d.id);
       const isConversation = d.kind === "conversation";
       const isMoon = d.kind === "moon" || d.kind === "bridge";
+      const convTag =
+        isConversation && d.session_id != null && byTagRef.current ? tagMap[d.session_id] : "";
       return {
         data: d,
         // A moon is visibly smaller than the claim it hangs from. It is the
@@ -3602,11 +3958,15 @@ function Graph({
         // A bridge is nobody's subject: it is the sentence that let two
         // subjects disagree and both stand, so it takes the colour the
         // contradiction line had rather than either side's.
-        color: isConversation
-          ? C.conversation
-          : d.kind === "bridge"
-            ? C.contradicts
-            : colors.get(d.category) ?? UNCATEGORISED,
+        // Grouped by tag, a conversation takes its tag's colour, so the whole
+        // group reads as one; untagged it keeps the conversation accent.
+        color: convTag
+          ? categoryColor(convTag)
+          : isConversation
+            ? C.conversation
+            : d.kind === "bridge"
+              ? C.contradicts
+              : colors.get(d.category) ?? UNCATEGORISED,
         labelHalf: estimateLabelHalfWidth(d.label, isConversation),
         x: Number.isFinite(old?.x) ? old!.x : (Math.random() - 0.5) * 400,
         y: Number.isFinite(old?.y) ? old!.y : (Math.random() - 0.5) * 400,
@@ -3618,7 +3978,6 @@ function Graph({
     // them together below. Untagged ones come last.
     const tagOfNode = new Map<Node, string>();
     if (byTagRef.current) {
-      const tagMap = allTags();
       for (const n of nodes)
         if (n.data.kind === "conversation" && n.data.session_id != null && tagMap[n.data.session_id])
           tagOfNode.set(n, tagMap[n.data.session_id]);
@@ -3635,6 +3994,14 @@ function Graph({
       let k = 0;
       nodes = nodes.map((n) => (n.data.kind === "conversation" ? convs[k++].n : n));
     }
+    tagGroupsRef.current = [...tagOfNode.entries()];
+    // By session id rather than node, so the discs read live nodes even after
+    // a rebuild has replaced the node objects.
+    tagsBySessionRef.current = new Map(
+      nodes
+        .filter((n) => n.data.kind === "conversation" && n.data.session_id != null)
+        .map((n) => [n.data.session_id as number, tagMap[n.data.session_id as number] ?? ""]),
+    );
 
     let byId = new Map(nodes.map((n) => [n.data.id, n]));
     let links: Link[] = data.edges
@@ -3714,7 +4081,15 @@ function Graph({
           ? arrangeForest(nodes, links, spreadRef.current, secretTreesRef.current)
           : styleRef.current === "sunflower"
             ? arrangeSunflowers(nodes, links, spreadRef.current)
-            : arrangeGalaxy(nodes, links, spreadRef.current, flat);
+            : arrangeGalaxy(
+                nodes,
+                links,
+                spreadRef.current,
+                flat,
+                // Grouped by category the categories themselves are the
+                // systems: see `packCategoryGroups`.
+                byTagRef.current && tagOfNode.size ? tagOfNode : undefined,
+              );
       moonsRef.current = moonsOf(nodes, placedRef.current.outward);
       settleMoons(moonsRef.current);
       simRef.current = null;
@@ -3810,6 +4185,10 @@ function Graph({
           : forceClusters(clusterGroups(links), () => 80 * SPREAD_GAP[spreadRef.current]),
       )
       .force("tags", tagOfNode.size ? forceTags(tagOfNode) : null)
+      // Grouped by category, the groups have to clear each other as wholes —
+      // the discs the paint pass draws round them are in this same layout's
+      // coordinates, so this is what keeps the rings from overlapping.
+      .force("tagGroups", tagOfNode.size ? forceTagGroups(tagOfNode, links) : null)
       // The label hangs below the node rather than around it, so this is an
       // approximation, not a tight fit — but it is what keeps a node with a
       // long title from being crowded before its label ever gets a chance to
@@ -5077,8 +5456,8 @@ function chordClearance(
                 return;
               }
             }
-            // Clicking the bare map puts the titles away again — and leaves
-            // the view where it is.
+            // Clicking the bare map puts the titles away again, leaving the
+            // view where it is.
             if (focusNodeRef.current) keepViewRef.current = true;
             focusNodeRef.current = null;
             revealRef.current = new Set();
@@ -5296,10 +5675,10 @@ function chordClearance(
                 <button
                   type="button"
                   className={byTag ? "on" : undefined}
-                  title="Put conversations with the same tag together"
+                  title="Put conversations of the same category together"
                   onClick={() => setByTag(true)}
                 >
-                  Grouped by tag
+                  Grouped by category
                 </button>
               </div>
               <p className="graph-arrange-head">Moving the nodes</p>

@@ -1,4 +1,4 @@
-import { IconBook } from "./Icons";
+import { IconDownload } from "./Icons";
 
 /** Says a conversation was imported — brought in, not lived — wherever it is listed. */
 export default function ImportNote() {
@@ -7,7 +7,7 @@ export default function ImportNote() {
       className="import-note"
       data-tip="Imported — a document or transcript brought in, not a conversation that was lived"
     >
-      <IconBook />
+      <IconDownload />
       imported
     </span>
   );

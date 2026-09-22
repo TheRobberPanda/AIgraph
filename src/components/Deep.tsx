@@ -713,7 +713,13 @@ export function ConversationFile({
             {/* The same marks the rail gives it, so it reads as the same thing. */}
             {isImportConversation(view.model) && <ImportNote />}
             <span className="muted">{view.title || dateTime(view.started_at)}</span>
-            {tag && !comparing && <span className="rail-tag">{tag}</span>}
+            {/* The group rides as a dot in its colour, as in the rail — not a
+                word chip. The dot names itself on hover. */}
+            {tag && !comparing && (
+              <span className="group-dot" data-tip={tag} aria-label={`Category: ${tag}`}>
+                <i style={{ background: categoryColor(tag) }} />
+              </span>
+            )}
             {titleMark}
           </span>
         )}

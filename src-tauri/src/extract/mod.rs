@@ -64,6 +64,9 @@ pub struct Extraction {
     /// A short, glanceable name for the conversation, e.g. "American Economic
     /// Empire". Empty if the model returned nothing usable.
     pub title: String,
+    /// What the read says is concretely in the conversation, at most two words
+    /// per label — retrieval keys, kept on the session for composing.
+    pub subtags: Vec<String>,
     /// What the person said their words mean, verified like quotes are.
     pub definitions: Vec<VerifiedDefinition>,
 }
@@ -113,6 +116,7 @@ pub async fn run_with_progress(
     let mut first = sort_out(extracted.ideas, turns);
     first.conversation = notes;
     first.title = title;
+    first.subtags = extracted.subtags;
     first.definitions = definitions;
 
     // Retried only when the first pass went badly enough to be worth paying
@@ -160,6 +164,13 @@ pub async fn run_with_progress(
                 first.title.clone()
             } else {
                 extracted.title.trim().to_string()
+            };
+            // Subtags the same way: the retry is about quotes, and its subtags,
+            // like its title, are only taken when it actually returned some.
+            second.subtags = if extracted.subtags.is_empty() {
+                first.subtags.clone()
+            } else {
+                extracted.subtags
             };
             // The retry is about quotes, and usually says nothing about
             // definitions — keep the first pass's unless it found some.
@@ -244,6 +255,7 @@ mod tests {
             let n = self.calls.fetch_add(1, Ordering::SeqCst);
             Ok(crate::extract::prompt::Extracted {
                 title: String::new(),
+                subtags: Vec::new(),
                 ideas: self.passes.get(n).cloned().unwrap_or_default(),
                 conversation: Default::default(),
                 definitions: vec![],

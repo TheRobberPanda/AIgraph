@@ -3,6 +3,7 @@ import {
   embeddedStatus,
   installLlamaServer,
   onServerDownload,
+  setEngineFlavour,
   setupCuda,
   type EmbeddedStatus,
 } from "../lib/settings";
@@ -102,10 +103,48 @@ export default function Engine({ onChanged }: { onChanged?: () => void }) {
         </div>
       </div>
     ) : status?.server_ready ? (
+      <>
       <div className="row">
         <span className="tag ready">{status.server_build ?? "found on PATH"}</span>
         <span className="row-meta">{status.server_path}</span>
       </div>
+      {/* More than one engine installed: pick which one runs. Switching stops
+          a running server; the next start uses the choice. */}
+      {(status.flavours?.length ?? 0) > 1 && (
+        <div className="row">
+          <span className="row-meta">Engine</span>
+          <span className="seg">
+            {status.flavours!.map((f) => (
+              <button
+                key={f}
+                type="button"
+                className={status.flavour === f ? "seg-btn on" : "seg-btn"}
+                disabled={busy !== null}
+                data-tip={
+                  f === "cuda"
+                    ? "Nvidia, fastest"
+                    : f === "vulkan"
+                      ? "GPU on any vendor"
+                      : "No GPU needed"
+                }
+                onClick={() => {
+                  setBusy(f);
+                  setError(null);
+                  setEngineFlavour(f)
+                    .then(() => embeddedStatus().then(setStatus))
+                    .then(() => onChanged?.())
+                    .catch((e) => setError(String(e)))
+                    .finally(() => setBusy(null));
+                }}
+              >
+                {f === "cuda" ? "CUDA" : f === "vulkan" ? "Vulkan" : "CPU"}
+                {status.flavour === f ? " ✓" : ""}
+              </button>
+            ))}
+          </span>
+        </div>
+      )}
+      </>
     ) : (
       <p className="blurb">
         Nothing to run a model with yet.

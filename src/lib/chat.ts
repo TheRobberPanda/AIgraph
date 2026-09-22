@@ -238,6 +238,14 @@ export interface SessionSummary {
   /** The conversation's own subject, set while it was had and re-told by the
    *  digest. Shown small inside the title. */
   tag: string;
+  /** The read's retrieval labels for what is concretely in the conversation —
+   *  at most two words each, for the model to find ideas with. Shown only in
+   *  the conversation's own file, on demand. */
+  subtags: string[];
+  /** The conversation's identity, given once and never changed by anything:
+   *  renaming, retagging or reading it again cannot cut what it recalled
+   *  loose from it. Not used by the interface yet; bookkeeping only. */
+  uid: string;
   archived: boolean;
   folder_id: number;
   /** Turns the last read covered; fewer than `turn_count` once continued. */
@@ -283,6 +291,13 @@ export function setSessionArchived(sessionId: number, archived: boolean): Promis
 /** Give a conversation its one tag by hand, from the rail's tag picker. */
 export function setSessionTag(sessionId: number, tag: string): Promise<void> {
   return sessionsChanged(invoke("set_session_tag", { sessionId, tag }));
+}
+
+/** File a conversation under the categories the person picked, primary first.
+ *  Written whole: unlike the app's own filing, this is the person saying what
+ *  the conversation is, and it can take a category away as well as give one. */
+export function setSessionTags(sessionId: number, tags: string[]): Promise<void> {
+  return sessionsChanged(invoke("set_session_tags", { sessionId, tags }));
 }
 
 export function deleteSession(sessionId: number): Promise<void> {

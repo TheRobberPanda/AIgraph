@@ -8,6 +8,7 @@ import {
   setSessionArchived,
   type SessionSummary,
 } from "../lib/chat";
+import { categoryColor } from "../lib/categories";
 import { onIdeasChanged } from "../lib/ideas";
 import { useRememberedOpen } from "../lib/remembered";
 import { autoName, longDate } from "../lib/format";
@@ -15,7 +16,7 @@ import { dismissRepeat, dismissedRepeats, laterRepeats, onRepeatsChanged } from 
 import { ConversationFile } from "./Deep";
 import Sheet from "./Sheet";
 import MoveTo from "./MoveTo";
-import { IconArchive, IconArrowUp, IconChevron, IconClose, IconRepeat, IconSearch } from "./Icons";
+import { IconArchive, IconArrowUp, IconChevron, IconClose, IconGroup, IconRepeat, IconSearch, IconShort } from "./Icons";
 import ContextMenu, { iconFor, type ContextMenuItem } from "./ContextMenu";
 import { sessionMenuItems } from "./SessionMenu";
 import { isImportConversation } from "../lib/import";
@@ -25,7 +26,7 @@ import { Tree } from "./Helper";
 import WindowedList from "./WindowedList";
 import { t, useLang } from "../lib/i18n";
 import { byRelevance, fileTalkForDigest, forgetTalk, onTalksChanged, type Talk } from "../lib/talks";
-import { onTagsChanged, seedFrom, tags as allTags } from "../lib/tags";
+import { onTagsChanged, seedFrom, tags as allTagLists } from "../lib/tags";
 import TagPicker from "./TagPicker";
 import { onRecentChanged, recentlyRead } from "../lib/recent";
 import { sharedWords, textSimilarity } from "../lib/similarity";
@@ -101,6 +102,7 @@ export default function ConversationsRail({
   const [unreadOpen, toggleUnread] = useRememberedOpen("rail.unreadOpen");
   const [restOpen, toggleRest] = useRememberedOpen("rail.restOpen");
   const [bubikOpen, toggleBubik] = useRememberedOpen("rail.bubikOpen", false);
+  const [repeatsOpen, toggleRepeats] = useRememberedOpen("rail.repeatsOpen");
   const [recentOpen, toggleRecent] = useRememberedOpen("rail.recentOpen");
   const [recentIds, setRecentIds] = useState<number[]>(recentlyRead);
   useEffect(() => onRecentChanged(() => setRecentIds(recentlyRead())), []);
@@ -109,9 +111,15 @@ export default function ConversationsRail({
   const [talks, setTalks] = useState<Talk[]>(() => byRelevance());
   const [readingTalk, setReadingTalk] = useState<Talk | null>(null);
   useEffect(() => onTalksChanged(() => setTalks(byRelevance())), []);
-  /** Each conversation's one tag, by id. */
-  const [tagMap, setTagMap] = useState<Record<number, string>>(() => allTags());
-  useEffect(() => onTagsChanged(() => setTagMap(allTags())), []);
+  /** Each conversation's categories, by id, primary first. */
+  const [tagList, setTagList] = useState<Record<number, string[]>>(() => allTagLists());
+  useEffect(() => onTagsChanged(() => setTagList(allTagLists())), []);
+  /** What the map and the colour go by: the first of each row's categories. */
+  const tagMap = useMemo(() => {
+    const out: Record<number, string> = {};
+    for (const [id, list] of Object.entries(tagList)) out[Number(id)] = list[0] ?? "";
+    return out;
+  }, [tagList]);
   /** Deleted, but held back for a while behind a notice that can restore it.
    *  The row keeps its place so the notice sits where the conversation was. */
   const [doomed, setDoomed] = useState<Set<number>>(new Set());
@@ -275,22 +283,34 @@ export default function ConversationsRail({
   const haystacks = useMemo(() => {
     const m = new Map<number, string>();
     for (const s of sessions ?? [])
-      m.set(s.id, `${s.title ?? ""} ${s.opening ?? ""} ${tagMap[s.id] ?? ""}`.toLowerCase());
+      m.set(s.id, `${s.title ?? ""} ${s.opening ?? ""} ${(tagList[s.id] ?? []).join(" ")}`.toLowerCase());
     return m;
-  }, [sessions, tagMap]);
+  }, [sessions, tagList]);
   const needle = slowQuery.trim().toLowerCase();
+  /** The category the search is narrowed to, from the dropdown. */
+  const [catFilter, setCatFilter] = useState("");
   // Every word has to be in there somewhere, in any order: "tax march" finds
   // a conversation called "March, and the tax thing".
   const words = useMemo(() => (needle ? needle.split(/\s+/) : []), [needle]);
   const found = useMemo(
     () =>
-      words.length === 0
+      words.length === 0 && !catFilter
         ? shown
         : shown.filter((s) => {
             const hay = haystacks.get(s.id) ?? "";
-            return words.every((w) => hay.includes(w));
+            return (
+              words.every((w) => hay.includes(w)) &&
+              // A category filter narrows to conversations wearing it — any of
+              // the ones they wear counts; the words stay free for the title.
+              (!catFilter || (tagList[s.id] ?? []).includes(catFilter))
+            );
           }),
-    [shown, words, haystacks],
+    [shown, words, haystacks, catFilter, tagList],
+  );
+  // The categories in use here, for the search filter's dropdown.
+  const categories = useMemo(
+    () => [...new Set((sessions ?? []).flatMap((s) => tagList[s.id] ?? []))].sort(),
+    [sessions, tagList],
   );
   const foundTalks = useMemo(
     () =>
@@ -326,8 +346,13 @@ export default function ConversationsRail({
       onDelete: deleteLater,
     })
       .concat({
-        label: "Tag…",
+        // Its category — the one-word type the map sorts conversations by.
+        // "Category", never "group": Bubik heard "group these conversations"
+        // as a request to file them into a folder, and folders are a
+        // different thing entirely.
+        label: "Category…",
         group: "file",
+        icon: <IconGroup />,
         onSelect: () => {},
         panel: ({ close, anchor }) => <TagPicker sessionId={s.id} anchor={anchor} onClose={close} />,
       })
@@ -337,9 +362,12 @@ export default function ConversationsRail({
               {
                 label: "Compare with the original",
                 group: "repeat",
+                // The menu is a row of icons; without one these draw as empty
+                // boxes, since no label rule in ContextMenu matches them.
+                icon: <IconRepeat />,
                 onSelect: () => setComparing({ repeat: s.id, original: repeats.get(s.id)! }),
               },
-              { label: "Not a repeat", group: "repeat", onSelect: () => dismissRepeat(s.id) },
+              { label: "Not a repeat", group: "repeat", icon: <IconClose />, onSelect: () => dismissRepeat(s.id) },
             ]
           : [],
       )
@@ -374,7 +402,9 @@ export default function ConversationsRail({
     {
       key: "recent",
       list: recent,
-      open: recentOpen,
+      // A section holding a conversation filed just now unfolds by itself —
+      // otherwise "New" files it into a folded section and it reads as lost.
+      open: recentOpen || recent.some((s) => arrived.has(s.id)),
       head: (
         <button className="rail-section-head" aria-expanded={recentOpen} onClick={toggleRecent}>
           <IconChevron className={recentOpen ? "flip" : undefined} />
@@ -385,7 +415,7 @@ export default function ConversationsRail({
     {
       key: "unread",
       list: unread,
-      open: unreadOpen,
+      open: unreadOpen || unread.some((s) => arrived.has(s.id)),
       head: (
         <button className="rail-section-head" aria-expanded={unreadOpen} onClick={toggleUnread}>
           <IconChevron className={unreadOpen ? "flip" : undefined} />
@@ -397,7 +427,7 @@ export default function ConversationsRail({
       key: "rest",
       list: rest,
       // Alone, it has no heading to unfold it by, so it cannot stay folded.
-      open: restOpen || (unread.length === 0 && recent.length === 0),
+      open: restOpen || (unread.length === 0 && recent.length === 0) || rest.some((s) => arrived.has(s.id)),
       head:
         unread.length > 0 || recent.length > 0 ? (
           <button className="rail-section-head" aria-expanded={restOpen} onClick={toggleRest}>
@@ -407,6 +437,27 @@ export default function ConversationsRail({
         ) : null,
     },
   ].filter((sec) => sec.list.length > 0);
+  // Likely-repeated conversations, again, as ghost copies: a category of
+  // their own to see at a glance what was flagged — without moving anything,
+  // so a wrongly flagged one (say, among many imports) is still where it
+  // always was, and waving the flag off here is the only thing that hides it.
+  const repeatList = found.filter((s) => repeats.has(s.id));
+  const repeatsSection = repeatList.length > 0 && {
+    key: "repeats",
+    list: repeatList,
+    open: repeatsOpen,
+    head: (
+      <button
+        className="rail-section-head"
+        aria-expanded={repeatsOpen}
+        data-tip={t("rail_repeats_tip")}
+        onClick={toggleRepeats}
+      >
+        <IconChevron className={repeatsOpen ? "flip" : undefined} />
+        {t("rail_repeats", { n: repeatList.length })}
+      </button>
+    ),
+  };
   const talksSection = foundTalks.length > 0 && (
     <div className="rail-section rail-bubik">
       <button className="rail-section-head" aria-expanded={bubikOpen} onClick={toggleBubik}>
@@ -466,7 +517,10 @@ export default function ConversationsRail({
           aria-expanded={finding}
           onClick={() => {
             setFinding((v) => !v);
-            if (finding) setQuery("");
+            if (finding) {
+              setQuery("");
+              setCatFilter("");
+            }
           }}
         >
           <IconSearch />
@@ -493,6 +547,22 @@ export default function ConversationsRail({
               {t("rail_find_count", { n: found.length, all: shown.length })}
             </span>
           )}
+          {categories.length > 0 && (
+            <select
+              className="field rail-find-cat"
+              value={catFilter}
+              aria-label="Filter by category"
+              data-tip="Only conversations of this category"
+              onChange={(e) => setCatFilter(e.target.value)}
+            >
+              <option value="">All categories</option>
+              {categories.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
       )}
 
@@ -506,8 +576,8 @@ export default function ConversationsRail({
         <p className="muted rail-empty">{t("rail_find_none")}</p>
       ) : (
         <div className="rail-scroll" ref={scroller}>
-        {sections.map((sec) => (
-          <div key={sec.key} className="rail-section">
+        {[...sections, ...(repeatsSection ? [repeatsSection] : [])].map((sec) => (
+          <div key={sec.key} className={sec.key === "repeats" ? "rail-section repeats" : "rail-section"}>
             {sec.head}
             {sec.open && (
         <WindowedList scroller={scroller} className="rail-list" list={sec.list}>
@@ -544,9 +614,7 @@ export default function ConversationsRail({
                 setMenu((m) => (m?.id === s.id ? null : s));
               }}
               >
-              {menu?.id === s.id && menuItems ? (
-                <RailMenu items={menuItems} onClose={() => setMenu(null)} />
-              ) : renaming?.id === s.id ? (
+              {renaming?.id === s.id ? (
                 <input
                   className="field rail-rename"
                   autoFocus
@@ -571,20 +639,38 @@ export default function ConversationsRail({
                   onClick={() => continueTo(s.id)}
                 >
                   <span className="rail-name">
-                    {isImportConversation(s.model) ? (
-                      <ImportNote />
-                    ) : (
-                      isShort(s) && (
-                        <span className="import-note short-note" data-tip="Short — only a little was said">
-                          short
+                  {/* Both marks stand on their own, not in place of each
+                      other: a short import is both brought in and brief, so
+                      it carries the imported tag and the short mark. */}
+                  {(tagList[s.id] ?? []).map((cat, i) => (
+                    // One dot per category, in that category's own colour —
+                    // the same colour the map paints the group — each naming
+                    // itself on hover, where the word used to sit as a chip.
+                    // The first is the one the map groups the conversation
+                    // with, so it is drawn as the leading dot.
+                    <span
+                      key={cat}
+                      className={i === 0 ? "group-dot primary" : "group-dot"}
+                      data-tip={cat}
+                      aria-label={`Category: ${cat}`}
+                    >
+                      <i style={{ background: categoryColor(cat) }} />
+                    </span>
+                  ))}
+                  {isImportConversation(s.model) && <ImportNote />}
+                  {isShort(s) && (
+                        <span
+                          className="import-note short-note"
+                          data-tip="Short conversation"
+                          aria-label="Short conversation"
+                        >
+                          <IconShort />
                         </span>
-                      )
-                    )}
+                      )}
                     <span className="rail-title-text">
                       {s.title || autoName(s.opening || "") || t("rail_untitled", { n: s.id })}
                     </span>
                   </span>
-                  {tagMap[s.id] && <span className="rail-tag">{tagMap[s.id]}</span>}
                   <span className="rail-meta">
                     {s.started_at ? longDate(s.started_at) : ""} ·{" "}
                     {t("rail_turns", { n: s.turn_count })} ·{" "}
@@ -608,6 +694,13 @@ export default function ConversationsRail({
                     )}
                   </span>
                 </button>
+              )}
+              {menu?.id === s.id && menuItems && (
+                // The row keeps its words; its actions unfold beneath it,
+                // pushing the rows below down rather than covering them.
+                <div className="rail-menu-drop">
+                  <RailMenu items={menuItems} onClose={() => setMenu(null)} />
+                </div>
               )}
               {repeats.has(s.id) && (
                 <button
@@ -871,6 +964,23 @@ function RailMenu({ items, onClose }: { items: ContextMenuItem[]; onClose: () =>
           </Fragment>
         );
       })}
+      {/* The arrow that folds the menu back into the row's words: a bare
+          arrow, not another boxed button among the actions, parked at the
+          end of the row. Clicking it is the same gesture as right-clicking
+          the row again. */}
+      <button
+        type="button"
+        className="rail-menu-collapse"
+        data-tip="Put the words back"
+        aria-label="Close the actions"
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          onClose();
+        }}
+      >
+        <IconArrowUp />
+      </button>
     </span>
   );
 }
