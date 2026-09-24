@@ -11,7 +11,7 @@ import Resolve from "./Resolve";
 import Addenda from "./Addenda";
 import { IconChevron, IconSend } from "./Icons";
 import { dateTime, plainDate } from "../lib/format";
-import { categoryColor } from "../lib/categories";
+import { labelColor } from "../lib/labels";
 import { listSessions } from "../lib/chat";
 import { getSettings, onSettingsChanged, type ChatStance } from "../lib/settings";
 import {
@@ -30,7 +30,7 @@ import {
 } from "../lib/views";
 import { isImportConversation } from "../lib/import";
 import ImportNote from "./ImportNote";
-import { onTagsChanged, tagOf } from "../lib/tags";
+import { onCategoriesChanged, categoryOf } from "../lib/categories";
 import {
   extractionProgress,
   extractSession,
@@ -453,10 +453,10 @@ export function ConversationFile({
    *  one at a time, so this one waits on it. */
   const [runningId, setRunningId] = useState<number | null>(null);
   const covered = unread && !readHere;
-  const [tag, setTag] = useState(() => tagOf(sessionId));
+  const [category, setCategory] = useState(() => categoryOf(sessionId));
   useEffect(() => {
-    setTag(tagOf(sessionId));
-    return onTagsChanged(() => setTag(tagOf(sessionId)));
+    setCategory(categoryOf(sessionId));
+    return onCategoriesChanged(() => setCategory(categoryOf(sessionId)));
   }, [sessionId]);
 
   useEffect(() => {
@@ -715,9 +715,9 @@ export function ConversationFile({
             <span className="muted">{view.title || dateTime(view.started_at)}</span>
             {/* The group rides as a dot in its colour, as in the rail — not a
                 word chip. The dot names itself on hover. */}
-            {tag && !comparing && (
-              <span className="group-dot" data-tip={tag} aria-label={`Category: ${tag}`}>
-                <i style={{ background: categoryColor(tag) }} />
+            {category && !comparing && (
+              <span className="group-dot" data-tip={category} aria-label={`Category: ${category}`}>
+                <i style={{ background: labelColor(category) }} />
               </span>
             )}
             {titleMark}
@@ -798,7 +798,7 @@ export function ConversationFile({
                         data-idea={seg.idea_id ?? undefined}
                         style={
                           {
-                            "--tag-color": categoryColor(seg.category ?? ""),
+                            "--tag-color": labelColor(seg.tag ?? ""),
                           } as CSSProperties
                         }
                         onMouseEnter={(e) => {
@@ -983,6 +983,7 @@ const STANCE_WORD: Record<string, string | undefined> = {
   neutral: "default",
   challenge: "pushed back",
   organize: "laid out",
+  connect: "connected",
 };
 
 /** An idea's file: everything supporting it, and how it has changed. */
@@ -1065,7 +1066,7 @@ export function IdeaFile({
               <span
                 key={t}
                 className="tag"
-                style={{ color: categoryColor(t), borderColor: "currentColor" }}
+                style={{ color: labelColor(t), borderColor: "currentColor" }}
               >
                 {t}
               </span>

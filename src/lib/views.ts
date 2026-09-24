@@ -8,7 +8,7 @@ export interface Segment {
   claim: string | null;
   title: string | null;
   reasoning: string | null;
-  category: string | null;
+  tag: string | null;
   /** This run opens a paragraph. Derived from stored offsets — the text itself
    *  is never edited, so highlights cannot drift. */
   paragraph_start: boolean;

@@ -1352,11 +1352,11 @@ impl OpenAiCompat {
     async fn extract_once(
         &self,
         transcript: &str,
-        known_categories: &[String],
+        known_tags: &[String],
     ) -> Result<crate::extract::prompt::Extracted, LlmError> {
         let raw = self
             .attempt(
-                &crate::extract::prompt::build_with_categories(transcript, known_categories),
+                &crate::extract::prompt::build_with_tags(transcript, known_tags),
                 crate::extract::prompt::json_schema(),
             )
             .await
@@ -1653,7 +1653,7 @@ impl IdeaExtractor for OpenAiCompat {
     async fn extract(
         &self,
         transcript: &str,
-        known_categories: &[String],
+        known_tags: &[String],
     ) -> Result<crate::extract::prompt::Extracted, LlmError> {
         // Reasoning is switched off for extraction — a mechanical structured
         // task, where a reasoning model spends the whole token budget thinking
@@ -1662,7 +1662,7 @@ impl IdeaExtractor for OpenAiCompat {
         //
         // `attempt` inside handles a server that refuses a parameter, giving
         // one up at a time rather than treating the refusal as a failure.
-        self.extract_once(transcript, known_categories).await
+        self.extract_once(transcript, known_tags).await
     }
 
     async fn judge(&self, prompt: &str, schema: serde_json::Value) -> Result<String, LlmError> {

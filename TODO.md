@@ -100,6 +100,36 @@ sales story behind it will not land.
 
 ---
 
+## 6. A folder page: the whole shape at a glance
+
+Asked for on 2026-09-24. Today a folder is a scope you look *through* — the Ideas
+tab lists its conversations and ideas flat, one folder at a time, and the only
+picture of structure is the map inside a single folder. What is missing is a
+place that shows the folders themselves: root and its subfolders as regions,
+the conversations and ideas inside each, and how they relate — an interactive
+graphic in the same spirit as the map, but one level up.
+
+The rough shape:
+
+- Folders drawn as nested regions or clusters, not a list. Root is the whole
+  page; each subfolder is a bounded area within it.
+- Conversations and ideas sit inside their folder's region, so the separation
+  is visible rather than inferred from a picker.
+- Interactable like the map: pan/zoom, click a folder to open or scope it,
+  click a conversation or idea to read it, drag or animate between folders if
+  moving is in scope.
+- It must respect the same rule the rest of the app does — a folder hides what
+  is outside it — and an idea supported by conversations in several folders
+  needs a decided answer here (see "Ideas moving between folders" below).
+
+Where the real decision sits: whether this is a *view* over the existing folder
+tree, or a new editing surface where things can be moved and made. Start as a
+read-only picture over real folders; wiring drag-and-drop in is a second pass.
+Reuses `lib/folders.ts`, the folder picker's data, and whatever the map's layout
+already does for regions.
+
+---
+
 ## T1. Deductive mode: one node everything hangs from
 
 Right now the map is flat: every idea is a peer, and structure comes from

@@ -66,12 +66,12 @@ pub fn json_schema() -> serde_json::Value {
                 "maxItems": 14,
                 "items": {
                     "type": "object",
-                    "required": ["title", "claim", "quote", "category", "reasoning", "notes"],
+                    "required": ["title", "claim", "quote", "tag", "reasoning", "notes"],
                     "properties": {
                         "title": { "type": "string" },
                         "claim": { "type": "string" },
                         "quote": { "type": "string" },
-                        "category": { "type": "string" },
+                        "tag": { "type": "string" },
                         "reasoning": { "type": "string" },
                         "notes": { "$ref": "#/$defs/notes" }
                     }
@@ -114,25 +114,25 @@ fn tighten(node: &mut serde_json::Value) {
 }
 
 pub fn build(transcript: &str) -> String {
-    build_with_categories(transcript, &[])
+    build_with_tags(transcript, &[])
 }
 
-/// As [`build`], offering the categories already in use.
+/// As [`build`], offering the idea tags already in use.
 ///
 /// Passing them matters: left to itself the model invents a fresh label for the
 /// same subject every session — "ethics", "moral philosophy", "morality" — and
 /// the map ends up with a colour per conversation instead of per subject.
-pub fn build_with_categories(transcript: &str, known: &[String]) -> String {
+pub fn build_with_tags(transcript: &str, known: &[String]) -> String {
     let style =
         format!("{}{}", crate::extract::style::RULES, crate::settings::language_instruction());
     let known_block = if known.is_empty() {
         String::new()
     } else {
         format!(
-            "\n\nCategories already in use in this folder. Reuse one wherever it \
+            "\n\nTags already in use in this folder. Reuse one wherever it \
              fits, exactly as written, rather than coining a near-synonym. If \
              none of them is in the same language as the transcript, ignore \
-             this list entirely and write a new category in the language of \
+             this list entirely and write a new tag in the language of \
              the transcript:\n{}\n",
             known.iter().map(|c| format!("  {c}")).collect::<Vec<_>>().join("\n")
         )
@@ -185,9 +185,9 @@ For each idea return:
   USER. Find it above and copy it across rather than writing it from memory.
   Do not paraphrase, trim, fix typos, or join separated fragments. If no exact
   span supports the claim, omit the idea entirely.
-- "category": a short lowercase tag for the subject, in the language named in
+- "tag": a short lowercase label for the subject, in the language named in
   "language" above — a grouping label many ideas about the same thing share,
-  however many words that takes. Prefer a category already in use over coining
+  however many words that takes. Prefer a tag already in use over coining
   a near-synonym. Every idea is given one: never empty, never a whole sentence.
 - "reasoning": two or three sentences, in the language named in "language"
   above, that answer the question the title itself poses. "Language mastery is
@@ -275,7 +275,7 @@ genuinely load-bearing. It is not a critique quota.
 
 First return "language": the language the USER lines are written in, named in
 English — "Polish", "Spanish", "English". Everything else you write is in that
-language: the titles, the claims, the categories, the reasoning, the notes.
+language: the titles, the claims, the tags, the reasoning, the notes.
 Quotes are copied, never translated.
 
 Also return "title": a short name for this conversation, two to five words,
@@ -309,7 +309,7 @@ then.
 Also return "subtags": two to five lowercase labels, each of at most two words,
 in the language named in "language", naming what is concretely in this
 conversation — its topics, the things, concepts, places and names it deals
-with. Unlike the ideas' categories these may be two words and should be
+with. Unlike the ideas' tags these may be two words and should be
 specific: they are retrieval keys a model reads later to find what this
 conversation holds, not labels a person scans. "central bank policy" is right
 where a display tag would say only "economics".
@@ -465,7 +465,7 @@ fn lenient(v: &serde_json::Value) -> Option<Extracted> {
                 quote,
                 title: text(o.get("title")),
                 reasoning: text(o.get("reasoning")),
-                category: text(o.get("category")),
+                tag: text(o.get("tag")),
                 notes: notes_from(o.get("notes")),
             })
         })
@@ -602,7 +602,7 @@ mod tests {
         let ideas = &out["properties"]["ideas"]["items"];
         assert_eq!(ideas["additionalProperties"], serde_json::json!(false));
         let required = ideas["required"].as_array().unwrap();
-        for field in ["title", "claim", "quote", "category", "reasoning", "notes"] {
+        for field in ["title", "claim", "quote", "tag", "reasoning", "notes"] {
             assert!(
                 required.iter().any(|r| r == field),
                 "{field} must be required under a strict schema"
@@ -648,9 +648,9 @@ mod tests {
     #[test]
     fn truncated_output_keeps_what_completed() {
         let raw = r#"{"title":"Teaching and Income","ideas":[
-            {"title":"Education as time","claim":"a","quote":"q","category":"work","reasoning":"r","notes":[]},
-            {"title":"Local ceilings","claim":"b","quote":"w","category":"work","reasoning":"r","notes":[]},
-            {"title":"Half an idea","claim":"c","quote":"e","categ"#;
+            {"title":"Education as time","claim":"a","quote":"q","tag":"work","reasoning":"r","notes":[]},
+            {"title":"Local ceilings","claim":"b","quote":"w","tag":"work","reasoning":"r","notes":[]},
+            {"title":"Half an idea","claim":"c","quote":"e","ta"#;
         let out = parse(raw).unwrap();
         assert_eq!(out.title, "Teaching and Income");
         assert_eq!(out.ideas.len(), 2, "the two complete ideas survive");
@@ -680,7 +680,7 @@ mod tests {
     #[test]
     fn schemaless_shapes_are_read_field_by_field() {
         let raw = r#"{"language":"English","title":"Political Compass","ideas":[
-            {"title":"Table of necessities","claim":"c","quote":"q","category":null,
+            {"title":"Table of necessities","claim":"c","quote":"q","tag":null,
              "reasoning":"r","notes":["a bare note",{"text":"t","kind":"strong"}]},
             {"title":"No quote","claim":"d"}],
             "conversation":["whole-conversation note"],
@@ -688,7 +688,7 @@ mod tests {
         let out = parse(raw).unwrap();
         assert_eq!(out.title, "Political Compass");
         assert_eq!(out.ideas.len(), 1, "an idea without a quote is dropped");
-        assert_eq!(out.ideas[0].category, "");
+        assert_eq!(out.ideas[0].tag, "");
         assert_eq!(out.ideas[0].notes.len(), 2);
         assert_eq!(out.conversation.notes.len(), 1);
         assert_eq!(out.definitions.len(), 1);

@@ -239,10 +239,10 @@ impl IdeaExtractor for ClaudeCli {
     async fn extract(
         &self,
         transcript: &str,
-        known_categories: &[String],
+        known_tags: &[String],
     ) -> Result<crate::extract::prompt::Extracted, LlmError> {
         let raw = self
-            .run(&crate::extract::prompt::build_with_categories(transcript, known_categories), None)
+            .run(&crate::extract::prompt::build_with_tags(transcript, known_tags), None)
             .await?;
         crate::extract::prompt::parse(&raw)
     }

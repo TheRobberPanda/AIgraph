@@ -5,7 +5,7 @@ or type. When you press **Done**, a model reads the conversation back and pulls
 out the ideas you stated. Each idea becomes a node on a map, and each node links
 to the exact sentence you said it in.
 
-It is free and source-available, and runs on Linux and Windows. By default
+It is free and open source, and runs on Linux and Windows. By default
 the model runs on your own machine, so nothing you say has to leave it.
 
 Most of what people measure small models and smaller providers on is coding
@@ -13,10 +13,11 @@ and reasoning, where the biggest models win. AIgraph gives them a different job
 to shine at: listening to someone think and pulling out what they meant.
 
 **[Download the latest release][latest]** · [All releases][releases] ·
-[Changelog](CHANGELOG.md)
+[Changelog](CHANGELOG.md) · [Support on Patreon][patreon]
 
 [latest]: https://github.com/TheRobberPanda/AIgraph/releases/latest
 [releases]: https://github.com/TheRobberPanda/AIgraph/releases
+[patreon]: https://www.patreon.com/YOUR_PAGE
 
 ![A conversation drawn as a tree on the map, with its transcript and extracted ideas beside it](docs/screenshots/conversation.png)
 
@@ -217,10 +218,18 @@ Two settings caused most failures during development on an RTX 3060:
 lms load google/gemma-4-12b-qat --gpu 0.5 --context-length 8192 --parallel 1
 ```
 
+## Support
+
+AIgraph is free and MIT-licensed. There is nothing gated and nothing to buy.
+If it earns a place in how you think, you can fund the next version on
+[Patreon][patreon] — it pays for development time, model downloads for testing,
+and nothing else.
+
 ## License
 
-Source-available under the PolyForm Noncommercial License 1.0.0. You may use,
-study, modify, and share forks for noncommercial purposes, but you may not sell
-the Software or make money from it (including selling access or a subscription)
-without a separate written agreement. Bundled Noto Serif is under the SIL Open
-Font License.
+MIT. Use it, fork it, ship it, sell it. The only thing not granted is the
+AIgraph name and logo, so forks ship under their own. Bundled Noto Serif is
+under the SIL Open Font License.
+
+Contributions are accepted under the same MIT terms — see
+[CONTRIBUTING.md](CONTRIBUTING.md).

@@ -198,7 +198,9 @@ export default function FolderPicker({
                     setRereading(null);
                     reextractAll(f.id)
                       .then((n) =>
-                        setNote(`Re-reading ${n} conversation${n === 1 ? "" : "s"} in ${f.name}.`),
+                        setNote(
+                          `Queued ${n} conversation${n === 1 ? "" : "s"} in ${f.name} to be read again. Read starts when you press Read.`,
+                        ),
                       )
                       .catch((e) => setError(String(e)));
                   }}

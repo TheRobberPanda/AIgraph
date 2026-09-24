@@ -19,8 +19,8 @@ export interface GraphNode {
   /** Bridges only: the two ideas whose contradiction this statement settled.
    *  It hangs from neither — it sits between them. */
   between?: [number, number];
-  /** What the idea is about. Empty for conversations. */
-  category: string;
+  /** The idea's tag. Empty for conversations. */
+  tag: string;
   /** When a conversation happened. Empty for ideas. */
   date: string;
   /** Supported by more than one conversation — these connect the map. */
@@ -38,7 +38,7 @@ export interface GraphNode {
 
 export interface GraphEdge {
   /** The stored link this came from, where there is one. Structural edges —
-   *  a conversation to its ideas, a subject chain — are computed rather than
+   *  a conversation to its ideas, a tag chain — are computed rather than
    *  stored, so they have none and nothing can be done to them. */
   id?: number;
   source: string;
@@ -48,7 +48,7 @@ export interface GraphEdge {
     | "related"
     | "recall"
     | "contradicts"
-    | "category"
+    | "tag"
     | "answers"
     | "bridges";
   weight: number;

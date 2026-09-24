@@ -121,7 +121,7 @@ fn tools() -> Value {
     json!([
         {
             "name": "search_ideas",
-            "description": "List the user's ideas (id, title, claim, subject). Filter by words in the title, claim or subject; leave the query empty for all of them.",
+            "description": "List the user's ideas (id, title, claim, tag). Filter by words in the title, claim or tag; leave the query empty for all of them.",
             "inputSchema": { "type": "object", "properties": {
                 "query": { "type": "string" },
                 "limit": { "type": "integer", "description": "Default 50" }
@@ -214,11 +214,13 @@ fn call(store: &mut Store, dir: &Path, name: &str, args: &Value) -> Result<Value
                 .filter(|i| {
                     q.is_empty()
                         || q.split_whitespace().all(|w| {
-                            [&i.title, &i.claim, &i.category].iter().any(|f| f.to_lowercase().contains(w))
+                            [&i.title, &i.claim, &i.tag]
+                                .iter()
+                                .any(|f| f.to_lowercase().contains(w))
                         })
                 })
                 .take(limit)
-                .map(|i| json!({ "id": i.id, "title": i.title, "claim": i.claim, "subject": i.category }))
+                .map(|i| json!({ "id": i.id, "title": i.title, "claim": i.claim, "tag": i.tag }))
                 .collect();
             json!(hits)
         }

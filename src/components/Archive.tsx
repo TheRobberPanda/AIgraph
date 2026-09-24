@@ -110,7 +110,7 @@ export default function Archive({
         id: i.id,
         title: i.title,
         sub: i.title !== i.claim.trim() ? i.claim.trim() : "",
-        meta: i.category || "idea",
+        meta: i.tag || "idea",
       })),
       ...(outputs ?? []).map((o) => ({
         key: `output-${o.id}`,

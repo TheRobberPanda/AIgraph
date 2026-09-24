@@ -22,11 +22,10 @@ import {
   listSessions,
   renameSession,
   setSessionArchived,
-  setSessionTag,
+  setSessionCategory,
   type LocalKind,
 } from "./chat";
-import { setSessionTags } from "./chat";
-import { setTag, setTags, singleWord, tags } from "./tags";
+import { knownCategories, setCategory, singleWord, categories } from "./categories";
 import { editDefinition, listDefinitions, removeDefinition, setDefinitionArchived } from "./definitions";
 import { pickAndExport, pickAndImport } from "./intake";
 import {
@@ -277,12 +276,12 @@ const words = (t: string) =>
   );
 
 /** Ideas that share the most words with a text, best first. */
-function ideasLike<T extends { title: string; claim: string; category: string }>(text: string, ideas: T[]): T[] {
+function ideasLike<T extends { title: string; claim: string; tag: string }>(text: string, ideas: T[]): T[] {
   const q = words(text);
   if (!q.size) return [];
   return ideas
     .map((i) => {
-      const w = words(`${i.title} ${i.claim} ${i.category}`);
+      const w = words(`${i.title} ${i.claim} ${i.tag}`);
       let n = 0;
       for (const x of q) if (w.has(x)) n++;
       return { i, score: n / Math.sqrt(q.size) };
@@ -367,7 +366,7 @@ const beat = () => new Promise<void>((r) => setTimeout(r, 0));
 
 /** Whether an action walks many conversations and can be stopped part-way. */
 export function isBulk(a: HelperAction): boolean {
-  return a.do === "rename_conversations" || a.do === "retag_conversations" || a.do === "categorise_folder";
+  return a.do === "rename_conversations" || a.do === "categorise_conversations" || a.do === "categorise_folder";
 }
 
 /** Folder names as of the last state snapshot, so a card can say "Root"
@@ -427,7 +426,7 @@ is emptied.
 Layout: Simple (tabs) or Tryptich (panels side by side; drag toolbar icons
 onto a side panel). The debug log (pulse icon) shows what the model is sending
 back live. Settings: theme, accent colour, interface scale, language,
-conversation stance (neutral, challenge, organize), recall, reasoning, voice,
+conversation stance (neutral, challenge, organize, connect), recall, reasoning, voice,
 microphone timeout, where transcripts are saved, the engine, Make presets.
 
 Bubik — the tree icon at the top left, before the app's name, is the helper.
@@ -448,7 +447,7 @@ const SETTABLE: Record<string, string> = {
   map_spread: "loose | balanced | tight",
   map_lock_nodes: "true | false",
   language: "auto | english | polish | spanish",
-  chat_stance: "neutral | challenge | organize",
+  chat_stance: "neutral | challenge | organize | connect",
   answer_styles: "array of brief | examples | questions | plain | steps | analogies",
   recall: "true | false",
   reasoning: "true | false",
@@ -494,7 +493,7 @@ Folders and conversations
 - {"do":"rename_conversations","names":[{"session_id":number,"title":string}, ...]}
   (rename many at once; one card for the whole lot, each entry keeps its id
   from the state. For a pile of throwaway titles, offer it)
-- {"do":"retag_conversations","tags":[{"session_id":number,"tag":string}, ...]}
+- {"do":"categorise_conversations","categories":[{"session_id":number,"category":string}, ...]}
   (set the category on ANY NUMBER of conversations in ONE card — this is the
   only action for categories and it always batches, so never say batching is
   not possible and never send one card per conversation. A category is one
@@ -527,8 +526,8 @@ Reading, ideas, definitions
 - {"do":"rename_idea","idea_id":number,"title":string}
 - {"do":"edit_idea","idea_id":number,"claim":string}
 - {"do":"delete_idea","idea_id":number}
-- {"do":"rename_tag","from":string,"to":string}  (a subject / category on ideas)
-- {"do":"remove_tag","tag":string}  (ideas keep existing, uncategorised)
+- {"do":"rename_tag","from":string,"to":string}  (a tag on ideas)
+- {"do":"remove_tag","tag":string}  (ideas keep existing, untagged)
 - {"do":"edit_definition","definition_id":number,"term":string,"definition":string}
 - {"do":"archive_definition","definition_id":number,"archived":boolean}
 - {"do":"delete_definition","definition_id":number}
@@ -580,7 +579,7 @@ Memory and undo
 - {"do":"undo","undo_id":string}  Takes back a past action from the undo log,
   including a whole import.
 - {"do":"stop_bulk"}  Runs at once, no card. Stops a running rename_conversations
-  or retag_conversations part-way. What already changed is in the undo log and
+  or categorise_conversations part-way. What already changed is in the undo log and
   can still be taken back afterwards. Use it when the person asks to stop.
 
 Yourself
@@ -717,7 +716,7 @@ async function snapshot(): Promise<string> {
     lines.push(`  ${f.id}: ${f.name} (${f.session_count})${f.id === here ? "  <- open now" : ""}`);
   }
   lines.push(`Conversations in the open folder (${sessions.length}; id: title [flags]):`);
-  const convoTags = tags();
+  const convoCategories = categories();
   let untagged = 0;
   for (const s of sessions.slice(0, 200)) {
     const flags = [
@@ -725,36 +724,35 @@ async function snapshot(): Promise<string> {
       s.archived && "archived",
       (s.extract_state === "pending" || s.extract_state === "extracting") && "unread",
     ].filter(Boolean);
-    // Every category it wears, in the order they were given: the first is the
-    // one the map groups it with, the rest are further things it is filed
-    // under. Read from the rail's own list, which is where a person's choice
-    // lives — `s.tags` is the summary's idea subjects, a different thing.
-    const cats = convoTags[s.id] ?? [];
-    if (cats.length) flags.push(`category: ${cats.join(", ")}`);
+    // The category it wears, one word. Read from the rail's own list, which is
+    // where a person's choice lives — `s.tags` is the summary's idea tags, a
+    // different thing.
+    const cat = convoCategories[s.id] ?? "";
+    if (cat) flags.push(`category: ${cat}`);
     else untagged++;
     const title = (s.title || s.opening || "").replace(/\s+/g, " ").slice(0, 80);
     lines.push(`  ${s.id}: ${title}${flags.length ? ` [${flags.join(", ")}]` : ""}`);
   }
   if (untagged) lines.push(`  ${untagged} of these have no category yet`);
   if (sessions.length > 200) lines.push(`  …and ${sessions.length - 200} more`);
-  // Asked which categories were used, a model answered with the subjects the
-  // reads pulled out of the IDEAS and offered to read those back — the
-  // conversation's own category was in the flags above all along. The two are
-  // said apart here, where the question is answered from.
+  // Asked which categories were used, a model answered with the tags the reads
+  // pulled out of the IDEAS and offered to read those back — the conversation's
+  // own category was in the flags above all along. The two are said apart here,
+  // where the question is answered from.
   if (sessions.length)
     lines.push(
-      "A conversation's own category is its `category:` flag above; a conversation without one has no flag. Asked which categories were used, or what a conversation was categorised as, answer from those flags — one line per conversation, with its title. The subjects further down are tags on IDEAS, never a conversation's category. If they want some of them changed, that is one retag_conversations card for the conversations they name.",
+      "A conversation's own category is its `category:` flag above; a conversation without one has no flag. Asked which categories were used, or what a conversation was categorised as, answer from those flags — one line per conversation, with its title. The tags further down are tags on IDEAS, never a conversation's category. If they want some of them changed, that is one categorise_conversations card for the conversations they name.",
     );
   // The state is the open folder only, and the list above is every
   // conversation there is to work on — said outright, because a model that
   // guesses at a wider view answers "categorise all of them" with a sample.
   if (sessions.length)
     lines.push(
-      "This list is the open folder's whole set of conversations (up to 200); no other folder's conversations are listed. If the person asks to categorise ALL of them, use the categorise_folder card — it covers every conversation without you listing ids. For a hand-picked set, retag_conversations with those ids. If they mean a different folder's conversations, say so and open_folder it first.",
+      "This list is the open folder's whole set of conversations (up to 200); no other folder's conversations are listed. If the person asks to categorise ALL of them, use the categorise_folder card — it covers every conversation without you listing ids. For a hand-picked set, categorise_conversations with those ids. If they mean a different folder's conversations, say so and open_folder it first.",
     );
   const subjects = new Map<string, number>();
-  for (const i of ideas) if (i.category) subjects.set(i.category, (subjects.get(i.category) ?? 0) + 1);
-  lines.push(`Ideas in the open folder: ${ideas.length}. Idea subjects (a tag on ideas, NOT a conversation's category):`);
+  for (const i of ideas) if (i.tag) subjects.set(i.tag, (subjects.get(i.tag) ?? 0) + 1);
+  lines.push(`Ideas in the open folder: ${ideas.length}. Idea tags (a tag on ideas, NOT a conversation's category):`);
   for (const [t, n] of [...subjects].sort((a, b) => b[1] - a[1]).slice(0, 60)) {
     lines.push(`  ${t}: ${n}`);
   }
@@ -1032,23 +1030,23 @@ export function describeAction(a: HelperAction): string {
       const first = names.find((n) => str(n.title).trim());
       return `Rename ${names.length} conversations${first ? ` — e.g. "${str(first.title).slice(0, 40)}"` : ""}`;
     }
-    case "retag_conversations": {
-      const tags = (a.tags as { tag?: unknown }[]) ?? [];
-      // The groups named on the card, most proposed first — the person is
-      // being asked to OK a whole pile of regrouping, so the card has to say
+    case "categorise_conversations": {
+      const cats = (a.categories as { category?: unknown }[]) ?? [];
+      // The categories named on the card, most proposed first — the person is
+      // being asked to OK a whole pile of categorising, so the card has to say
       // what it would write, not just how many.
       const tally = new Map<string, number>();
-      for (const t of tags) {
-        const g = str(t.tag);
+      for (const c of cats) {
+        const g = str(c.category);
         if (g) tally.set(g, (tally.get(g) ?? 0) + 1);
       }
       const summary = [...tally.entries()].sort((x, y) => y[1] - x[1]).map(([g, n]) => `${g} ×${n}`).join(", ");
-      return `Categorise ${tags.length} conversations${summary ? ` — ${summary}` : ""}`;
+      return `Categorise ${cats.length} conversations${summary ? ` — ${summary}` : ""}`;
     }
     case "categorise_folder":
       return `Categorise every conversation in ${folderLabel(num(a.folder_id))}`;
-    case "tag_conversation":
-      return str(a.tag) ? `Category conversation ${num(a.session_id)} as "${str(a.tag)}"` : `Remove the category on conversation ${num(a.session_id)}`;
+    case "set_conversation_category":
+      return str(a.category) ? `Categorise conversation ${num(a.session_id)} as "${str(a.category)}"` : `Remove the category on conversation ${num(a.session_id)}`;
     case "stop_bulk":
       return "Stop the running change";
     case "rename_idea":
@@ -1345,37 +1343,44 @@ async function perform(a: HelperAction, input: CardInput): Promise<Done> {
       return { note: "Renamed.", undo: old ? [{ do: "rename_idea", idea_id: id, title: old }] : undefined };
     }
     case "rename_tag": {
-      const n = await invoke<number>("rename_category", { from: str(a.from), to: str(a.to).trim() });
+      const n = await invoke<number>("rename_tag", { from: str(a.from), to: str(a.to).trim() });
       return {
         note: `Renamed on ${n} ideas.`,
         undo: [{ do: "rename_tag", from: str(a.to).trim(), to: str(a.from) }],
       };
     }
     case "remove_tag": {
-      const n = await invoke<number>("rename_category", { from: str(a.tag), to: "" });
+      const n = await invoke<number>("rename_tag", { from: str(a.tag), to: "" });
       return { note: `Removed from ${n} ideas.` };
     }
-    case "retag_conversations": {
-      const items = ((a.tags as { session_id?: unknown; tag?: unknown }[]) ?? []).filter(
+    case "categorise_conversations": {
+      const items = ((a.categories as { session_id?: unknown; category?: unknown }[]) ?? []).filter(
         (n) => n.session_id !== undefined && n.session_id !== null,
       );
-      if (!items.length) throw new Error("no conversations to tag");
-      const before = tags();
+      if (!items.length) throw new Error("no conversations to categorise");
+      const before = categories();
+      // A category is the person's to give: the model may only choose one that
+      // already exists — a default, or one a conversation already wears. An
+      // invented word is skipped rather than written.
+      const allowed = new Set(knownCategories());
       stopRequested = false;
-      bulkRunning = `tagging ${items.length} conversations`;
+      bulkRunning = `categorising ${items.length} conversations`;
       const undo: HelperAction[] = [];
       let done = 0;
       let failed = 0;
-      for (const t of items) {
+      for (const c of items) {
         if (stopRequested) break;
-        const id = num(t.session_id);
-        const stored = setTag(id, singleWord(str(t.tag)));
+        const id = num(c.session_id);
+        const clean = singleWord(str(c.category));
+        if (clean && !allowed.has(clean)) {
+          failed++;
+          continue;
+        }
+        const stored = setCategory(id, clean);
         try {
-          await setSessionTag(id, stored);
-          // The whole list as it stood, comma-joined: a row wearing several
-          // categories comes back with all of them, not just the primary.
-          const was = (before[id] ?? []).join(",");
-          if (was !== stored) undo.push({ do: "tag_conversation", session_id: id, tag: was });
+          await setSessionCategory(id, stored);
+          const was = before[id] ?? "";
+          if (was !== stored) undo.push({ do: "set_conversation_category", session_id: id, category: was });
           done++;
         } catch {
           failed++;
@@ -1386,8 +1391,8 @@ async function perform(a: HelperAction, input: CardInput): Promise<Done> {
       const retagStopped = stopRequested;
       ui({ what: "refresh" });
       const retagged = done
-        ? `Tagged ${done}${failed ? `, ${failed} failed` : ""}.`
-        : "Nothing tagged.";
+        ? `Categorised ${done}${failed ? `, ${failed} failed` : ""}.`
+        : "Nothing categorised.";
       return {
         note: retagStopped ? `Stopped after ${done} of ${items.length}.` : retagged,
         undo,
@@ -1398,13 +1403,13 @@ async function perform(a: HelperAction, input: CardInput): Promise<Done> {
       // app walks the folder itself and asks for one category at a time, so a
       // conversation is only ever missed if the run is stopped.
       const all = await listSessions(num(a.folder_id));
-      // The conversation's own category (sessions.tag) is the only thing that
-      // counts as done — NOT the summary's `tags`, which are the subjects the
+      // The conversation's own category (sessions.category) is the only thing
+      // that counts as done — NOT the summary's `tags`, which are the tags the
       // read pulled out of the ideas; by those, almost everything looks
       // categorised and the run stops after a couple.
-      const todo = all.filter((s) => !s.tag.trim());
+      const todo = all.filter((s) => !s.category.trim());
       if (!todo.length) return { note: "Every conversation there already has a category." };
-      const known = [...new Set(Object.values(tags()).flat().filter(Boolean))];
+      const known = knownCategories();
       const knownBlock = known.length
         ? ` Choose ONLY from these categories — you cannot coin a new one: ${known.join(", ")}. If none fits, reply {"category":""}.`
         : "";
@@ -1426,10 +1431,12 @@ async function perform(a: HelperAction, input: CardInput): Promise<Done> {
           );
           const m = /"category"\s*:\s*"([^"]+)"/.exec(reply);
           const cat = m ? singleWord(m[1]) : "";
-          if (cat) {
-            const stored = setTag(s.id, cat);
-            await setSessionTag(s.id, stored);
-            undo.push({ do: "tag_conversation", session_id: s.id, tag: s.tag ?? "" });
+          // Only a category that already exists is written; an invented word
+          // is skipped. A category is the person's to give.
+          if (cat && known.includes(cat)) {
+            const stored = setCategory(s.id, cat);
+            await setSessionCategory(s.id, stored);
+            undo.push({ do: "set_conversation_category", session_id: s.id, category: s.category ?? "" });
             done++;
           } else failed++;
         } catch {
@@ -1447,18 +1454,12 @@ async function perform(a: HelperAction, input: CardInput): Promise<Done> {
         undo,
       };
     }
-    case "tag_conversation": {
+    case "set_conversation_category": {
       const id = num(a.session_id);
-      // Comma-joined is how the undo carries a row that wore several: each
-      // category is one word, so the separator is never part of one.
-      const list = str(a.tag)
-        .split(",")
-        .map(singleWord)
-        .filter(Boolean);
-      const stored = setTags(id, list);
-      await setSessionTags(id, stored);
+      const stored = setCategory(id, singleWord(str(a.category)));
+      await setSessionCategory(id, stored);
       ui({ what: "refresh" });
-      return { note: stored.length ? `Tagged as "${stored.join(", ")}".` : "Tag cleared." };
+      return { note: stored ? `Categorised as "${stored}".` : "Category cleared." };
     }
     case "empty_trash":
       await emptyTrash();
@@ -1504,7 +1505,7 @@ async function perform(a: HelperAction, input: CardInput): Promise<Done> {
       return { note: "Loading it back." };
     case "reread_conversation":
       await reextractSession(num(a.session_id));
-      return { note: "Reading it again." };
+      return { note: "Queued to be read again. It reads when you press Read." };
     case "read_now":
       await fileTalksForDigest();
       await extractNow();
@@ -1514,7 +1515,7 @@ async function perform(a: HelperAction, input: CardInput): Promise<Done> {
       return { note: "Stopped." };
     case "reread_folder": {
       const n = await reextractAll(num(a.folder_id));
-      return { note: `Re-reading ${n}.` };
+      return { note: `Queued ${n} to be read again.` };
     }
     case "edit_idea": {
       const id = num(a.idea_id);
@@ -1705,7 +1706,7 @@ async function perform(a: HelperAction, input: CardInput): Promise<Done> {
         ? all.filter((i) => ids.includes(i.id))
         : [
             ...new Set([
-              ...all.filter((i) => q && `${i.title} ${i.claim} ${i.category}`.toLowerCase().includes(q.toLowerCase())),
+              ...all.filter((i) => q && `${i.title} ${i.claim} ${i.tag}`.toLowerCase().includes(q.toLowerCase())),
               ...ideasLike(q, all),
             ]),
           ];
@@ -1718,7 +1719,7 @@ async function perform(a: HelperAction, input: CardInput): Promise<Done> {
           .join("\n");
         const notes = i.addenda.map((d) => `  (later: ${d.text})`).join("\n");
         const about = mem.filter((m) => m.ideas?.includes(i.id)).map((m) => `  (you remember: ${m.text})`).join("\n");
-        return [`## ${i.id}: ${i.title} [${i.category}]`, i.claim, quotes, notes, about].filter(Boolean).join("\n");
+        return [`## ${i.id}: ${i.title} [${i.tag}]`, i.claim, quotes, notes, about].filter(Boolean).join("\n");
       });
       return {
         note: `Found ${found.length}.`,

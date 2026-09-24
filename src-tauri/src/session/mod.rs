@@ -34,11 +34,11 @@ pub struct ActiveSession {
     /// A working name, written from the first message so it is there while the
     /// conversation is still being had. `None` until it has one.
     pub title: Option<String>,
-    /// The conversation's subject, told while it is being had.
-    pub tag: Option<String>,
+    /// The conversation's category, told while it is being had.
+    pub category: Option<String>,
     /// The conversation's identity, drawn once when it starts and carried
-    /// unchanged to its filing — through renames, retags, re-reads, and the
-    /// restart that loses the clock. Recall bookkeeping keys on it, so none
+    /// unchanged to its filing — through renames, recategorising, re-reads, and
+    /// the restart that loses the clock. Recall bookkeeping keys on it, so none
     /// of those can cut what the conversation recalled loose from it.
     pub uid: String,
 }
@@ -51,7 +51,7 @@ impl ActiveSession {
             last_activity: now,
             model: model.into(),
             title: None,
-            tag: None,
+            category: None,
             uid: format!("c-{}", uuid::Uuid::new_v4()),
         }
     }

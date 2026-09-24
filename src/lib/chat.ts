@@ -134,15 +134,15 @@ export interface SentReply {
   /** The model would not answer with reasoning off, so the backend switched
    *  the setting on and asked again. Missing from an older backend. */
   reasoning_on?: boolean;
-  /** A working name and subject for the live conversation, if just settled. */
+  /** A working name and category for the live conversation, if just settled. */
   title?: string;
-  tag?: string;
+  category?: string;
 }
 
-/** A working name and subject the backend settled for the live conversation. */
+/** A working name and category the backend settled for the live conversation. */
 export interface SessionAnnotation {
   title?: string;
-  tag?: string;
+  category?: string;
 }
 
 /**
@@ -200,6 +200,16 @@ export function recoveredSession(): Promise<number | null> {
   return invoke<number | null>("recovered_session");
 }
 
+/** Where every conversation is kept, when the last run closed unexpectedly. */
+export interface StartupCrash {
+  folder: string;
+}
+
+/** The last run closed without shutting down, once, or null if it did not. */
+export function startupCrash(): Promise<StartupCrash | null> {
+  return invoke<StartupCrash | null>("startup_crash");
+}
+
 /** Remove one turn from the conversation still being had. */
 export function deleteTurn(index: number): Promise<void> {
   return invoke("delete_turn", { index });
@@ -235,19 +245,27 @@ export interface SessionSummary {
   tags: string[];
   opening: string;
   title: string;
-  /** The conversation's own subject, set while it was had and re-told by the
-   *  digest. Shown small inside the title. */
-  tag: string;
+  /** The conversation's category, set while it was had and re-told by the
+   *  digest. Shown small inside the title. One word. */
+  category: string;
   /** The read's retrieval labels for what is concretely in the conversation —
    *  at most two words each, for the model to find ideas with. Shown only in
    *  the conversation's own file, on demand. */
   subtags: string[];
   /** The conversation's identity, given once and never changed by anything:
-   *  renaming, retagging or reading it again cannot cut what it recalled
+   *  renaming, recategorising or reading it again cannot cut what it recalled
    *  loose from it. Not used by the interface yet; bookkeeping only. */
   uid: string;
   archived: boolean;
   folder_id: number;
+  /** When the conversation was last picked back up in the chat. Null until it
+   *  has been opened since this was recorded; the rail's recent list reads it
+   *  when it is asked to take recency from the conversation rather than a list
+   *  beside it. */
+  last_opened_at: string | null;
+  /** Waiting to be read again. It keeps its ideas and its read state — a
+   *  re-read is not an unread conversation. */
+  reread_queued: boolean;
   /** Turns the last read covered; fewer than `turn_count` once continued. */
   digested_turns: number;
   /** Characters said across every turn. */
@@ -288,16 +306,17 @@ export function setSessionArchived(sessionId: number, archived: boolean): Promis
   return sessionsChanged(invoke("set_session_archived", { sessionId, archived }));
 }
 
-/** Give a conversation its one tag by hand, from the rail's tag picker. */
-export function setSessionTag(sessionId: number, tag: string): Promise<void> {
-  return sessionsChanged(invoke("set_session_tag", { sessionId, tag }));
+/** Give a conversation its category by hand, from the rail's picker. Empty
+ *  clears it. */
+export function setSessionCategory(sessionId: number, category: string): Promise<void> {
+  return sessionsChanged(invoke("set_session_category", { sessionId, category }));
 }
 
-/** File a conversation under the categories the person picked, primary first.
- *  Written whole: unlike the app's own filing, this is the person saying what
- *  the conversation is, and it can take a category away as well as give one. */
-export function setSessionTags(sessionId: number, tags: string[]): Promise<void> {
-  return sessionsChanged(invoke("set_session_tags", { sessionId, tags }));
+/** Remember that a conversation was picked back up, so the store knows when it
+ *  was last opened. Fired alongside the local recents list, so either way the
+ *  rail shows recency has data behind it. */
+export function markSessionOpened(sessionId: number): Promise<void> {
+  return sessionsChanged(invoke("mark_session_opened", { sessionId }));
 }
 
 export function deleteSession(sessionId: number): Promise<void> {

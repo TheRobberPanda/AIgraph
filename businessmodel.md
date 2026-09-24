@@ -1,71 +1,64 @@
 # Business Model
 
-How AIgraph makes money. The direction is decided; the points below are the
-what and why, in build order. Sync and the plugin studio are paid; the core
-stays free. See `TODO.md` for feature-level work.
+How AIgraph makes money. The core is MIT open source and always free; the
+project is funded by the people who use it, not by gating features. See
+`TODO.md` for feature-level work and `LAUNCH.md` for the go-to-market.
 
 ## The model in one line
 
-Free local core. Paid sync + a paid "make and share plugins with the LM"
-studio. PolyForm keeps the source readable but unprofitable to copy.
+MIT open source, funded by an audience (YouTube) and voluntary support
+(Patreon / GitHub Sponsors). Nothing is locked; the brand and the community are
+the assets.
 
-## License
+## Why open source
 
-- **PolyForm Noncommercial 1.0.0.** The code stays source-available: people
-  can read it, learn from it, and share noncommercial forks — good optics,
-  community trust, no lock-in. But nobody can legally resell it or run a
-  competing subscription off it.
-- The one feature that justifies the price — the LM plugin generator — lives
-  behind a paid account, so even with readable source a fork cannot rebuild
-  what we sell.
+- **Adoption beats protection.** A thinking tool spreads person to person. A
+  noncommercial licence stops exactly the people who would show it to a
+  colleague, a team, or an audience.
+- **Credibility is the pitch.** The claim is "nothing you say leaves the
+  machine" and "every idea traces to your words". Readable code is how a
+  stranger verifies that instead of trusting it.
+- **The moat is the name, not the code.** Forks are free to exist; the audience
+  and the AIgraph identity are not forkable. Keep the trademark clean and the
+  story owned.
 
-## What is free
+## How it gets funded
 
-- Everything that runs locally today: the whole think-out-loud loop
-  (`chat/` → `extract/` → `reconcile/`), the graph, recall, forks,
-  tags/folders/trash, exports, STT/TTS.
-- Local models and the user's own Anthropic/OpenRouter keys.
+1. **Patreon** — recurring, tiers are recognition and access, never software.
+   The app has no paid tier, so a patron is buying time, not a key.
+2. **GitHub Sponsors** — the same thing for developers who live there.
+3. **Later, optional hosted services** — a sync server or a plugin store, if
+   they ever exist, are paid *conveniences*, not the product. If someone
+   hand-rolls their own, that is fine.
 
-## What is paid
+Nothing above requires a licence server, an account, or an activation key. That
+is deliberate: zero friction on install is worth more than a gate.
 
-1. **Sync** — notes/maps/ideas synced across devices through our servers.
-2. **Plugin Studio (Pro)** — make plugins *inside the app* using the LM, and
-   a **plugin store** to share them.
+## What a patron pays for
 
-Sync and the store are services that need our servers, so they cannot be
-rebuilt from readable source. The plugin generator needs model access we
-route. That is the moat.
+- Development time on an app that is free to everyone.
+- Recognition in the README / release notes (opt-in).
+- Early access to test builds (same code, shipped first).
+- Not a feature, not a seat, not a limit.
 
-## Why the moat holds
+## Growth loop
 
-- **Plugins cannot defeat the purpose.** A plugin is code that runs inside the
-  app; it can't install the very feature that writes plugins.
-- **Forking the source cannot either.** The generator and store are gated
-  behind a paid account and our servers.
-- Someone could hand-roll sync via the plugin API. That is fine — sync is a
-  convenience, not the moat.
+1. **YouTube** — build in public and demo the thing. The map is the visual hook.
+   One strong "talk → Done → map" video is the launch.
+2. **Show HN / r/LocalLLaMA / r/PKMS** — the local-first privacy angle is the
+   wedge for the local-model crowd; the map is the wedge for note-takers.
+3. **The app links back.** A "Support" item that opens Patreon, shown once and
+   never nagging. Word of mouth is the only acquisition channel to plan for.
 
-## Build order
+## Trademark and brand
 
-1. **Plugin sandbox design** — before any generator code. Non-negotiable:
-   - Plugins are sandboxed (restricted JS in the WebView), no naked system
-     access. Every capability needs explicit user approval.
-   - Apply the same "verify before you give power" discipline as
-     `extract/verify.rs`.
-2. **Account server + billing** — a single backend that serves both sync and
-   the store. Stripe/Paddle; API token per user; `cloud/` module in
-   `src-tauri/src/`.
-3. **Sync** — the simplest paid feature; encrypt + push/pull via a new
-   `cloud/sync.rs` against the `store/` layer.
-4. **Plugin runtime + sandbox.**
-5. **LM plugin generator + store.**
+Trademark the name before the launch video; the licence explicitly does not
+grant the name (see README). A fork can copy the code but ships under its own
+name, which keeps the audience pointed at the real project.
 
-## Positioning notes
+## What is no longer the plan
 
-- **Two plugin kinds, build UI/automation plugins first:** UI/automation
-  plugins (menus, layout, shortcuts — safe) vs. model-pipeline plugins
-  (custom extract/compose steps — the differentiator).
-- **Trademark the name before going public.** Keep the brand out of any
-  license; a fork can copy code but not the name.
-- **Sell to individuals, not corporates.** Monetize with convenience (sync,
-  plugin studio), not licenses.
+The earlier draft gated sync and a "plugin studio" behind a paid account. That
+is retired: the code is MIT, so those features, if built, are free too. The
+only reasons to build them now are that they are useful and that they deepen
+the audience — not that they can be charged for.

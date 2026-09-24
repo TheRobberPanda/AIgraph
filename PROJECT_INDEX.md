@@ -59,7 +59,8 @@ Modules are the pipeline stages; each holds an invariant. Order matters.
 - `main.tsx`       — React entry.
 - `styles.css`     — global styling.
 - `lib/`           — pure/UI helpers and the frontend half of each feature:
-  `chat.ts`, `sessions.ts`, `talks.ts`, `ideas.ts`, `categories.ts`, `tags.ts`,
+  `chat.ts`, `sessions.ts`, `talks.ts`, `ideas.ts`, `categories.ts` (conversation
+  categories), `labels.ts` (tag/category colours),
   `graph.ts`, `similarity.ts` (dedupe/layout), `folders.ts`, `trash.ts`,
   `recent.ts`, `remembered.ts`, `recall.ts` (recall past ideas), `forks.ts`,
   `repeats.ts`, `imports.ts`, `import.ts`, `making.ts`, `book.ts`, `document.ts`,
@@ -78,13 +79,14 @@ Modules are the pipeline stages; each holds an invariant. Order matters.
   (MCP agent asks), `Agents.tsx`, `Definitions.tsx`, `RoutePicker.tsx`,
   `Queue.tsx`, `Vitals.tsx`, `Runtime.tsx`, `WireLog.tsx`, `Credits.tsx`,
   `FirstRun.tsx`, `ClassicTour.tsx`, `Hint.tsx`, `Tooltip.tsx`, `Confirm.tsx`,
+  `CrashNotice.tsx` (unexpected-close notice),
   `ContextMenu.tsx`, `FolderPicker.tsx`, `FolderMark.tsx`, `MoveTo.tsx`,
   `Archive.tsx`, `BinSection.tsx`, `Trash.tsx`, `ImportChat.tsx`,
   `ImportBatches.tsx`, `ImportNote.tsx`, `DropImport.tsx`, `WindowedList.tsx`
   (virtual list), `Markdown.tsx` (render), `Sheet.tsx`, `Outputs.tsx`,
   `FilePanel.tsx`, `Select.tsx`, `Icons.tsx`, `QuickTune.tsx`,
   `PresetPreview.tsx`, `Notice.tsx`, `NoIdeas.tsx`, `RecallHighlight.tsx`,
-  `Addenda.tsx`, `TagPicker.tsx`, `ArmedButton.tsx`, `Boundary.tsx`.
+  `Addenda.tsx`, `CategoryPicker.tsx`, `ArmedButton.tsx`, `Boundary.tsx`.
 
 ## Docs & tooling
 

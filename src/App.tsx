@@ -65,6 +65,7 @@ import {
   type Making,
 } from "./lib/making";
 import Confirm from "./components/Confirm";
+import CrashNotice from "./components/CrashNotice";
 import Definitions from "./components/Definitions";
 import QuickTune, { nextChatNumber } from "./components/QuickTune";
 import Sheet from "./components/Sheet";
@@ -81,7 +82,7 @@ import Graph from "./components/Graph";
 import ConversationsRail from "./components/ConversationsRail";
 import MoveTo from "./components/MoveTo";
 import { sessionMenuItems } from "./components/SessionMenu";
-import { categoryColor } from "./lib/categories";
+import { labelColor } from "./lib/labels";
 import Make from "./components/Make";
 import Ask from "./components/Ask";
 import Ideas from "./components/Ideas";
@@ -146,6 +147,7 @@ import {
   continueSession,
   deleteTurn,
   listSessions,
+  markSessionOpened,
   renameSession,
   type SessionSummary,
   endSession,
@@ -157,6 +159,7 @@ import {
   saveDraft,
   loadDraft,
   recoveredSession,
+  startupCrash,
   timingLine,
   startup,
   wantsReasoning,
@@ -563,6 +566,12 @@ export default function App() {
    *  the rest of them are read. */
   const [callMode, setCallMode] = useState(false);
   const voiceOn = voiceSetting || callMode;
+  // Read live inside the streaming loop. Stopping the automatic reading from
+  // the sound button turns the setting off, and that has to take effect on the
+  // next chunk — a captured `voiceOn` would keep the loop reading out sentences
+  // the moment after the stop.
+  const voiceOnRef = useRef(voiceOn);
+  voiceOnRef.current = voiceOn;
   /** The downloaded voice is on disk. Checked when a call starts. */
   const [neuralReady, setNeuralReady] = useState(false);
   /**
@@ -576,7 +585,7 @@ export default function App() {
   /** First open, with no model yet: the welcome that asks for one. */
   /** Which tab the model picker opens on, when the welcome chose one. */
   /** Which workspace panel is filling the pane, if any. */
-  const [expanded, setExpanded] = useState<"left" | "right" | null>(null);
+  const [expanded, setExpanded] = useState<"left" | "right" | "center" | null>(null);
   /** Whatever is not in a side panel opens as a popup over the workspace. */
   const [popup, setPopup] = useState<PanelKind | null>(null);
   /** Advanced mode: a place shown where the chat is, rather than in a window
@@ -649,17 +658,19 @@ export default function App() {
   const [chatNo, setChatNo] = useState(nextChatNumber);
   /** A conversation the last run left unfiled, filed at this launch. */
   const [recoveredId, setRecoveredId] = useState<number | null>(null);
+  /** Where conversations are kept, when the last run closed unexpectedly. */
+  const [crashNotice, setCrashNotice] = useState<string | null>(null);
   /** A conversation clicked in the rail that is still being opened. */
   const [opening, setOpening] = useState<number | null>(null);
   // One switch at a time: overlapping ones raced in the backend and left the
   // chat empty or stuck.
   const openingRef = useRef(false);
   /** The conversation picked back up, so the chat can say which one this is.
-   *  Null for a fresh chat, which has no title or tags yet. */
+   *  Null for a fresh chat, which has no title or category yet. */
   const [resumed, setResumed] = useState<SessionSummary | null>(null);
-  /** The working name and subject of a fresh, not-yet-filed conversation, told
+  /** The working name and category of a fresh, not-yet-filed conversation, told
    *  by the model as it is being had. Cleared when one is picked up. */
-  const [annotation, setAnnotation] = useState<{ title?: string; tag?: string } | null>(null);
+  const [annotation, setAnnotation] = useState<{ title?: string; category?: string } | null>(null);
   /** The head was right-clicked, and where. */
   const [headMenu, setHeadMenu] = useState<{ x: number; y: number; above?: number } | null>(null);
   /** Renaming it from the head, in place. */
@@ -687,13 +698,31 @@ export default function App() {
     });
   };
 
+  /**
+   * Stop the automatic reading from the sound button on the reply it is reading.
+   *
+   * Automatic reading is the voice setting in Settings, so this is that same
+   * switch: it silences what is being said and turns the setting off, so the
+   * next chunk does not start it again. One click from the thing being read,
+   * rather than three while it talks over you.
+   */
+  function stopAutoRead() {
+    stopSpeaking();
+    // Immediately, so the very next streamed sentence is not spoken even
+    // before the re-render that carries the setting change lands.
+    voiceOnRef.current = false;
+    setVoiceSetting(false);
+    void patchSetting({ voice: "off" });
+  }
+
   const downloadVoice = (i: number, text: string) => {
     setVoiceFetch(0);
     let unlisten: (() => void) | undefined;
     void onVoiceDownload((p) =>
       setVoiceFetch(Math.round((p.received / (p.total || 1)) * 100)),
     ).then((u) => (unlisten = u));
-    installVoice()
+    void getSettings()
+      .then((s) => installVoice(s.voice_id))
       .then(() => {
         setVoicePrompt(null);
         readTurn(i, text);
@@ -777,6 +806,17 @@ export default function App() {
       if (text) setDraft((d) => d || text);
       if (recovered !== null) setRecoveredId(recovered);
       draftLoaded.current = true;
+    });
+  }, []);
+
+  // A crash on the last run is said in the window, not by the operating
+  // system. Read once here; the setting can ask to stay quiet about it.
+  useEffect(() => {
+    void Promise.all([
+      startupCrash().catch(() => null),
+      getSettings().catch(() => null),
+    ]).then(([crash, s]) => {
+      if (crash && s?.show_crash_notice !== false) setCrashNotice(crash.folder);
     });
   }, []);
 
@@ -1212,13 +1252,17 @@ export default function App() {
     setOpening(sessionId);
     try {
       markRead(sessionId);
-      // The list is only read, so it is fetched while the backend switches over.
-      const listed = listSessions(null).catch(() => []);
+      // Recency both ways: the local list the rail reads by default, and the
+      // conversation's own last-opened time in the store. The list is fetched
+      // after the write, so whichever way the rail is asked to read it is
+      // current the moment the conversation is open.
+      const marked = markSessionOpened(sessionId).catch(() => {});
       const main = await continueSession(sessionId);
-      const [turns, forks] = await Promise.all([
+      const [turns, forks, listed] = await Promise.all([
         sessionTurns(sessionId),
         // Turns past `main` are its filed branches, which come back as branches.
         liveForks().catch(() => []),
+        marked.then(() => listSessions(null).catch(() => [] as SessionSummary[])),
       ]);
       const tree = graftForks(
         turns.slice(0, main).map((t) => ({ role: t.role as Turn["role"], content: t.text })),
@@ -1232,9 +1276,9 @@ export default function App() {
       setCenterPlace(null);
       setExpanded(null);
       setView("chat");
-      // The rail knows the title and tags; the chat does not, and there is no
-      // command for one conversation, so it is picked out of the list.
-      setResumed((await listed).find((s) => s.id === sessionId) ?? null);
+      // The rail knows the title and category; the chat does not, and there is
+      // no command for one conversation, so it is picked out of the list.
+      setResumed(listed.find((s) => s.id === sessionId) ?? null);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -1619,7 +1663,7 @@ export default function App() {
     ]);
 
     try {
-      const { reply, timing, reasoning_on, title, tag } = await sendMessage(
+      const { reply, timing, reasoning_on, title, category } = await sendMessage(
         text,
         (chunk) => {
           // Talked over: the model is still writing, but nothing more of it
@@ -1647,7 +1691,7 @@ export default function App() {
           // whole answer. At twenty tokens a second, waiting for the end is
           // several seconds of silence at exactly the moment a call feels
           // broken; this way the wait is the first sentence.
-          if (!voiceOn) return;
+          if (!voiceOnRef.current) return;
           pendingSpeech.current += chunk;
           const { spoken, rest } = takeSentences(pendingSpeech.current);
           pendingSpeech.current = rest;
@@ -1689,9 +1733,9 @@ export default function App() {
           return next;
         });
         remakeRef.current = null;
-        // A working name or subject may have been settled alongside the reply.
-        if (title || tag) {
-          setAnnotation((old) => ({ ...old, ...(title ? { title } : {}), ...(tag ? { tag } : {}) }));
+        // A working name or category may have been settled alongside the reply.
+        if (title || category) {
+          setAnnotation((old) => ({ ...old, ...(title ? { title } : {}), ...(category ? { category } : {}) }));
         }
         // A small model sometimes answers an ordinary message with a marker
         // and "Opening ideas." — only a message that names the place counts.
@@ -1704,7 +1748,7 @@ export default function App() {
           else openPlace(open);
         }
         // Whatever did not end in a full stop — the last clause of the answer.
-        if (voiceOn) {
+        if (voiceOnRef.current) {
           const tail = pendingSpeech.current.trim();
           pendingSpeech.current = "";
           if (tail) speakNext(tail, neuralVoice);
@@ -1762,7 +1806,7 @@ export default function App() {
     }
   }
 
-  function toggleExpand(which: "left" | "right") {
+  function toggleExpand(which: "left" | "right" | "center") {
     setExpanded((e) => (e === which ? null : which));
   }
 
@@ -1924,16 +1968,19 @@ export default function App() {
 
   function panelButtonClick(kind: PanelKind) {
     if (dragStart.current?.moved) return;
-    // Already present and selected — the button is doing its job already, so
-    // leave it alone. A re-click used to yank the place back to the chat.
-    if (isPlaceShown(kind)) return;
     // Away from the main screen, the first click only brings you back to it.
+    // Ahead of the "already shown" check below: on Settings, or with a file or
+    // an expanded panel open, the chat button is drawn as already up — so a
+    // click fell straight through and left you where you were.
     if (deep || expanded || view === "settings") {
       setDeep(null);
       setExpanded(null);
       setView("chat");
       return;
     }
+    // Already present and selected — the button is doing its job already, so
+    // leave it alone. A re-click used to yank the place back to the chat.
+    if (isPlaceShown(kind)) return;
     openPlace(kind);
   }
 
@@ -2344,7 +2391,7 @@ export default function App() {
               {annotation?.title ||
                 autoName(turns.find((x) => x.role === "user" && x.content.trim())!.content)}
             </span>
-            {annotation?.tag && <span className="chat-file-tag">{annotation.tag}</span>}
+            {annotation?.category && <span className="chat-file-tag">{annotation.category}</span>}
           </span>
           <span className="chat-file-date">
             {longDate(new Date().toISOString())}
@@ -2389,7 +2436,7 @@ export default function App() {
               <span className="chat-file-title-text">
                 {resumed.title || autoName(resumed.opening || "") || `Conversation ${resumed.id}`}
               </span>
-              {resumed.tag && <span className="chat-file-tag">{resumed.tag}</span>}
+              {resumed.category && <span className="chat-file-tag">{resumed.category}</span>}
             </span>
           )}
           {resumed.started_at && (
@@ -2401,19 +2448,19 @@ export default function App() {
           {isImportConversation(resumed.model) && <ImportNote />}
           {/* The read's retrieval labels — two-word keys the model composes
               with, kept visible here so a person can look for them, but
-              quieter than the tag: they are not filing, they are a summary. */}
+              quieter than the category: they are not filing, they are a summary. */}
           {resumed.subtags.length > 0 && (
             <span className="chat-subtags" data-tip={resumed.subtags.join(", ")}>
               {resumed.subtags.join(" · ")}
             </span>
           )}
-          {/* One tag, like an idea: a conversation's subject is what most of
-              its ideas are about. The rest stay searchable, just not shown. */}
-          {resumed.tags[0] && resumed.tags[0] !== resumed.tag && (
+          {/* One tag, like an idea: the tag most of its ideas carry. The rest
+              stay searchable, just not shown. */}
+          {resumed.tags[0] && resumed.tags[0] !== resumed.category && (
             <span className="chat-tags">
               <span
                 className="tag"
-                style={{ color: categoryColor(resumed.tags[0]), borderColor: "currentColor" }}
+                style={{ color: labelColor(resumed.tags[0]), borderColor: "currentColor" }}
                 data-tip={resumed.tags.join(", ")}
               >
                 {resumed.tags[0]}
@@ -2464,8 +2511,21 @@ export default function App() {
           // Not while it is still being written: half an answer read out
           // would stop where the text happened to have got to.
           const readable = !!t.content && !t.queued && !(streaming && i === turns.length - 1);
-          const reading = readable && readingTurn === i && talking;
+          // The automatic reading (the voice setting) speaks the reply as it
+          // arrives and after it lands, and it is not a manual `readingTurn` —
+          // so the same sound button has to know about it to offer Stop. A call
+          // reads on its own terms and is stopped by hanging up, not here.
+          const autoReading =
+            voiceSetting &&
+            !callMode &&
+            talking &&
+            readingTurn === null &&
+            t.role === "assistant" &&
+            i === turns.length - 1 &&
+            !!t.content;
+          const readingThis = (readable && readingTurn === i && talking) || autoReading;
           const loadingVoice = readable && readingTurn === i && readLoading && !talking;
+          const showRead = (readable || autoReading) && !t.queued;
           // A sent message with no answer after it: the next turn is another
           // message of the user's, an empty reply, or nothing at all.
           const after = turns[i + 1];
@@ -2510,26 +2570,31 @@ export default function App() {
           const readInline = readable && showVariants;
           const readButton = (
               <button
-                className={`turn-read${readInline ? " inline" : ""}${loadingVoice ? " loading" : reading ? " on" : ""}`}
-                data-tip={loadingVoice ? "Loading the voice…" : reading ? "Stop reading" : "Read aloud"}
-                aria-label={loadingVoice ? "Loading the voice — click to cancel" : reading ? "Stop reading" : "Read aloud"}
+                className={`turn-read${readInline ? " inline" : ""}${loadingVoice ? " loading" : readingThis ? " on" : ""}`}
+                data-tip={loadingVoice ? "Loading the voice…" : readingThis ? "Stop reading" : "Read aloud"}
+                aria-label={loadingVoice ? "Loading the voice — click to cancel" : readingThis ? "Stop reading" : "Read aloud"}
                 onClick={() => {
-                  if (reading || loadingVoice) {
-                    stopSpeaking();
-                    setReadingTurn(null);
-                    setReadLoading(false);
+                  if (readingThis || loadingVoice) {
+                    // Automatic reading is the setting, so stopping it here
+                    // turns the setting off; a manual read is just stopped.
+                    if (autoReading) stopAutoRead();
+                    else {
+                      stopSpeaking();
+                      setReadingTurn(null);
+                      setReadLoading(false);
+                    }
                   } else {
                     readTurn(i, t.content);
                   }
                 }}
               >
-                {loadingVoice ? <IconLoading /> : reading ? <IconStop /> : <IconSpeaker />}
+                {loadingVoice ? <IconLoading /> : readingThis ? <IconStop /> : <IconSpeaker />}
               </button>
           );
           return (
           <Fragment key={i}>
           <div
-            className={`turn ${t.role}${t.queued ? " queued" : ""}${readable && !readInline ? " has-read" : ""}`}
+            className={`turn ${t.role}${t.queued ? " queued" : ""}${showRead && !readInline ? " has-read" : ""}`}
             onContextMenu={(e) => {
               // A queued message is not in the conversation yet, and one being
               // answered is mid-exchange, so deleting or rewinding either has
@@ -2557,7 +2622,7 @@ export default function App() {
               });
             }}
           >
-            {readable && !readInline && readButton}
+            {showRead && !readInline && readButton}
             {/* The user's own words stay verbatim — they are what quotes get
                 matched against, and markdown would render some of them away. */}
             {t.role === "assistant" && t.content ? (
@@ -3272,13 +3337,25 @@ export default function App() {
           <div className="center-place">
             <div className="center-place-head">
               <h2 className="center-place-title">{PLACE_NAMES[centerPlace]}</h2>
-              <button
-                className="icon-btn"
-                data-tip="Back to the chat"
-                onClick={() => setCenterPlace(null)}
-              >
-                <IconClose />
-              </button>
+              <div className="center-place-actions">
+                <button
+                  className="center-place-open"
+                  onClick={() => toggleExpand("center")}
+                >
+                  {expanded === "center" ? "Close" : "Open"}
+                </button>
+                <button
+                  className="center-place-x"
+                  data-tip="Back to the chat"
+                  aria-label="Back to the chat"
+                  onClick={() => {
+                    setCenterPlace(null);
+                    if (expanded === "center") setExpanded(null);
+                  }}
+                >
+                  <IconClose />
+                </button>
+              </div>
             </div>
             <Boundary what={PLACE_NAMES[centerPlace]}>{renderPlace(centerPlace, false)}</Boundary>
           </div>
@@ -3390,6 +3467,19 @@ export default function App() {
           }}
           onSendNow={flushCall}
           onHangUp={() => void toggleCall(false)}
+        />
+      )}
+
+      {crashNotice && (
+        <CrashNotice
+          folder={crashNotice}
+          onClose={() => setCrashNotice(null)}
+          onDismissForever={() => {
+            setCrashNotice(null);
+            void getSettings()
+              .then((s) => saveSettings({ ...s, show_crash_notice: false }))
+              .catch(() => {});
+          }}
         />
       )}
 

@@ -13,7 +13,7 @@
 export interface LiveIdea {
   title: string;
   claim: string;
-  category: string;
+  tag: string;
 }
 
 export interface LiveRead {
@@ -119,7 +119,7 @@ export function parseLiveRead(output: string): LiveRead {
           title: str(root.title) || null,
           ideas: ideas
             .filter((o): o is Record<string, unknown> => !!o && typeof o === "object")
-            .map((o) => ({ title: str(o.title), claim: str(o.claim), category: str(o.category) }))
+            .map((o) => ({ title: str(o.title), claim: str(o.claim), tag: str(o.tag) }))
             .filter((i) => i.title || i.claim),
           definitions: defs
             .filter((o): o is Record<string, unknown> => !!o && typeof o === "object")
@@ -138,9 +138,9 @@ export function parseLiveRead(output: string): LiveRead {
     let raw = m[1];
     if (raw.endsWith("\\")) raw = raw.slice(0, -1);
     try {
-      claims.push({ title: "", claim: JSON.parse(`"${raw}"`), category: "" });
+      claims.push({ title: "", claim: JSON.parse(`"${raw}"`), tag: "" });
     } catch {
-      claims.push({ title: "", claim: raw, category: "" });
+      claims.push({ title: "", claim: raw, tag: "" });
     }
   }
   return { ...empty, ideas: claims };

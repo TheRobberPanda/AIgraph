@@ -21,11 +21,65 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 use crate::stt::model::{DownloadProgress, ModelError};
 
-/// A medium-quality English voice: 60 MB, natural enough to listen to, and
-/// small enough that the download is not an event. MIT, like Piper itself.
-const VOICE_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-libritts_r-medium.tar.bz2";
-const VOICE_DIR: &str = "vits-piper-en_US-libritts_r-medium";
-const VOICE_APPROX_BYTES: u64 = 78_000_000;
+/// The voices on offer: a few Piper VITS English voices, each a handful of
+/// megabytes, run offline through the sherpa-onnx runtime the dictation model
+/// already brings in. All but one are American; `alba` is British. MIT, like
+/// Piper itself.
+struct VoiceDef {
+    id: &'static str,
+    name: &'static str,
+    /// The release asset's name, which is also the directory it unpacks to.
+    dir: &'static str,
+    /// The `.onnx` inside that directory.
+    model: &'static str,
+    approx_bytes: u64,
+}
+
+const VOICES: &[VoiceDef] = &[
+    VoiceDef {
+        id: "libritts_r",
+        name: "LibriTTS — clear, neutral",
+        dir: "vits-piper-en_US-libritts_r-medium",
+        model: "en_US-libritts_r-medium.onnx",
+        approx_bytes: 78_000_000,
+    },
+    VoiceDef {
+        id: "amy",
+        name: "Amy — warm, small",
+        dir: "vits-piper-en_US-amy-low",
+        model: "en_US-amy-low.onnx",
+        approx_bytes: 20_000_000,
+    },
+    VoiceDef {
+        id: "lessac",
+        name: "Lessac — even",
+        dir: "vits-piper-en_US-lessac-medium",
+        model: "en_US-lessac-medium.onnx",
+        approx_bytes: 63_000_000,
+    },
+    VoiceDef {
+        id: "ryan",
+        name: "Ryan — lower",
+        dir: "vits-piper-en_US-ryan-medium",
+        model: "en_US-ryan-medium.onnx",
+        approx_bytes: 63_000_000,
+    },
+    VoiceDef {
+        id: "alba",
+        name: "Alba — Scottish",
+        dir: "vits-piper-en_GB-alba-medium",
+        model: "en_GB-alba-medium.onnx",
+        approx_bytes: 63_000_000,
+    },
+];
+
+const URL_BASE: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models";
+
+/// The voice a stored id names, falling back to the first for an id from an
+/// older settings file or a hand-edited one.
+fn voice_def(id: &str) -> &'static VoiceDef {
+    VOICES.iter().find(|v| v.id == id).unwrap_or(&VOICES[0])
+}
 
 pub struct Voices {
     root: PathBuf,
@@ -33,6 +87,8 @@ pub struct Voices {
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct VoiceStatus {
+    pub id: String,
+    pub name: String,
     pub installed: bool,
     pub download_mb: u32,
 }
@@ -42,41 +98,51 @@ impl Voices {
         Self { root: app_data_dir.join("models") }
     }
 
-    fn dir(&self) -> PathBuf {
-        self.root.join(VOICE_DIR)
+    fn dir(&self, v: &VoiceDef) -> PathBuf {
+        self.root.join(v.dir)
     }
 
-    fn model(&self) -> PathBuf {
-        self.dir().join("en_US-libritts_r-medium.onnx")
+    fn model(&self, v: &VoiceDef) -> PathBuf {
+        self.dir(v).join(v.model)
     }
 
-    pub fn status(&self) -> VoiceStatus {
+    fn is_installed(&self, v: &VoiceDef) -> bool {
+        self.model(v).is_file() && self.dir(v).join("tokens.txt").is_file()
+    }
+
+    fn status(&self, v: &VoiceDef) -> VoiceStatus {
         VoiceStatus {
-            installed: self.is_installed(),
-            download_mb: (VOICE_APPROX_BYTES / 1_000_000) as u32,
+            id: v.id.into(),
+            name: v.name.into(),
+            installed: self.is_installed(v),
+            download_mb: (v.approx_bytes / 1_000_000) as u32,
         }
     }
 
-    pub fn is_installed(&self) -> bool {
-        self.model().is_file() && self.dir().join("tokens.txt").is_file()
+    /// The one the person chose, for reading replies aloud and for the simple
+    /// status the older callers ask for.
+    pub fn status_of(&self, id: &str) -> VoiceStatus {
+        self.status(voice_def(id))
+    }
+
+    /// Every voice on offer, each saying whether it is already on disk.
+    pub fn list(&self) -> Vec<VoiceStatus> {
+        VOICES.iter().map(|v| self.status(v)).collect()
     }
 
     pub fn install(
         &self,
+        id: &str,
         on_progress: &(dyn Fn(DownloadProgress) + Send + Sync),
     ) -> Result<(), ModelError> {
-        if self.is_installed() {
+        let v = voice_def(id);
+        if self.is_installed(v) {
             return Ok(());
         }
-        crate::stt::model::fetch_archive(
-            VOICE_URL,
-            &self.root,
-            "voice",
-            VOICE_APPROX_BYTES,
-            on_progress,
-        )?;
-        if !self.is_installed() {
-            return Err(ModelError::Incomplete(VOICE_DIR.into()));
+        let url = format!("{URL_BASE}/{}.tar.bz2", v.dir);
+        crate::stt::model::fetch_archive(&url, &self.root, v.dir, v.approx_bytes, on_progress)?;
+        if !self.is_installed(v) {
+            return Err(ModelError::Incomplete(v.dir.into()));
         }
         Ok(())
     }
@@ -91,23 +157,24 @@ impl Voices {
     /// Not on the phone: no sherpa-onnx there. The phone's own voice, which the
     /// frontend already falls back to, is the only one.
     #[cfg(target_os = "android")]
-    pub fn speak(&self, _text: &str, _speed: f32) -> Result<(), String> {
+    pub fn speak(&self, _text: &str, _speed: f32, _id: &str) -> Result<(), String> {
         Err("the downloaded voice is not available on the phone".into())
     }
 
     #[cfg(target_os = "android")]
-    pub fn warm(&self) -> Result<(), String> {
+    pub fn warm(&self, _id: &str) -> Result<(), String> {
         Ok(())
     }
 
     #[cfg(not(target_os = "android"))]
-    pub fn speak(&self, text: &str, speed: f32) -> Result<(), String> {
+    pub fn speak(&self, text: &str, speed: f32, id: &str) -> Result<(), String> {
+        let v = voice_def(id);
         // Held only while synthesising, so playback does not keep the next
         // sentence from being prepared.
         let audio = {
             let mut slot = LOADED.lock().map_err(|e| e.to_string())?;
-            self.load_into(&mut slot)?;
-            let tts = slot.as_mut().ok_or("the voice did not load")?;
+            self.load_into(&mut slot, v)?;
+            let tts = slot.1.as_mut().ok_or("the voice did not load")?;
             let t = std::time::Instant::now();
             let audio = tts.create(text, 0, speed.clamp(0.5, 2.0)).map_err(|e| e.to_string())?;
             tracing::info!(
@@ -123,40 +190,51 @@ impl Voices {
 
     /// Load the voice now, so the first sentence of a call does not wait on it.
     #[cfg(not(target_os = "android"))]
-    pub fn warm(&self) -> Result<(), String> {
+    pub fn warm(&self, id: &str) -> Result<(), String> {
+        let v = voice_def(id);
         let mut slot = LOADED.lock().map_err(|e| e.to_string())?;
-        self.load_into(&mut slot)
+        self.load_into(&mut slot, v)
     }
 
     #[cfg(not(target_os = "android"))]
-    fn load_into(&self, slot: &mut Option<sherpa_rs::tts::VitsTts>) -> Result<(), String> {
+    fn load_into(
+        &self,
+        slot: &mut (Option<&'static str>, Option<sherpa_rs::tts::VitsTts>),
+        v: &VoiceDef,
+    ) -> Result<(), String> {
         use sherpa_rs::tts::{VitsTts, VitsTtsConfig};
 
-        if slot.is_some() {
+        // Already the one asked for: keep it. A different one replaces it, so
+        // switching voice in Settings takes effect on the next sentence.
+        if slot.0 == Some(v.id) && slot.1.is_some() {
             return Ok(());
         }
-        if !self.is_installed() {
+        if !self.is_installed(v) {
             return Err("the voice has not been downloaded yet".into());
         }
         let t = std::time::Instant::now();
-        *slot = Some(VitsTts::new(VitsTtsConfig {
-            model: self.model().to_string_lossy().to_string(),
-            tokens: self.dir().join("tokens.txt").to_string_lossy().to_string(),
-            data_dir: self.dir().join("espeak-ng-data").to_string_lossy().to_string(),
-            length_scale: 1.0,
-            noise_scale: 0.667,
-            noise_scale_w: 0.8,
-            ..Default::default()
-        }));
-        tracing::info!(load_ms = t.elapsed().as_millis() as u64, "voice: loaded");
+        *slot = (
+            Some(v.id),
+            Some(VitsTts::new(VitsTtsConfig {
+                model: self.model(v).to_string_lossy().to_string(),
+                tokens: self.dir(v).join("tokens.txt").to_string_lossy().to_string(),
+                data_dir: self.dir(v).join("espeak-ng-data").to_string_lossy().to_string(),
+                length_scale: 1.0,
+                noise_scale: 0.667,
+                noise_scale_w: 0.8,
+                ..Default::default()
+            })),
+        );
+        tracing::info!(load_ms = t.elapsed().as_millis() as u64, voice = v.id, "voice: loaded");
         Ok(())
     }
 }
 
-/// The downloaded voice, once loaded. There is only one voice, so nothing
-/// needs to say which this is.
+/// The downloaded voice, once loaded, and which one it is. Only one is kept:
+/// switching voices replaces it rather than holding several in memory.
 #[cfg(not(target_os = "android"))]
-static LOADED: Mutex<Option<sherpa_rs::tts::VitsTts>> = Mutex::new(None);
+static LOADED: Mutex<(Option<&'static str>, Option<sherpa_rs::tts::VitsTts>)> =
+    Mutex::new((None, None));
 
 /// Play mono f32 samples at the rate they were produced.
 ///

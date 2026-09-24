@@ -8,7 +8,7 @@ import {
   setSessionArchived,
   type SessionSummary,
 } from "../lib/chat";
-import { categoryColor } from "../lib/categories";
+import { labelColor } from "../lib/labels";
 import { onIdeasChanged } from "../lib/ideas";
 import { useRememberedOpen } from "../lib/remembered";
 import { autoName, longDate } from "../lib/format";
@@ -16,7 +16,7 @@ import { dismissRepeat, dismissedRepeats, laterRepeats, onRepeatsChanged } from 
 import { ConversationFile } from "./Deep";
 import Sheet from "./Sheet";
 import MoveTo from "./MoveTo";
-import { IconArchive, IconArrowUp, IconChevron, IconClose, IconGroup, IconRepeat, IconSearch, IconShort } from "./Icons";
+import { IconArchive, IconArrowUp, IconChevron, IconClock, IconClose, IconGroup, IconIdeas, IconRepeat, IconSearch, IconShort, IconTag } from "./Icons";
 import ContextMenu, { iconFor, type ContextMenuItem } from "./ContextMenu";
 import { sessionMenuItems } from "./SessionMenu";
 import { isImportConversation } from "../lib/import";
@@ -26,9 +26,10 @@ import { Tree } from "./Helper";
 import WindowedList from "./WindowedList";
 import { t, useLang } from "../lib/i18n";
 import { byRelevance, fileTalkForDigest, forgetTalk, onTalksChanged, type Talk } from "../lib/talks";
-import { onTagsChanged, seedFrom, tags as allTagLists } from "../lib/tags";
-import TagPicker from "./TagPicker";
-import { onRecentChanged, recentlyRead } from "../lib/recent";
+import { onCategoriesChanged, seedFrom, categories as allCategories } from "../lib/categories";
+import CategoryPicker from "./CategoryPicker";
+import { onRecentChanged, RECENT_LIMIT, recentlyRead } from "../lib/recent";
+import { categoriesInRows, onCategoriesInRowsChanged } from "../lib/railView";
 import { sharedWords, textSimilarity } from "../lib/similarity";
 
 /** Not read for ideas yet: waiting, or being read now. */
@@ -39,7 +40,48 @@ function isContinued(s: SessionSummary): boolean {
 }
 
 function isUnread(s: SessionSummary): boolean {
-  return !s.archived && (s.extract_state === "pending" || s.extract_state === "extracting");
+  // A conversation queued for a re-read is not unread: it was read, and its
+  // ideas are still there while it waits to be read again.
+  return (
+    !s.reread_queued &&
+    !s.archived &&
+    (s.extract_state === "pending" || s.extract_state === "extracting")
+  );
+}
+
+/** Which of the head's controls a button is: age and ideas order the list,
+ *  category narrows it to conversations wearing one. */
+type SortKey = "age" | "ideas" | "category";
+type Dir = "asc" | "desc";
+/** One ordering rule. Several stack: the first decides, the next breaks its
+ *  ties, and so on. */
+type SortRule = { key: "age" | "ideas"; dir: Dir };
+
+const SORTS: { key: SortKey; name: string; label: string; Icon: typeof IconClock }[] = [
+  { key: "age", name: "Age", label: "Sort by age", Icon: IconClock },
+  { key: "ideas", name: "Ideas", label: "Sort by number of ideas", Icon: IconIdeas },
+  { key: "category", name: "Category", label: "Filter by category", Icon: IconTag },
+];
+
+/** The choices an ordering button offers, with giving it up last. */
+function sortOptions(key: "age" | "ideas"): { label: string; dir: Dir | null }[] {
+  if (key === "age")
+    return [
+      { label: "Oldest", dir: "asc" },
+      { label: "Newest", dir: "desc" },
+      { label: "Off", dir: null },
+    ];
+  return [
+    { label: "Fewest", dir: "asc" },
+    { label: "Most", dir: "desc" },
+    { label: "Off", dir: null },
+  ];
+}
+
+/** What an applied ordering rule says on its button once the icon is gone. */
+function ruleText(key: "age" | "ideas", dir: Dir): string {
+  if (key === "age") return dir === "asc" ? "Oldest" : "Newest";
+  return dir === "asc" ? "Fewest" : "Most";
 }
 
 /**
@@ -103,23 +145,48 @@ export default function ConversationsRail({
   const [restOpen, toggleRest] = useRememberedOpen("rail.restOpen");
   const [bubikOpen, toggleBubik] = useRememberedOpen("rail.bubikOpen", false);
   const [repeatsOpen, toggleRepeats] = useRememberedOpen("rail.repeatsOpen");
-  const [recentOpen, toggleRecent] = useRememberedOpen("rail.recentOpen");
   const [recentIds, setRecentIds] = useState<number[]>(recentlyRead);
   useEffect(() => onRecentChanged(() => setRecentIds(recentlyRead())), []);
+  /** Whether a row says its category as a word, or only as a dot. A preview
+   *  switch in Settings, read here so the rail redraws the moment it moves. */
+  const [catInRows, setCatInRows] = useState(categoriesInRows);
+  useEffect(() => onCategoriesInRowsChanged(() => setCatInRows(categoriesInRows())), []);
+  /** The ordering rules in force, in the order they were added. Several stack:
+   *  the first orders the list, the next breaks its ties. Empty is the app's
+   *  own order: conversations as they were filed. */
+  const [rules, setRules] = useState<SortRule[]>([]);
+  /** Add, change or drop one ordering rule, keeping its place in the stack. */
+  const applyRule = (key: "age" | "ideas", dir: Dir | null) => {
+    setRules((rs) => {
+      const i = rs.findIndex((r) => r.key === key);
+      if (!dir) return rs.filter((r) => r.key !== key);
+      if (i === -1) return [...rs, { key, dir }];
+      const next = [...rs];
+      next[i] = { key, dir };
+      return next;
+    });
+    setOpenSort(null);
+  };
+  /** Which sort button has been clicked and is showing its choices in place. */
+  const [openSort, setOpenSort] = useState<SortKey | null>(null);
+  // A click anywhere but on the sort controls folds the open one away, so the
+  // choices never linger and crowd the head.
+  useEffect(() => {
+    if (!openSort) return;
+    const onDown = (e: MouseEvent) => {
+      if (!(e.target as HTMLElement).closest(".rail-sorts")) setOpenSort(null);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [openSort]);
   const continueTo = onContinue;
   /** Talks with Bubik: their own section, never filed with the conversations. */
   const [talks, setTalks] = useState<Talk[]>(() => byRelevance());
   const [readingTalk, setReadingTalk] = useState<Talk | null>(null);
   useEffect(() => onTalksChanged(() => setTalks(byRelevance())), []);
-  /** Each conversation's categories, by id, primary first. */
-  const [tagList, setTagList] = useState<Record<number, string[]>>(() => allTagLists());
-  useEffect(() => onTagsChanged(() => setTagList(allTagLists())), []);
-  /** What the map and the colour go by: the first of each row's categories. */
-  const tagMap = useMemo(() => {
-    const out: Record<number, string> = {};
-    for (const [id, list] of Object.entries(tagList)) out[Number(id)] = list[0] ?? "";
-    return out;
-  }, [tagList]);
+  /** Each conversation's category, by id. */
+  const [catMap, setCatMap] = useState<Record<number, string>>(() => allCategories());
+  useEffect(() => onCategoriesChanged(() => setCatMap(allCategories())), []);
   /** Deleted, but held back for a while behind a notice that can restore it.
    *  The row keeps its place so the notice sits where the conversation was. */
   const [doomed, setDoomed] = useState<Set<number>>(new Set());
@@ -229,9 +296,9 @@ export default function ConversationsRail({
         }
         seen.current = new Set(list.map((s) => s.id));
         setSessions(list);
-        // The tags the app assigned — the live annotation's, the digest's — go
-        // into the picker's cache, so the list it offers is the same list the
-        // tags on conversations come from.
+        // The categories the app assigned — the live annotation's, the
+        // digest's — go into the picker's cache, so the list it offers is the
+        // same list the categories on conversations come from.
         seedFrom(list);
       })
       .catch((e) => setError(String(e)));
@@ -283,34 +350,50 @@ export default function ConversationsRail({
   const haystacks = useMemo(() => {
     const m = new Map<number, string>();
     for (const s of sessions ?? [])
-      m.set(s.id, `${s.title ?? ""} ${s.opening ?? ""} ${(tagList[s.id] ?? []).join(" ")}`.toLowerCase());
+      m.set(s.id, `${s.title ?? ""} ${s.opening ?? ""} ${catMap[s.id] ?? ""}`.toLowerCase());
     return m;
-  }, [sessions, tagList]);
+  }, [sessions, catMap]);
   const needle = slowQuery.trim().toLowerCase();
   /** The category the search is narrowed to, from the dropdown. */
   const [catFilter, setCatFilter] = useState("");
   // Every word has to be in there somewhere, in any order: "tax march" finds
   // a conversation called "March, and the tax thing".
   const words = useMemo(() => (needle ? needle.split(/\s+/) : []), [needle]);
+  // The chosen order, applied once to the archive-filtered list so every
+  // section below it follows the same order. Rules stack: each settles what
+  // the one before it left tied, and the app's own date order settles the
+  // rest, so the list never jumps around.
+  const sorted = useMemo(() => {
+    if (rules.length === 0) return shown;
+    const metric = (key: "age" | "ideas", s: SessionSummary) =>
+      key === "age" ? Date.parse(s.started_at) || 0 : s.idea_count;
+    return [...shown].sort((a, b) => {
+      for (const r of rules) {
+        const d = metric(r.key, a) - metric(r.key, b);
+        if (d !== 0) return r.dir === "asc" ? d : -d;
+      }
+      return (Date.parse(a.started_at) || 0) - (Date.parse(b.started_at) || 0);
+    });
+  }, [shown, rules]);
   const found = useMemo(
     () =>
       words.length === 0 && !catFilter
-        ? shown
-        : shown.filter((s) => {
+        ? sorted
+        : sorted.filter((s) => {
             const hay = haystacks.get(s.id) ?? "";
             return (
               words.every((w) => hay.includes(w)) &&
-              // A category filter narrows to conversations wearing it — any of
-              // the ones they wear counts; the words stay free for the title.
-              (!catFilter || (tagList[s.id] ?? []).includes(catFilter))
+              // A category filter narrows to conversations wearing it; the
+              // words stay free for the title.
+              (!catFilter || catMap[s.id] === catFilter)
             );
           }),
-    [shown, words, haystacks, catFilter, tagList],
+    [sorted, words, haystacks, catFilter, catMap],
   );
   // The categories in use here, for the search filter's dropdown.
   const categories = useMemo(
-    () => [...new Set((sessions ?? []).flatMap((s) => tagList[s.id] ?? []))].sort(),
-    [sessions, tagList],
+    () => [...new Set((sessions ?? []).map((s) => catMap[s.id]).filter(Boolean))].sort(),
+    [sessions, catMap],
   );
   const foundTalks = useMemo(
     () =>
@@ -354,7 +437,7 @@ export default function ConversationsRail({
         group: "file",
         icon: <IconGroup />,
         onSelect: () => {},
-        panel: ({ close, anchor }) => <TagPicker sessionId={s.id} anchor={anchor} onClose={close} />,
+        panel: ({ close, anchor }) => <CategoryPicker sessionId={s.id} anchor={anchor} onClose={close} />,
       })
       .concat(
         repeats.has(s.id)
@@ -374,7 +457,7 @@ export default function ConversationsRail({
       .map((it, i) => ({ it, i }))
       .sort((a, b) => rank(a.it.group) - rank(b.it.group) || a.i - b.i)
       .map((x) => x.it);
-  }, [menu, continueTo, tagMap, repeats, deleteLater, refresh, onGone]);
+  }, [menu, continueTo, catMap, repeats, deleteLater, refresh, onGone]);
   // What the match was made on, so the side-by-side can say why.
   const why = useMemo(() => {
     if (!comparing) return null;
@@ -385,54 +468,61 @@ export default function ConversationsRail({
     const tb = `${b.title} ${b.opening}`;
     return { score: textSimilarity(ta, tb), words: sharedWords(ta, tb) };
   }, [comparing, sessions]);
-  // Not read yet goes first and on its own: "0 ideas" on one of these means
-  // nobody has looked, not that nothing was there. The archived view is
-  // one list, as before.
+  // A conversation is recent if it was opened lately, wherever that was
+  // recorded: the local list the app has always kept, then the ones the store
+  // knows by their own last-opened time, newest first.
+  const recentOrder = useMemo(() => {
+    const stored = (sessions ?? [])
+      .filter((s) => !!s.last_opened_at)
+      .sort((a, b) => (b.last_opened_at ?? "").localeCompare(a.last_opened_at ?? ""))
+      .map((s) => s.id);
+    return [...recentIds, ...stored.filter((id) => !recentIds.includes(id))];
+  }, [sessions, recentIds]);
+  // Recent is not a section of its own: the rows sit at the head of the two
+  // places a conversation is already filed by how far it has been read, so
+  // opening one does not lift it out of its digest state. Both places carry
+  // the same small mark.
   const recent = showArchived
     ? []
-    : recentIds.map((id) => found.find((s) => s.id === id)).filter((s): s is SessionSummary => !!s && !isUnread(s));
+    : recentOrder
+        .map((id) => found.find((s) => s.id === id))
+        .filter((s): s is SessionSummary => !!s)
+        .slice(0, RECENT_LIMIT);
   const inRecent = new Set(recent.map((s) => s.id));
-  // Not excluded for being recent: a conversation picked up before it was
-  // read is still unread now, and excluding it here dropped it out of every
-  // section at once — recent hid it for being unread, this hid it for being
-  // recent, and it simply vanished from the rail.
-  const unread = showArchived ? [] : found.filter(isUnread);
-  const rest = showArchived ? found : found.filter((s) => !isUnread(s) && !inRecent.has(s.id));
+  // Not read yet goes first and on its own: "0 ideas" on one of these means
+  // nobody has looked, not that nothing was there. The archived view is one
+  // list, as before.
+  const unreadList = showArchived
+    ? []
+    : [...recent.filter(isUnread), ...found.filter((s) => isUnread(s) && !inRecent.has(s.id))];
+  const restList = showArchived
+    ? found
+    : [
+        ...recent.filter((s) => !isUnread(s)),
+        ...found.filter((s) => !isUnread(s) && !inRecent.has(s.id)),
+      ];
   const sections = [
     {
-      key: "recent",
-      list: recent,
-      // A section holding a conversation filed just now unfolds by itself —
-      // otherwise "New" files it into a folded section and it reads as lost.
-      open: recentOpen || recent.some((s) => arrived.has(s.id)),
-      head: (
-        <button className="rail-section-head" aria-expanded={recentOpen} onClick={toggleRecent}>
-          <IconChevron className={recentOpen ? "flip" : undefined} />
-          {t("rail_recent", { n: recent.length })}
-        </button>
-      ),
-    },
-    {
       key: "unread",
-      list: unread,
-      open: unreadOpen || unread.some((s) => arrived.has(s.id)),
+      list: unreadList,
+      open: unreadOpen || unreadList.some((s) => arrived.has(s.id)),
       head: (
         <button className="rail-section-head" aria-expanded={unreadOpen} onClick={toggleUnread}>
           <IconChevron className={unreadOpen ? "flip" : undefined} />
-          {t("rail_unread", { n: unread.length })}
+          {t("rail_unread", { n: unreadList.length })}
         </button>
       ),
     },
     {
       key: "rest",
-      list: rest,
+      list: restList,
       // Alone, it has no heading to unfold it by, so it cannot stay folded.
-      open: restOpen || (unread.length === 0 && recent.length === 0) || rest.some((s) => arrived.has(s.id)),
+      open: restOpen || unreadList.length === 0 || restList.some((s) => arrived.has(s.id)),
       head:
-        unread.length > 0 || recent.length > 0 ? (
+        unreadList.length > 0 ? (
           <button className="rail-section-head" aria-expanded={restOpen} onClick={toggleRest}>
             <IconChevron className={restOpen ? "flip" : undefined} />
-            {t("rail_conversations", { n: rest.length })}
+            {t("rail_conversations", { n: restList.length })}
           </button>
         ) : null,
     },
@@ -510,6 +600,98 @@ export default function ConversationsRail({
             <IconArchive />
           </button>
         )}
+        <span className="rail-sorts" role="group" aria-label="Sort and filter conversations">
+          {SORTS.map(({ key, name, label, Icon }) => {
+            const rule = key === "category" ? undefined : rules.find((r) => r.key === key);
+            const on = key === "category" ? !!catFilter : !!rule;
+            const open = openSort === key;
+            const tip =
+              key === "category"
+                ? catFilter
+                  ? `${label} — showing ${catFilter}`
+                  : label
+                : rule
+                  ? `${label} — ${ruleText(key, rule.dir)}`
+                  : label;
+            // Age and Ideas: the icon gives way, in place, to the few choices.
+            // Picking one adds it to the stack, or drops it.
+            if (open && key !== "category") {
+              return (
+                <span key={key} className="rail-sort-open">
+                  <span className="rail-sort-name">{name}</span>
+                  {sortOptions(key).map((o) => {
+                    const active = o.dir ? rule?.dir === o.dir : !rule;
+                    return (
+                      <button
+                        key={o.label}
+                        type="button"
+                        className={active ? "rail-sort-opt on" : "rail-sort-opt"}
+                        aria-pressed={active}
+                        onClick={() => applyRule(key, o.dir)}
+                      >
+                        {o.label}
+                      </button>
+                    );
+                  })}
+                </span>
+              );
+            }
+            return (
+              <span key={key} className="rail-sort-slot">
+                <button
+                  type="button"
+                  className={on ? "rail-sort-current" : "icon-btn rail-sort-btn"}
+                  data-tip={tip}
+                  aria-label={tip}
+                  aria-pressed={on}
+                  aria-haspopup={key === "category" ? "listbox" : undefined}
+                  aria-expanded={key === "category" ? open : undefined}
+                  onClick={() => setOpenSort(open ? null : key)}
+                >
+                  {key === "category" ? (
+                    catFilter ? (
+                      <>
+                        <i className="rail-cat-dot" style={{ background: labelColor(catFilter) }} />
+                        <span>{catFilter}</span>
+                      </>
+                    ) : (
+                      <Icon />
+                    )
+                  ) : rule ? (
+                    <span>{ruleText(key, rule.dir)}</span>
+                  ) : (
+                    <Icon />
+                  )}
+                </button>
+                {/* Category: the categories in use only, each in its own
+                    colour. Choosing one hides every conversation not under it;
+                    choosing it again puts them all back. */}
+                {key === "category" && open && (
+                  <div className="rail-cat-menu" role="listbox" aria-label="Categories">
+                    {categories.map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        className={catFilter === c ? "rail-sort-opt on" : "rail-sort-opt"}
+                        aria-selected={catFilter === c}
+                        onClick={() => {
+                          setCatFilter(catFilter === c ? "" : c);
+                          setOpenSort(null);
+                        }}
+                      >
+                        <i className="rail-cat-dot" style={{ background: labelColor(c) }} />
+                        {c}
+                      </button>
+                    ))}
+                    {categories.length === 0 && (
+                      <span className="rail-sort-empty">No categories yet</span>
+                    )}
+                  </div>
+                )}
+              </span>
+            );
+          })}
+        </span>
         <button
           className={finding ? "icon-btn rail-find-btn on" : "icon-btn rail-find-btn"}
           data-tip={t("rail_find_tip")}
@@ -642,22 +824,33 @@ export default function ConversationsRail({
                   {/* Both marks stand on their own, not in place of each
                       other: a short import is both brought in and brief, so
                       it carries the imported tag and the short mark. */}
-                  {(tagList[s.id] ?? []).map((cat, i) => (
-                    // One dot per category, in that category's own colour —
-                    // the same colour the map paints the group — each naming
-                    // itself on hover, where the word used to sit as a chip.
-                    // The first is the one the map groups the conversation
-                    // with, so it is drawn as the leading dot.
-                    <span
-                      key={cat}
-                      className={i === 0 ? "group-dot primary" : "group-dot"}
-                      data-tip={cat}
-                      aria-label={`Category: ${cat}`}
-                    >
-                      <i style={{ background: categoryColor(cat) }} />
-                    </span>
-                  ))}
-                  {isImportConversation(s.model) && <ImportNote />}
+                  {(catMap[s.id] ?? "") &&
+                    (catInRows ? (
+                      // Preview: the category as a word in the row, in the
+                      // colour the map paints it, rather than only a dot the
+                      // hover has to name.
+                      <span
+                        className="cat-chip"
+                        style={{
+                          color: labelColor(catMap[s.id]),
+                          borderColor: labelColor(catMap[s.id]),
+                        }}
+                      >
+                        {catMap[s.id]}
+                      </span>
+                    ) : (
+                      // The category's own colour — the same colour the map
+                      // paints the group — naming itself on hover, where the
+                      // word used to sit as a chip.
+                      <span
+                        className="group-dot primary"
+                        data-tip={catMap[s.id]}
+                        aria-label={`Category: ${catMap[s.id]}`}
+                      >
+                        <i style={{ background: labelColor(catMap[s.id]) }} />
+                      </span>
+                    ))}
+                  {isImportConversation(s.model) && <ImportNote compact />}
                   {isShort(s) && (
                         <span
                           className="import-note short-note"
@@ -670,6 +863,16 @@ export default function ConversationsRail({
                     <span className="rail-title-text">
                       {s.title || autoName(s.opening || "") || t("rail_untitled", { n: s.id })}
                     </span>
+                    {inRecent.has(s.id) && (
+                      <span className="recent-note" data-tip="Opened recently">
+                        recent
+                      </span>
+                    )}
+                    {s.reread_queued && (
+                      <span className="reread-note" data-tip="Waiting to be read again">
+                        re-read
+                      </span>
+                    )}
                   </span>
                   <span className="rail-meta">
                     {s.started_at ? longDate(s.started_at) : ""} ·{" "}

@@ -135,6 +135,7 @@ pub fn run() {
             commands::runtime_status,
             commands::reset_runtime,
             commands::voice_status,
+            commands::voice_list,
             commands::install_voice,
             commands::speak,
             commands::warm_voice,
@@ -197,10 +198,10 @@ pub fn run() {
             commands::helper_suggest,
             commands::trial_model,
             commands::rename_idea,
-            commands::rename_category,
+            commands::rename_tag,
             commands::set_session_archived,
-            commands::set_session_tag,
-            commands::set_session_tags,
+            commands::set_session_category,
+            commands::mark_session_opened,
             commands::delete_turn,
             commands::rewind_conversation,
             commands::set_forks,
@@ -251,6 +252,7 @@ pub fn run() {
             commands::save_draft,
             commands::load_draft,
             commands::recovered_session,
+            commands::startup_crash,
             commands::remove_definition,
             commands::set_definition_archived,
             commands::archived_definitions,
@@ -267,9 +269,9 @@ pub fn run() {
                 data_dir.join("transcripts"),
             )?;
 
-            // Did the last run get to close properly? If not, say so and show
-            // where every conversation is kept, so nobody has to wonder
-            // whether theirs survived.
+            // Did the last run get to close properly? If not, remember that
+            // and where every conversation is kept, so the window can say so
+            // — in the app, where it belongs, rather than as an OS dialog.
             let crashed = journal::mark_running(&data_dir);
 
             // Anything said before the app last stopped without filing it — a
@@ -277,39 +279,13 @@ pub fn run() {
             // anything else can touch it.
             tauri::async_runtime::block_on(commands::recover_live(&state));
 
-            app.manage(state);
-
             if crashed {
-                use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
                 let folder = journal::conversations_dir(&data_dir);
                 let _ = std::fs::create_dir_all(&folder);
-                let handle = app.handle().clone();
-                app.dialog()
-                    .message(format!(
-                        "AIgraph closed unexpectedly last time.\n\n\
-                         Every conversation is saved as it happens, in:\n{}\n\n\
-                         Anything still open has also been filed with your \
-                         conversations.",
-                        folder.display()
-                    ))
-                    .kind(MessageDialogKind::Warning)
-                    .title("AIgraph closed unexpectedly")
-                    .buttons(MessageDialogButtons::OkCancelCustom(
-                        "Open folder".into(),
-                        "Close".into(),
-                    ))
-                    .show(move |open| {
-                        if !open {
-                            return;
-                        }
-                        use tauri_plugin_opener::OpenerExt;
-                        if let Err(e) =
-                            handle.opener().open_path(folder.to_string_lossy(), None::<&str>)
-                        {
-                            tracing::error!(error = %e, "could not open the conversations folder");
-                        }
-                    });
+                state.note_crash(folder.display().to_string());
             }
+
+            app.manage(state);
 
             // A session that ends because the user wandered off still has to be
             // archived. Without this, walking away from a good ramble loses it.

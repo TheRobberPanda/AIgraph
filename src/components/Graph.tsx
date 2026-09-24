@@ -15,7 +15,7 @@ import { loadGraph, type GraphNode } from "../lib/graph";
 import { deleteIdea, onIdeasChanged, reextractSession } from "../lib/ideas";
 import { deleteSession, setSessionArchived } from "../lib/chat";
 import ContextMenu from "./ContextMenu";
-import { categoryColor, categoryColors, UNCATEGORISED } from "../lib/categories";
+import { labelColor, labelColors, UNLABELLED } from "../lib/labels";
 import {
   getSettings,
   onSettingsChanged,
@@ -29,10 +29,10 @@ import { ConversationFile, IdeaFile } from "./Deep";
 import FilePanel from "./FilePanel";
 import Resolve from "./Resolve";
 import { IconFit, IconZoomIn, IconZoomOut } from "./Icons";
-// `tagMap`: each conversation's primary category, which is what the map
+// `categories`: each conversation's category, which is what the map
 // colours a node by and gathers it with. The rest of what it wears is on the
 // rail.
-import { onTagsChanged, tagMap as allTags } from "../lib/tags";
+import { onCategoriesChanged, categories as allCategories } from "../lib/categories";
 
 /**
  * The map, drawn on a 2D canvas over a live force simulation.
@@ -98,7 +98,10 @@ interface Palette {
   /** The wood a branch starts as: its own colour, not the conversation's, so
    *  the lines do not read as more of the conversation node. */
   branch: string;
-  category: string;
+  tag: string;
+  /** A translucent ground laid over the map when a category is picked out, so
+   *  its own nodes stand forward instead of the whole map shouting at once. */
+  wash: string;
   labelConversation: string;
   labelIdea: string;
   labelHover: string;
@@ -133,6 +136,7 @@ function readPalette(): Palette {
   // than the muted "iris" subject, so a tie never reads as an idea's colour.
   const violet = token(st, "--violet", "#b36df0");
   const surface = token(st, "--surface-lift", token(st, "--surface", "#221e1a"));
+  const bg = token(st, "--bg", "#201d1b");
   return {
     conversation: accent,
     edge: `color-mix(in srgb, ${muted} 55%, ${line})`,
@@ -145,7 +149,8 @@ function readPalette(): Palette {
     // A quiet, muted wood: never the accent a conversation node wears, so a
     // branch is read as a connection rather than as a second conversation.
     branch: `color-mix(in srgb, ${muted} 62%, ${line})`,
-    category: `color-mix(in srgb, ${muted} 30%, transparent)`,
+    tag: `color-mix(in srgb, ${muted} 30%, transparent)`,
+    wash: `color-mix(in srgb, ${bg} 82%, transparent)`,
     labelConversation: accent,
     labelIdea: `color-mix(in srgb, ${muted} 85%, transparent)`,
     labelHover: fg,
@@ -2064,7 +2069,7 @@ function minZoom(fit: number): number {
 const MAX_ZOOM = 4;
 const READABLE_ZOOM = 0.55;
 
-/** How many subjects the map's legend lists before "and N more". */
+/** How many categories the map's legend lists before "and N more". */
 const LEGEND_SHOWN = 6;
 /** One press of a zoom button. About four presses to double. */
 const ZOOM_STEP = 1.2;
@@ -2653,6 +2658,15 @@ function Graph({
     ctx.fillStyle = O.bg;
     ctx.fillRect(0, 0, w, h);
 
+    // A category picked out of the key gets the same treatment here: a dark
+    // ground over the flat map, its own conversations and ideas left bright.
+    const legendFocus = legendPinRef.current || legendHoverRef.current;
+    if (legendFocus) {
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = paletteRef.current!.wash;
+      ctx.fillRect(0, 0, w, h);
+    }
+
     // Group discs, Classic only — they belong to "Grouped by category", the
     // arrangement setting, not to a button of their own. Each tagged
     // conversation and the ideas that came out of it sit in one circle washed
@@ -2692,7 +2706,7 @@ function Graph({
         // view, the circle drawn is the circle the packing reserved, so two
         // groups stay clear of each other at every zoom.
         R = Math.max(28, R + DISC_PAD * viewRef.current.scale);
-        const col = categoryColor(t);
+        const col = labelColor(t);
         ctx.globalAlpha = 0.16;
         ctx.fillStyle = col;
         ctx.beginPath();
@@ -2727,6 +2741,15 @@ function Graph({
       }
     }
     const fade = (n: Node) => (lit && !near.has(n) ? 1 - glow.t * 0.85 : 1);
+    // A category in the key dims everything outside it and leaves its own
+    // conversations and ideas at full strength.
+    const inFocus = (n: Node) =>
+      !legendFocus ||
+      (n.data.kind !== "conversation" && n.data.tag === legendFocus) ||
+      (n.data.kind === "conversation" &&
+        n.data.session_id != null &&
+        tagsBySessionRef.current.get(n.data.session_id) === legendFocus);
+    const alphaOf = (n: Node) => (legendFocus ? (inFocus(n) ? 1 : 0.22) : fade(n));
 
     const lineW = Math.max(0.5, Math.min(1.5, k));
     for (const l of linksRef.current) {
@@ -2735,7 +2758,13 @@ function Graph({
       const sa = toScreen(a, w, h);
       const sb = toScreen(b, w, h);
       const touches = lit !== null && (a === lit || b === lit);
-      ctx.globalAlpha = touches ? 1 : Math.min(fade(a), fade(b)) * (lit ? 1 - glow.t * 0.5 : 1);
+      ctx.globalAlpha = legendFocus
+        ? inFocus(a) || inFocus(b)
+          ? 1
+          : 0.18
+        : touches
+          ? 1
+          : Math.min(fade(a), fade(b)) * (lit ? 1 - glow.t * 0.5 : 1);
       // A contradiction keeps its red, dashed and a little heavier, so it
       // stands out of the grey hairlines even when nothing is hovered.
       const clash = l.kind === "contradicts";
@@ -2757,7 +2786,7 @@ function Graph({
       const s = toScreen(n, w, h);
       const r = drawnRadius(n.r, k, w, "simplified");
       if (s.x < -r || s.y < -r || s.x > w + r || s.y > h + r) continue;
-      ctx.globalAlpha = fade(n);
+      ctx.globalAlpha = alphaOf(n);
       // An idea wears its subject's colour and a conversation the accent, so
       // the two kinds stay apart; the hover mark is a ring, not a recolour.
       ctx.fillStyle = n.color;
@@ -2897,11 +2926,26 @@ function Graph({
     }
 
     const hover = hoverRef.current;
-    // Hovering an idea — or a tag in the legend — lifts everything in the same
-    // category and pushes the rest back, so a subject can be picked out of
-    // the whole map at once.
+    // Pointing at an idea lifts everything in the same subject; picking a
+    // category out of the key lifts the conversations filed under it and the
+    // ideas they grew, so the whole group comes forward at once.
     const focus =
-      legendPinRef.current || legendHoverRef.current || hover?.data.category || null;
+      legendPinRef.current || legendHoverRef.current || hover?.data.tag || null;
+    const focusConvs: Set<Node> | null = focus
+      ? new Set(
+          linksRef.current.flatMap((l) => {
+            if (l.kind !== "from") return [];
+            const conv = l.source as Node;
+            if (
+              conv.data.kind === "conversation" &&
+              conv.data.session_id != null &&
+              tagsBySessionRef.current.get(conv.data.session_id) === focus
+            )
+              return [conv, l.target as Node];
+            return [];
+          }),
+        )
+      : null;
     // In a forest, the whole tree under the pointer is what is being pointed
     // at — a claim and the conversation it grew from are one thing.
     const cluster = forestCluster(hover, linksRef.current, styleRef.current);
@@ -3028,10 +3072,26 @@ function Graph({
     const isTraced = (n: Node) => traced !== null && n.data.idea_id === traced;
     const inFocus = (n: Node) =>
       !focus ||
-      (n.data.kind !== "conversation" && n.data.category === focus) ||
+      (focusConvs?.has(n) ?? false) ||
+      (n.data.kind !== "conversation" && n.data.tag === focus) ||
+      (n.data.kind === "conversation" &&
+        n.data.session_id != null &&
+        tagsBySessionRef.current.get(n.data.session_id) === focus) ||
       n === hover ||
       isTraced(n) ||
       (cluster?.has(n) ?? false);
+
+    // Picking a category out of the key — or merely pointing at one there —
+    // lays a translucent ground over the whole map: everything not in that
+    // category sinks into it and the category's own conversations and ideas
+    // stand forward, the group-wide version of pointing at a single node.
+    // Painted before the lines and nodes, not over them, so what belongs is
+    // drawn on top of the dark rather than under it.
+    if (legendPinRef.current || legendHoverRef.current) {
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = C.wash;
+      ctx.fillRect(0, 0, w, h);
+    }
 
     // The rings themselves, faint, so a shared orbit reads as one thing.
     if (style === "galaxy") {
@@ -3294,12 +3354,12 @@ function Graph({
                 // reads as part of that node rather than as another
                 // relation between two ideas.
                 (link.source as Node).color
-              : C.category;
+              : C.tag;
       ctx.lineWidth =
-        link.kind === "category" || link.kind === "answers" || link.kind === "bridges" ? 1 : 1.6;
+        link.kind === "tag" || link.kind === "answers" || link.kind === "bridges" ? 1 : 1.6;
       if (link.kind === "related" || link.kind === "contradicts") ctx.setLineDash([4, 4]);
       if (link.kind === "recall") ctx.setLineDash([1.5, 3]);
-      if (link.kind === "category") ctx.setLineDash([1, 3]);
+      if (link.kind === "tag") ctx.setLineDash([1, 3]);
       ctx.beginPath();
       ctx.moveTo(sa.x, sa.y);
       if (isRelation(link)) {
@@ -3330,7 +3390,7 @@ function Graph({
       // of ideas — on a real map most of the lines drawn, and most of the
       // frame. It still holds the subject together in the layout; it is only
       // drawn while that subject is the one being looked at.
-      if (link.kind === "category" && (link.source as Node).data.category !== focus) continue;
+      if (link.kind === "tag" && (link.source as Node).data.tag !== focus) continue;
       drawLink(link);
     }
     ctx.globalAlpha = 1;
@@ -3501,7 +3561,7 @@ function Graph({
         // view, the circle drawn is the circle the packing reserved, so two
         // groups stay clear of each other at every zoom.
         R = Math.max(28, R + DISC_PAD * viewRef.current.scale);
-        const col = categoryColor(t);
+        const col = labelColor(t);
         ctx.beginPath();
         ctx.arc(cx, cy, R, 0, Math.PI * 2);
         ctx.globalAlpha = 0.16;
@@ -3615,14 +3675,28 @@ function Graph({
 
     // Ideas are not named by default. A map with every title on it is a wall
     // of text; the titles are what you ask for, by pointing at a node, opening
-    // one, or pinning a subject in the legend.
+    // one, or pinning a category in the key.
     const pinned = legendPinRef.current;
+    // A category pinned in the key names its conversations, the same as
+    // pointing at one would.
+    const pinnedConvs =
+      pinned === null
+        ? null
+        : new Set(
+            [...tagsBySessionRef.current.entries()]
+              .filter(([, c]) => c === pinned)
+              .map(([id]) => id),
+          );
     const revealed = (n: Node) =>
       hover === n ||
       isTraced(n) ||
       focusNodeRef.current === n ||
       revealRef.current.has(n.data.id) ||
-      (pinned !== null && n.data.category === pinned);
+      (pinned !== null &&
+        (n.data.tag === pinned ||
+          (n.data.kind === "conversation" &&
+            n.data.session_id != null &&
+            (pinnedConvs?.has(n.data.session_id) ?? false))));
 
     const candidates = [...nodesRef.current].sort((a, b) => {
       const rank = (n: Node) => (hover === n ? 0 : n.data.kind === "conversation" ? 1 : n.data.shared ? 2 : 3);
@@ -3914,13 +3988,20 @@ function Graph({
     const data = await loadGraph(folder);
     setEmpty(data.nodes.length === 0);
 
-    const colors = categoryColors(data.nodes.map((n) => n.category));
-    // Biggest subjects first, so the few listed before "and N more" are the
-    // ones most of the map is made of.
+    const colors = labelColors(data.nodes.map((n) => n.tag));
+    const catMap = allCategories();
+    // The key lists the categories conversations are filed under — the thing
+    // the map gathers and colours them by — not the subjects on the ideas.
+    // Biggest categories first, so the few listed before "and N more" account
+    // for most of the map.
     const sizes = new Map<string, number>();
-    for (const n of data.nodes) if (n.category) sizes.set(n.category, (sizes.get(n.category) ?? 0) + 1);
+    for (const n of data.nodes)
+      if (n.kind === "conversation" && n.session_id != null) {
+        const cat = catMap[n.session_id];
+        if (cat) sizes.set(cat, (sizes.get(cat) ?? 0) + 1);
+      }
     setLegend(
-      [...colors.entries()].sort(
+      [...labelColors([...sizes.keys()]).entries()].sort(
         ([a], [b]) => (sizes.get(b) ?? 0) - (sizes.get(a) ?? 0) || a.localeCompare(b),
       ),
     );
@@ -3935,13 +4016,12 @@ function Graph({
       builtStyleRef.current === styleRef.current ? nodesRef.current.map((n) => [n.data.id, n]) : [],
     );
     builtStyleRef.current = styleRef.current;
-    const tagMap = allTags();
     let nodes: Node[] = data.nodes.map((d) => {
       const old = previous.get(d.id);
       const isConversation = d.kind === "conversation";
       const isMoon = d.kind === "moon" || d.kind === "bridge";
       const convTag =
-        isConversation && d.session_id != null && byTagRef.current ? tagMap[d.session_id] : "";
+        isConversation && d.session_id != null && byTagRef.current ? catMap[d.session_id] : "";
       return {
         data: d,
         // A moon is visibly smaller than the claim it hangs from. It is the
@@ -3961,12 +4041,12 @@ function Graph({
         // Grouped by tag, a conversation takes its tag's colour, so the whole
         // group reads as one; untagged it keeps the conversation accent.
         color: convTag
-          ? categoryColor(convTag)
+          ? labelColor(convTag)
           : isConversation
             ? C.conversation
             : d.kind === "bridge"
               ? C.contradicts
-              : colors.get(d.category) ?? UNCATEGORISED,
+              : colors.get(d.tag) ?? UNLABELLED,
         labelHalf: estimateLabelHalfWidth(d.label, isConversation),
         x: Number.isFinite(old?.x) ? old!.x : (Math.random() - 0.5) * 400,
         y: Number.isFinite(old?.y) ? old!.y : (Math.random() - 0.5) * 400,
@@ -3979,8 +4059,8 @@ function Graph({
     const tagOfNode = new Map<Node, string>();
     if (byTagRef.current) {
       for (const n of nodes)
-        if (n.data.kind === "conversation" && n.data.session_id != null && tagMap[n.data.session_id])
-          tagOfNode.set(n, tagMap[n.data.session_id]);
+        if (n.data.kind === "conversation" && n.data.session_id != null && catMap[n.data.session_id])
+          tagOfNode.set(n, catMap[n.data.session_id]);
       const convs = nodes
         .filter((n) => n.data.kind === "conversation")
         .map((n, i) => ({ n, i }))
@@ -4000,7 +4080,7 @@ function Graph({
     tagsBySessionRef.current = new Map(
       nodes
         .filter((n) => n.data.kind === "conversation" && n.data.session_id != null)
-        .map((n) => [n.data.session_id as number, tagMap[n.data.session_id as number] ?? ""]),
+        .map((n) => [n.data.session_id as number, catMap[n.data.session_id as number] ?? ""]),
     );
 
     let byId = new Map(nodes.map((n) => [n.data.id, n]));
@@ -4276,7 +4356,7 @@ function Graph({
     byTagRef.current = byTag;
     void build();
   }, [byTag, build]);
-  useEffect(() => onTagsChanged(() => byTagRef.current && void build()), [build]);
+  useEffect(() => onCategoriesChanged(() => void build()), [build]);
 
   useEffect(() => {
     void build();
@@ -4487,7 +4567,7 @@ function Graph({
     focusNodeRef.current = n;
     const near = new Set<string>([n.data.id]);
     for (const l of linksRef.current) {
-      if (l.kind === "category") continue;
+      if (l.kind === "tag") continue;
       const a = l.source as Node;
       const b = l.target as Node;
       if (a === n) near.add(b.data.id);
@@ -4976,7 +5056,7 @@ function chordClearance(
           } else if (style === "simplified" || (style === "sunflower" && placed.petals.has(b))) {
             fixed.push(seg(sa, sb));
           }
-        } else if (l.kind !== "category") {
+        } else if (l.kind !== "tag") {
           // Subject chains are hidden unless their subject is in focus, so
           // they are not something a line has to steer round.
           fixed.push(seg(sa, sb));
@@ -5731,7 +5811,7 @@ function chordClearance(
         <span className="conv-key">
           <i style={{ background: "var(--accent)" }} /> conversation
         </span>
-        {/* Every subject can be reached, but only the first few are listed
+        {/* Every category can be reached, but only the first few are listed
             until asked — a pinned one always stays in view. */}
         {(legendAll
           ? legend
@@ -5741,7 +5821,7 @@ function chordClearance(
             type="button"
             key={name}
             // Hovering previews the highlight; clicking pins it, which is also
-            // what puts that subject's titles on the map.
+            // what puts that category's conversations' titles on the map.
             className={legendPin === name ? "on pinned" : legendFocus === name ? "on" : undefined}
             aria-pressed={legendPin === name}
             onClick={() => {

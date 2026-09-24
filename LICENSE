@@ -1,98 +1,21 @@
-# PolyForm Noncommercial License 1.0.0
+MIT License
 
-<https://polyformproject.org/licenses/noncommercial/1.0.0>
+Copyright (c) 2026 Frelse and AIgraph contributors
 
-## Acceptance
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
 
-In order to get any rights under this license, you must give this notice to the
-Software or an authorized contributor:
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
 
-> Licensed under the PolyForm Noncommercial License 1.0.0
-
-If you do not do this, you do not have our permission to use the Software, and
-your use is a violation of our copyright.
-
-## Purpose
-
-This license gives you permission to use the Software for noncommercial
-purposes only: to run, study, learn from, and improve the Software, and to share
-your improvements with others who share the Software, provided you do not sell
-or make money from the Software or your improvements, and provided you comply
-with this license.
-
-## Permission
-
-Subject to your compliance with this license, we grant you a non-exclusive,
-non-transferable, worldwide, royalty-free right to:
-
-1. **Use the Software** for noncommercial purposes, meaning run it, study it,
-   and learn from its source code.
-2. **Improve the Software** by modifying, adapting, and developing it for
-   noncommercial purposes.
-3. **Share the Software and your improvements**, in source or compiled form, and
-   otherwise distribute and copy the Software and your improvements, for
-   noncommercial purposes, provided that (a) you include this license notice and
-   our copyright notice in every copy you share, and (b) you do not make money
-   from the Software or your improvements.
-
-## Conditions
-
-1. **Noncommercial only.** You may not sell the Software, resell it, charge for
-   access to it, rent it, or otherwise make money from it or from any service or
-   product that is built on it. You may not use it to make money from a
-   subscription, hosting service, or any other offering, unless you have a
-   separate written agreement with the licensor. We are not required to give you
-   a separate written agreement.
-2. **Keep the license and notices.** When you share the Software or your
-   improvements, you must include this license and the copyright notices, and
-   you must not change the terms of this license for any copy you distribute or
-   for your improvements, except that you may add terms that give additional
-   permissions and do not restrict the rights granted by this license.
-3. **This license covers the Software, not your contributions.** This license
-   does not give you any rights to our trademarks or brand names. This license
-   covers our Software only; if your improvements incorporate material you do
-   not own or have rights to, you are responsible for clearing those rights
-   yourself.
-
-## Non-assertion of patents
-
-We will not assert against you any patent rights we own that cover the Software,
-provided you use the Software in compliance with this license.
-
-## No warranty
-
-This Software is provided "as is" without warranty of any kind, either express
-or implied, including without limitation any warranty of merchantability,
-fitness for a particular purpose, or non-infringement.
-
-## Limits on our obligations
-
-The rights we grant in this license are the only rights we grant to you under
-this license. We are not required to provide you with updates, support, or
-maintenance. This license does not give you any right to use the Software in a
-way that harms us or our users, to take credit for our work, or to claim the
-Software as your own.
-
-## Termination
-
-If you use the Software in a way that violates this license, you must stop using
-and sharing the Software and your improvements, and you will lose any rights
-under this license, unless and until we notify you that your rights are
-restored.
-
-## Your responsibilities
-
-We are not responsible for how you use the Software. You are responsible for
-your own use, and for making sure your use complies with this license and with
-applicable law.
-
-## Other rights
-
-We may grant additional rights to you or to others, in a separate written
-agreement or a separate license, but this license does not require us to do so.
-
-## No automated exclusion
-
-This license does not authorize you to use the Software in a way that would
-automatically restrict the rights of others, and we do not waive our rights to
-enforce this license.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

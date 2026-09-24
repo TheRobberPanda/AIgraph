@@ -1,21 +1,20 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
-  MAX_CATEGORIES,
-  forgetTagEverywhere,
-  knownTags,
-  onTagsChanged,
-  setTags,
+  categoryOf,
+  forgetCategoryEverywhere,
+  knownCategories,
+  onCategoriesChanged,
+  setCategory,
   singleWord,
-  tagListOf,
-  tags,
-  toggleTag,
-} from "../lib/tags";
-import { categoryColor } from "../lib/categories";
-import { setSessionTags } from "../lib/chat";
+  toggleCategory,
+  categories,
+} from "../lib/categories";
+import { labelColor } from "../lib/labels";
+import { setSessionCategory } from "../lib/chat";
 import { IconCheck, IconPlus, IconTrash } from "./Icons";
 
-export default function TagPicker({
+export default function CategoryPicker({
   sessionId,
   anchor,
   onClose,
@@ -25,23 +24,19 @@ export default function TagPicker({
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  /** Every category the conversation wears, primary first. Clicking one wears
-   *  it, clicking it again takes it off: a conversation can be about more than
-   *  one thing, and the first one picked is the one the map goes by. */
-  const [current, setCurrent] = useState<string[]>(() => tagListOf(sessionId));
+  /** The category the conversation wears. Clicking one wears it, clicking it
+   *  again takes it off: a conversation wears exactly one. */
+  const [current, setCurrent] = useState<string>(() => categoryOf(sessionId));
   const [adding, setAdding] = useState(false);
   const [value, setValue] = useState("");
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   /** Deleting a category takes it off every conversation wearing it. The
    *  trash button arms it, because arming is the confirmation the second
    *  click would otherwise be: armed, one click on a category deletes it
-   *  everywhere, and clicking the trash again puts the menu back to picking.
-   *  A click that only pointed at a category, wanting a double click to
-   *  finish, never landed — and the hint explaining it covered the very rows
-   *  it was talking about. */
+   *  everywhere, and clicking the trash again puts the menu back to picking. */
   const [armed, setArmed] = useState(false);
 
-  useEffect(() => onTagsChanged(() => setCurrent(tagListOf(sessionId))), [sessionId]);
+  useEffect(() => onCategoriesChanged(() => setCurrent(categoryOf(sessionId))), [sessionId]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -61,8 +56,7 @@ export default function TagPicker({
     const margin = 8;
     // Placed from the menu's own measured box, and re-measured whenever the
     // box changes: arming the trash adds a word to the foot row, and a menu
-    // measured before that grew past the window's right edge — the delete
-    // button went off the screen with it and nothing could be deleted.
+    // measured before that grew past the window's right edge.
     const left = Math.min(Math.max(margin, anchor.left), window.innerWidth - box.width - margin);
     const below = anchor.bottom + 4;
     const top =
@@ -72,23 +66,23 @@ export default function TagPicker({
     setPos({ left, top });
   }, [anchor, adding, armed]);
 
-  /** Wear it, or take it off — and the whole list goes to the store, which
-   *  cannot tell an added category from a removed one. */
-  const pick = (tag: string) => {
-    const next = toggleTag(sessionId, tag);
-    void setSessionTags(sessionId, next);
+  /** Wear it, or take it off — and the category goes to the store, which locks
+   *  it against the app's own guesses. */
+  const pick = (category: string) => {
+    const stored = toggleCategory(sessionId, category);
+    void setSessionCategory(sessionId, stored);
   };
 
   /** Takes the category off every conversation wearing it, in the cache the
    *  menu lists from and in the store behind it. */
-  const removeCategory = (tag: string) => {
+  const removeCategory = (category: string) => {
     // Read before the change: afterwards there is nothing left to say which
-    // conversations wore it, and each of them has to be told its own new list.
-    const had = Object.entries(tags())
-      .filter(([, list]) => list.includes(tag))
+    // conversations wore it, and each of them has to be told.
+    const had = Object.entries(categories())
+      .filter(([, c]) => c === category)
       .map(([id]) => Number(id));
-    forgetTagEverywhere(tag);
-    for (const id of had) void setSessionTags(id, tagListOf(id));
+    forgetCategoryEverywhere(category);
+    for (const id of had) void setSessionCategory(id, "");
   };
 
   const add = () => {
@@ -96,18 +90,18 @@ export default function TagPicker({
     // refuses whitespace: this is the same value the store will keep.
     const clean = singleWord(value);
     if (!clean) return;
-    const next = current.includes(clean) ? current : [...current, clean];
-    const stored = setTags(sessionId, next);
-    void setSessionTags(sessionId, stored);
+    const stored = setCategory(sessionId, clean);
+    void setSessionCategory(sessionId, stored);
     setValue("");
     setAdding(false);
   };
 
-  // Only a single word is a valid tag, so the new-tag box refuses whitespace
-  // before it is ever typed.
-  const onNewTag = useCallback((raw: string) => setValue(raw.replace(/\s+/g, "").toLowerCase()), []);
-
-  const full = current.length >= MAX_CATEGORIES;
+  // Only a single word is a valid category, so the new-category box refuses
+  // whitespace before it is ever typed.
+  const onNewCategory = useCallback(
+    (raw: string) => setValue(raw.replace(/\s+/g, "").toLowerCase()),
+    [],
+  );
 
   return createPortal(
     <div
@@ -123,32 +117,31 @@ export default function TagPicker({
       }}
     >
       <div className="tag-menu-list">
-        {knownTags().map((t) => {
-          const at = current.indexOf(t);
-          const on = at >= 0;
+        {knownCategories().map((c) => {
+          const on = current === c;
           return (
             <button
-              key={t}
+              key={c}
               type="button"
               className={
                 (on ? "tag-menu-item on" : "tag-menu-item") + (armed ? " tag-menu-item-armed" : "")
               }
               aria-pressed={on}
-              // The first one picked is what the map goes by: the colour the
-              // node takes and the group it is drawn with.
-              title={at === 0 ? "The map groups this conversation with this one" : undefined}
+              // The category is what the map goes by: the colour the node takes
+              // and the group it is drawn with.
+              title={on ? "The map groups this conversation by this category" : undefined}
               onClick={() => {
                 // Armed, the click that would pick is the click that deletes:
                 // one gesture, and the trash is still right there to back out.
-                if (armed) removeCategory(t);
-                else pick(t);
+                if (armed) removeCategory(c);
+                else pick(c);
               }}
             >
               <span className="tag-menu-check" aria-hidden="true">
                 {on && <IconCheck />}
               </span>
-              <i className="tag-dot" style={{ background: categoryColor(t) }} aria-hidden="true" />
-              {t}
+              <i className="tag-dot" style={{ background: labelColor(c) }} aria-hidden="true" />
+              {c}
             </button>
           );
         })}
@@ -160,7 +153,7 @@ export default function TagPicker({
             autoFocus
             value={value}
             placeholder="one word"
-            onChange={(e) => onNewTag(e.target.value)}
+            onChange={(e) => onNewCategory(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") add();
               if (e.key === "Escape") {
@@ -179,12 +172,7 @@ export default function TagPicker({
           <button
             className="tag-menu-new"
             type="button"
-            data-tip={
-              full
-                ? `A conversation holds ${MAX_CATEGORIES} categories — take one off first`
-                : "Only when no category fits — new categories are discouraged"
-            }
-            disabled={full}
+            data-tip="Only when no category fits — new categories are discouraged"
             onClick={() => setAdding(true)}
           >
             <IconPlus />

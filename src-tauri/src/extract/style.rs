@@ -72,7 +72,7 @@ mod tests {
     #[test]
     fn every_generating_prompt_carries_the_rules() {
         let prompts = [
-            ("extraction", crate::extract::prompt::build_with_categories("USER: hi", &[])),
+            ("extraction", crate::extract::prompt::build_with_tags("USER: hi", &[])),
             ("margin reading", crate::extract::deepen::build("c", &[], &[], &[])),
             ("reply condensing", crate::extract::replies::build(&[(1, "a".into())])),
         ];
@@ -105,7 +105,7 @@ mod tests {
     /// descriptions point back at it. This guards the half that lives here.
     #[test]
     fn the_language_rule_is_not_a_list_of_fields() {
-        for field in ["claim", "title", "category", "reasoning", "digest"] {
+        for field in ["claim", "title", "tag", "reasoning", "digest"] {
             assert!(
                 !RULES.contains(&format!("{field}, ")),
                 "the language rule went back to naming fields, and left {field:?} \

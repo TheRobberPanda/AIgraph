@@ -19,8 +19,9 @@ export interface Idea {
   claim: string;
   /** A short, glanceable name, written from context rather than sliced from the claim. */
   title: string;
-  /** What the idea is about — coloured the same way on the map and in lists. */
-  category: string;
+  /** The idea's tag — coloured the same way on the map and in lists. May span
+   *  several words. */
+  tag: string;
   evidence: Evidence[];
   strong: string[];
   weak: string[];
@@ -220,7 +221,7 @@ export interface ArchivedIdea {
   id: number;
   title: string;
   claim: string;
-  category: string;
+  tag: string;
 }
 
 /** Ideas that no longer stand on any conversation. Kept, not shown as live. */

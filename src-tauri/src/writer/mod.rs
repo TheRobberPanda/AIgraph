@@ -102,7 +102,7 @@ pub struct Material {
     pub id: i64,
     pub title: String,
     pub claim: String,
-    pub category: String,
+    pub tag: String,
     pub quotes: Vec<String>,
 }
 
@@ -132,7 +132,7 @@ pub fn gather(rows: Vec<BookRow>) -> Vec<Material> {
                     id: r.idea_id,
                     title: r.title,
                     claim: r.claim,
-                    category: r.category,
+                    tag: r.tag,
                     quotes: if quote.is_empty() { vec![] } else { vec![quote] },
                 });
             }
@@ -182,7 +182,7 @@ pub fn parse_json<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, String
 }
 
 fn idea_line(m: &Material) -> String {
-    let cat = if m.category.is_empty() { String::new() } else { format!(" ({})", m.category) };
+    let cat = if m.tag.is_empty() { String::new() } else { format!(" ({})", m.tag) };
     format!("[{}]{cat} {} — {}", m.id, m.title, m.claim)
 }
 
@@ -604,7 +604,7 @@ mod tests {
             idea_id: id,
             title: format!("Idea {id}"),
             claim: format!("Claim {id}"),
-            category: "work".into(),
+            tag: "work".into(),
             quote: quote.into(),
             reasoning: String::new(),
             said_on: String::new(),

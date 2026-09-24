@@ -226,11 +226,11 @@ impl IdeaExtractor for Ollama {
     async fn extract(
         &self,
         transcript: &str,
-        known_categories: &[String],
+        known_tags: &[String],
     ) -> Result<crate::extract::prompt::Extracted, LlmError> {
         let raw = self
             .structured(
-                &crate::extract::prompt::build_with_categories(transcript, known_categories),
+                &crate::extract::prompt::build_with_tags(transcript, known_tags),
                 crate::extract::prompt::json_schema(),
             )
             .await?;

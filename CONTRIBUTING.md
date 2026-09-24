@@ -38,3 +38,10 @@ be worse than breaking it loudly.
 - **Byte offsets never cross into JavaScript.** Rust counts UTF-8 bytes and JS
   indexes UTF-16 code units; text is sliced on the Rust side and whole strings
   are passed across.
+
+## Licence
+
+AIgraph is MIT. By opening a pull request you agree your contribution is
+licenced to the project under the same MIT terms, and that you have the right to
+grant that.
+

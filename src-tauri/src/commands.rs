@@ -107,6 +107,10 @@ pub struct AppState {
     /// A conversation the last run left unfiled, filed at launch. Taken once
     /// by the window so it can offer to continue it.
     recovered: Mutex<Option<i64>>,
+    /// The folder of readable conversation copies, when the last run closed
+    /// without reaching its own shut-down. Taken once by the window, which
+    /// says so unless the setting asks it not to.
+    crash_notice: Mutex<Option<String>>,
     /// OpenRouter's model listing, with the time it was fetched. The pickers
     /// re-read it on every open, and 400+ models is a download worth skipping
     /// when it is less than a few minutes old.
@@ -146,6 +150,7 @@ impl AppState {
             continuing: Mutex::new(None),
             forks: Mutex::new(Vec::new()),
             recovered: Mutex::new(None),
+            crash_notice: Mutex::new(None),
             router_catalog: Mutex::new(None),
             embedded: Mutex::new(crate::llm::embedded::Embedded::new(
                 db_path.parent().unwrap_or(std::path::Path::new(".")),
@@ -160,6 +165,14 @@ impl AppState {
     /// again instead of being skipped forever.
     pub async fn requeue_interrupted(&self) -> Result<usize, String> {
         self.store.lock().await.reset_stale_extractions().map_err(|e| e.to_string())
+    }
+
+    /// Remember that the last run closed without shutting down, and where the
+    /// readable copies live. Called at launch, before the window can ask.
+    pub fn note_crash(&self, folder: String) {
+        if let Ok(mut n) = self.crash_notice.try_lock() {
+            *n = Some(folder);
+        }
     }
 }
 
@@ -478,12 +491,12 @@ pub struct SentReply {
     /// Reasoning was off, the model would not answer without it, and it has
     /// been switched on — so the window can say so.
     reasoning_on: bool,
-    /// A working name and subject for the live conversation, if the message
+    /// A working name and category for the live conversation, if the message
     /// just sent settled them.
     #[serde(skip_serializing_if = "Option::is_none")]
     title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    tag: Option<String>,
+    category: Option<String>,
 }
 
 /// The titles attached to one message: the folder's ideas closest to it.
@@ -729,11 +742,8 @@ pub async fn send_message(
         // first message to its filing — nothing mutable in between.
         let uid = state.session.lock().await.as_ref().map(|s| s.uid.clone());
         let continuing = *state.continuing.lock().await;
-        if let Err(e) = state
-            .store
-            .lock()
-            .await
-            .record_recall(&recalled, uid.as_deref(), continuing)
+        if let Err(e) =
+            state.store.lock().await.record_recall(&recalled, uid.as_deref(), continuing)
         {
             tracing::error!(error = %e, "could not record what a reply recalled");
         }
@@ -788,7 +798,7 @@ pub async fn send_message(
         timing,
         reasoning_on,
         title: annotation.as_ref().and_then(|a| a.title.clone()),
-        tag: annotation.as_ref().and_then(|a| a.tag.clone()),
+        category: annotation.as_ref().and_then(|a| a.category.clone()),
     })
 }
 
@@ -796,17 +806,17 @@ pub async fn send_message(
 #[derive(Debug, Clone, Serialize)]
 pub struct SessionAnnotation {
     pub title: Option<String>,
-    pub tag: Option<String>,
+    pub category: Option<String>,
 }
 
-/// Name the live conversation — a short working title and its subject — from
+/// Name the live conversation — a short working title and its category — from
 /// the words just sent. The title is written once, from the first message, so
 /// the conversation has a name while it is still being had rather than only
-/// after the digest; the tag is (re)told each message so it keeps up.
+/// after the digest; the category is (re)told each message so it keeps up.
 ///
 /// Never fatal: a model that is busy, refuses a structured answer, or is absent
 /// must not fail the message that prompted it. `do_title` is false on later
-/// messages, which only refresh the tag.
+/// messages, which only refresh the category.
 async fn annotate_live(
     state: &AppState,
     app: &tauri::AppHandle,
@@ -823,35 +833,41 @@ async fn annotate_live(
         (a.provider.clone(), a.model.clone(), text)
     };
 
-    // The conversation tags already in use in this folder — the same list the
-    // rail's tag picker offers — so the model reuses one when it fits and only
-    // coins a new one when nothing does: never a fresh label for the same
-    // subject, and never a sentence instead of a tag.
+    // The categories already in use in this folder, plus the defaults. The
+    // model may only choose from these: a category is the person's to give, and
+    // the app never coins a new one.
     let folder = *state.current_folder.lock().await;
-    let known = state.store.lock().await.session_tags_in(Some(folder)).unwrap_or_default();
-    let known_block = if known.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "\nTags already in use in this folder. If this is about one of \
-             them, reuse it exactly as written. If none fits, make a new tag \
-             (still exactly one broad word — never a phrase):\n{}",
-            known.iter().map(|c| format!("  {c}")).collect::<Vec<_>>().join("\n")
-        )
+    let known = state.store.lock().await.session_categories_in(Some(folder)).unwrap_or_default();
+    let allowed: Vec<String> = {
+        let mut all: Vec<String> =
+            crate::store::DEFAULT_CATEGORIES.iter().map(|c| c.to_string()).collect();
+        for k in &known {
+            if !all.contains(k) {
+                all.push(k.clone());
+            }
+        }
+        all
     };
+    let known_block = format!(
+        "\nChoose the category ONLY from this list, exactly as written: {}.\n\
+         If none of them fits, leave the category out entirely — never invent a \
+         new one.",
+        allowed.iter().map(|c| format!("  {c}")).collect::<Vec<_>>().join("\n")
+    );
 
-    // `tag` is the conversation's group, so it must stay a single broad word.
-    // Left to itself the model drifts into a clause or a whole sentence.
+    // `category` is a single broad word naming what the conversation IS, not
+    // what it is about. Left to itself the model drifts into a clause or a
+    // whole sentence.
     let instruction = format!(
         "Give this message from the person a short name for the \
          conversation it starts. Return JSON only, nothing else, on one line: \
-         {{\"title\":\"...\",\"tag\":\"...\"}}. title: a working name for the \
+         {{\"title\":\"...\",\"category\":\"...\"}}. title: a working name for the \
          conversation, 2-5 words, title case, no punctuation, naming the subject. \
-         tag: exactly ONE short lowercase word for what the conversation ITSELF IS \
+         category: exactly ONE short lowercase word for what the conversation ITSELF IS \
          — NOT what it is about; broad enough that many conversations of the same kind share \
-         it, and never a phrase, clause or \
-         specific subject, so conversations can be sorted by it at a glance. \
-         Choose ONLY from the categories already in use; if none fits, leave the tag out.{known_block}"
+         it, and never a phrase, clause or specific subject, so conversations can be \
+         sorted by it at a glance. \
+         Choose ONE from the list below; if none fits, leave the category out.{known_block}"
     );
 
     let req = ChatRequest {
@@ -864,20 +880,24 @@ async fn annotate_live(
         return None;
     };
     let parsed = parse_annotation(&reply);
-    if parsed.title.is_none() && parsed.tag.is_none() {
+    if parsed.title.is_none() && parsed.category.is_none() {
         return None;
     }
     // Only the first message may name the conversation; later ones just refresh
-    // the subject, so a name already settled is not overwritten mid-thought.
-    // A group is only filled in while there is none: once the person (or a
-    // earlier guess) has grouped it, that stands.
-    let has_tag = {
+    // the category, so a name already settled is not overwritten mid-thought.
+    // A category is only filled in while there is none: once the person (or an
+    // earlier guess) has filed it, that stands.
+    let has_category = {
         let session = state.session.lock().await;
-        session.as_ref().and_then(|s| s.tag.as_deref()).map_or(true, str::is_empty)
+        session.as_ref().and_then(|s| s.category.as_deref()).map_or(true, str::is_empty)
     };
     let parsed = SessionAnnotation {
         title: if do_title { parsed.title } else { None },
-        tag: if has_tag { parsed.tag.map(sanitize_tag) } else { None },
+        category: if has_category {
+            parsed.category.and_then(|c| sanitize_category(c, &allowed))
+        } else {
+            None
+        },
     };
 
     {
@@ -886,8 +906,8 @@ async fn annotate_live(
             if parsed.title.is_some() {
                 s.title = parsed.title.clone();
             }
-            if parsed.tag.is_some() {
-                s.tag = parsed.tag.clone();
+            if parsed.category.is_some() {
+                s.category = parsed.category.clone();
             }
         }
     }
@@ -896,8 +916,8 @@ async fn annotate_live(
     Some(parsed)
 }
 
-/// Pull `title` and `tag` out of a model reply that may wrap them in prose or
-/// backticks. Tolerant by design: this is a nicety, not a contract.
+/// Pull `title` and `category` out of a model reply that may wrap them in prose
+/// or backticks. Tolerant by design: this is a nicety, not a contract.
 fn parse_annotation(reply: &str) -> SessionAnnotation {
     let trimmed = reply.trim();
     let obj = trimmed
@@ -924,23 +944,27 @@ fn parse_annotation(reply: &str) -> SessionAnnotation {
             Some(value.to_string())
         }
     };
-    SessionAnnotation { title: field("title"), tag: field("tag") }
+    SessionAnnotation { title: field("title"), category: field("category") }
 }
 
-/// A model's free-answer "tag" collapsed into the tag it was asked for: a
-/// single short lowercase word, never a phrase. A conversation tag is a broad
-/// grouping label, so a drifted model wrapping a subject in a clause ("things
-/// I want to remember about my health") is cut to its head word — and a
-/// two- or three-word label ("personal finance") loses everything past the
-/// first, which is what keeps the number of conversation tags small.
-fn sanitize_tag(raw: String) -> String {
-    raw.trim()
+/// A model's free-answer "category" collapsed into the category it was asked
+/// for: exactly one short lowercase word, and only one the app already knows.
+///
+/// A conversation category is a broad grouping label the person gives, so a
+/// drifted model that invents one ("things I want to remember about my health")
+/// is refused rather than trusted: the result must be one of `allowed`, or the
+/// category is left alone.
+fn sanitize_category(raw: String, allowed: &[String]) -> Option<String> {
+    let w = raw
         .split_whitespace()
         .next()
         .unwrap_or_default()
         .trim_end_matches(&['.', '!', '?', ',', ':'][..])
-        .to_lowercase()
-        .to_string()
+        .to_lowercase();
+    if w.is_empty() || !allowed.iter().any(|a| a == &w) {
+        return None;
+    }
+    Some(w)
 }
 
 /// One line per reply in the log, naming where the time went.
@@ -1039,7 +1063,7 @@ pub async fn answer_turn(
         system_chars: request.system.as_ref().map(|s| s.chars().count()).unwrap_or(0),
         ..Default::default()
     };
-    Ok(SentReply { reply, timing, reasoning_on: false, title: None, tag: None })
+    Ok(SentReply { reply, timing, reasoning_on: false, title: None, category: None })
 }
 
 /// The window's branches of the live conversation. With `messages`, the
@@ -1244,6 +1268,19 @@ pub async fn recovered_session(state: State<'_, AppState>) -> Result<Option<i64>
     Ok(state.recovered.lock().await.take())
 }
 
+/// Where the readable copies of every conversation are, when the last run
+/// closed unexpectedly. Once, so it is not said again on a window reload.
+#[derive(Serialize, Clone)]
+pub struct CrashNotice {
+    pub folder: String,
+}
+
+#[tauri::command]
+pub async fn startup_crash(state: State<'_, AppState>) -> Result<Option<CrashNotice>, String> {
+    let folder = state.crash_notice.lock().await.take();
+    Ok(folder.map(|folder| CrashNotice { folder }))
+}
+
 /// Pick an archived conversation back up.
 ///
 /// The turns are loaded into the live conversation and the session is
@@ -1394,7 +1431,7 @@ pub async fn end_session_inner(
 
     // The live conversation's own identifier and clock, read before the state
     // clears: the mentions recorded while it was being had match the filing
-    // on the identifier, whatever became of name, tag or digest by now.
+    // on the identifier, whatever became of name, category or digest by now.
     let uid = state.session.lock().await.as_ref().map(|s| s.uid.clone()).unwrap_or_default();
     if let Err(e) = state.store.lock().await.file_recall_mentions(
         &uid,
@@ -1408,14 +1445,14 @@ pub async fn end_session_inner(
         tracing::error!(error = %e, "could not record where the branches were filed");
     }
 
-    // A conversation's working name and subject go with it to disk, so the
+    // A conversation's working name and category go with it to disk, so the
     // rail shows them before the digest has run.
     if let Some(s) = state.session.lock().await.as_ref() {
-        if s.title.is_some() || s.tag.is_some() {
+        if s.title.is_some() || s.category.is_some() {
             if let Err(e) = state.store.lock().await.set_session_annotation(
                 session_id,
                 s.title.as_deref().unwrap_or(""),
-                s.tag.as_deref().unwrap_or(""),
+                s.category.as_deref().unwrap_or(""),
             ) {
                 tracing::error!(error = %e, "could not save the live annotation");
             }
@@ -1542,21 +1579,25 @@ pub async fn extract_session_inner(
         (e.provider.clone(), e.label.clone(), e.model.clone())
     };
 
-    // The turns, not the whole transcript: extraction builds its own abridged
-    // copy from these, and verification searches these directly.
-    //
-    // A conversation continued after it was read is read from where the last
-    // read stopped: what that read found stays, and the new turns add to it.
-    // Reading it again from scratch (`clear_extraction`) resets the mark, so
-    // a second, deliberate read covers the whole conversation.
-    let (turns, partial) = {
+    // A conversation queued for a re-read is read whole, from the top — the
+    // earlier read's results are still on disk and are not touched until this
+    // read succeeds. A stopped or failed re-read therefore loses nothing.
+    let (turns, partial, reread) = {
         let store = state.store.lock().await;
+        let reread = store.is_reread_queued(session_id).unwrap_or(false);
         let all = store.verify_turns(session_id).map_err(|e| e.to_string())?;
-        let read = store.digested_turns(session_id).unwrap_or(0).max(0) as usize;
-        if read > 0 && read < all.len() {
-            (all.into_iter().skip(read).collect::<Vec<_>>(), true)
+        if reread {
+            (all, false, true)
         } else {
-            (all, false)
+            // A conversation continued after it was read is read from where the
+            // last read stopped: what that read found stays, and the new turns
+            // add to it.
+            let read = store.digested_turns(session_id).unwrap_or(0).max(0) as usize;
+            if read > 0 && read < all.len() {
+                (all.into_iter().skip(read).collect::<Vec<_>>(), true, false)
+            } else {
+                (all, false, false)
+            }
         }
     };
 
@@ -1632,7 +1673,7 @@ pub async fn extract_session_inner(
     // Before the prompts are built, not after: `language_instruction()` is
     // read while each one is assembled.
     pin_language_for(state).await;
-    let known = state.store.lock().await.categories_in(folder).unwrap_or_default();
+    let known = state.store.lock().await.tags_in(folder).unwrap_or_default();
 
     // Raced against the Stop button rather than left to run out. Waiting for
     // the read to finish made Stop mean "in a few minutes", and dropping the
@@ -1663,10 +1704,17 @@ pub async fn extract_session_inner(
     let cost = crate::llm::meter::read();
 
     let Some(result) = result else {
-        // Back to waiting, with no error: nothing went wrong, and nothing was
-        // saved — ideas are only written once a read completes.
-        let _ = state.store.lock().await.set_extract_state(session_id, "pending", None);
-        tracing::info!(session = session_id, seconds, "read stopped part way; left unread");
+        // Back to waiting, with no error: nothing went wrong, and nothing is
+        // written — ideas are only saved once a read completes. A re-read goes
+        // back to being a read conversation, still queued, still holding
+        // everything its earlier read found; only a first read waits unread.
+        if reread {
+            let _ = state.store.lock().await.set_extract_state(session_id, "done", None);
+            tracing::info!(session = session_id, seconds, "re-read stopped part way; earlier ideas kept");
+        } else {
+            let _ = state.store.lock().await.set_extract_state(session_id, "pending", None);
+            tracing::info!(session = session_id, seconds, "read stopped part way; left unread");
+        }
         finish(
             app,
             state,
@@ -1705,9 +1753,20 @@ pub async fn extract_session_inner(
                 wrote_per_second = cost.wrote_per_second(),
                 "extracted"
             );
+            // A re-read has now succeeded, so the new record can take over:
+            // retire what the earlier read left (evidence, definitions, ideas
+            // it no longer supports — archived, never deleted) just before the
+            // new results are written. Doing it here rather than when the
+            // re-read was queued is what makes a stop or a crash cost nothing.
+            if reread {
+                let _ = state.store.lock().await.clear_extraction(session_id);
+            }
             reconcile_and_save(state, session_id, &extraction, &provider_label, &model, partial)
                 .await
                 .map_err(|e| format!("saving ideas: {e}"))?;
+            if reread {
+                let _ = state.store.lock().await.set_reread_queued(session_id, false);
+            }
             // What the person said their words mean, kept beside the ideas.
             // A failure here is logged, not fatal: the ideas are already saved.
             let definitions = extraction.definitions.len();
@@ -1731,51 +1790,39 @@ pub async fn extract_session_inner(
             // what the conversation now is. A failure is logged, not fatal.
             if !partial && !extraction.subtags.is_empty() {
                 let subtags = normalize_subtags(&extraction.subtags);
-                if let Err(e) = state.store.lock().await.set_session_subtags(session_id, &subtags)
-                {
+                if let Err(e) = state.store.lock().await.set_session_subtags(session_id, &subtags) {
                     tracing::warn!(error = %e, "could not save subtags");
                 }
             }
 
-            // The digest re-assigns the conversation's subject from what it
-            // actually turned out to be about: the category the model gave the
-            // most ideas. The message-time tag was a guess on the first words;
-            // this is the same subject read over the whole thing. A conversation
-            // with no group at all is grouped here too — the first real group
-            // in a folder has to be allowed to exist, or a quiet folder never
-            // autogroups anything.
+            // The digest may file the conversation under the category its ideas
+            // most often carry — but only one the person could have given: a
+            // default, or one this folder already wears. Never a new category,
+            // and never over a category the person chose by hand.
             if !partial {
-                let current = state
-                    .store
-                    .lock()
-                    .await
-                    .session_tag(session_id)
-                    .unwrap_or_default()
-                    .unwrap_or_default();
+                let mut allowed: Vec<String> =
+                    crate::store::DEFAULT_CATEGORIES.iter().map(|c| c.to_string()).collect();
+                let used =
+                    state.store.lock().await.session_categories_in(folder).unwrap_or_default();
+                for u in used {
+                    if !allowed.contains(&u) {
+                        allowed.push(u);
+                    }
+                }
                 let mut counts: std::collections::HashMap<String, usize> = Default::default();
                 for i in &extraction.ideas {
-                    let c = i.raw.category.trim().to_ascii_lowercase();
+                    let c = i.raw.tag.trim().to_ascii_lowercase();
                     if !c.is_empty() {
                         *counts.entry(c).or_default() += 1;
                     }
                 }
                 if let Some((tag, _)) = counts.into_iter().max_by_key(|(_, n)| *n) {
-                    let tag = sanitize_tag(tag);
-                    if tag.is_empty() {
-                        // Nothing usable fell out of the read.
-                    } else if !current.is_empty() {
-                        // A group already set only moves to a subject this
-                        // folder already wears, so the tag stays on the list
-                        // the rail's picker offers, never a fresh one pulled
-                        // in from the ideas.
-                        let used = state.store.lock().await.session_tags_in(folder).unwrap_or_default();
-                        if used.into_iter().any(|t| t == tag) {
-                            let _ = state.store.lock().await.set_session_tag(session_id, &tag);
+                    if let Some(category) = sanitize_category(tag, &allowed) {
+                        if let Err(e) =
+                            state.store.lock().await.file_session_category(session_id, &category)
+                        {
+                            tracing::warn!(error = %e, "could not file the conversation's category");
                         }
-                    } else {
-                        // No group yet: this read is the conversation's first
-                        // real evidence of what it is, so take it as the group.
-                        let _ = state.store.lock().await.set_session_tag(session_id, &tag);
                     }
                 }
             }
@@ -1807,8 +1854,11 @@ pub async fn extract_session_inner(
             // is half the answer when several providers are configured.
             let msg = format!("{e} · {provider_label}/{model}");
             // Back to `pending`, not `failed` — a model that was merely unloaded
-            // shouldn't cost the user their session permanently.
-            let _ = state.store.lock().await.set_extract_state(session_id, "pending", Some(&msg));
+            // shouldn't cost the user their session permanently. A re-read that
+            // failed stays a read conversation with its earlier ideas, still
+            // queued, so a retry can pick it up.
+            let state_name = if reread { "done" } else { "pending" };
+            let _ = state.store.lock().await.set_extract_state(session_id, state_name, Some(&msg));
             finish(
                 app,
                 state,
@@ -1993,12 +2043,10 @@ pub async fn extraction_progress(state: State<'_, AppState>) -> Result<Extractio
 }
 
 /// Work through every session awaiting extraction, oldest first.
-pub async fn drain_pending(app: &tauri::AppHandle, state: &AppState) {
-    drain_pending_in(app, state, None).await
-}
-
-/// `drain_pending`, limited to one folder's conversations when one is given —
-/// the Read button reads the folder it sits in, not every folder.
+///
+/// `folder` limits it to one folder's conversations when given — the Read
+/// button reads the folder it sits in, not every folder. A conversation queued
+/// for a re-read is part of the queue and is read here too.
 pub async fn drain_pending_in(app: &tauri::AppHandle, state: &AppState, folder: Option<i64>) {
     // Serialized: one extraction at a time, whoever asked for it.
     let _guard = state.drain_lock.lock().await;
@@ -2732,37 +2780,27 @@ pub async fn idea_view(state: State<'_, AppState>, idea_id: i64) -> Result<IdeaV
     state.store.lock().await.idea_view(idea_id).map_err(|e| e.to_string())
 }
 
-#[derive(Serialize, Clone)]
-pub struct Cleared {
-    pub evidence_removed: usize,
-    /// Ideas left without evidence are archived, never deleted.
-    pub ideas_archived: usize,
-}
-
-/// Undo a session's extraction so it can be run again.
+/// Put a conversation back in the digest for a full re-read.
 ///
-/// The prompt changes as this project develops, and old sessions otherwise keep
-/// whatever the prompt of the day produced. This is also the recovery path for a
-/// run that went badly. Nothing is deleted: what the old read no longer
-/// supports is archived.
+/// Queue only: its ideas, evidence and `done` state stay exactly as they are
+/// until a new read actually succeeds, so stopping or losing the read costs
+/// nothing. The reading starts when the person asks for it, with the rest of
+/// the queue. A conversation that has never been read is already in the queue
+/// and is left alone.
 #[tauri::command]
 pub async fn reextract_session(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     session_id: i64,
-) -> Result<Cleared, String> {
-    let (evidence_removed, ideas_archived) =
-        state.store.lock().await.clear_extraction(session_id).map_err(|e| e.to_string())?;
-
+) -> Result<(), String> {
+    state
+        .store
+        .lock()
+        .await
+        .queue_reread_one(session_id)
+        .map_err(|e| e.to_string())?;
     let _ = app.emit("ideas:changed", ());
-
-    let handle = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let state = handle.state::<AppState>();
-        drain_pending(&handle, &state).await;
-    });
-
-    Ok(Cleared { evidence_removed, ideas_archived })
+    Ok(())
 }
 
 #[tauri::command]
@@ -2897,10 +2935,7 @@ pub async fn embedded_status(
 /// Run the installed engine of this flavour from now on. A running server is
 /// stopped, so the next start picks the new one up.
 #[tauri::command]
-pub async fn set_engine_flavour(
-    state: State<'_, AppState>,
-    flavour: String,
-) -> Result<(), String> {
+pub async fn set_engine_flavour(state: State<'_, AppState>, flavour: String) -> Result<(), String> {
     if !["cuda", "vulkan", "cpu"].contains(&flavour.as_str()) {
         return Err(format!("there is no \"{flavour}\" engine"));
     }
@@ -3040,18 +3075,26 @@ pub async fn runtime_status(state: State<'_, AppState>) -> Result<RuntimeStatus,
 
 #[tauri::command]
 pub async fn voice_status(state: State<'_, AppState>) -> Result<crate::tts::VoiceStatus, String> {
-    Ok(crate::tts::Voices::new(&state.data_dir).status())
+    let id = state.settings.lock().await.voice_id.clone();
+    Ok(crate::tts::Voices::new(&state.data_dir).status_of(&id))
+}
+
+/// Every voice that can be downloaded, each saying whether it is on disk yet.
+#[tauri::command]
+pub async fn voice_list(state: State<'_, AppState>) -> Result<Vec<crate::tts::VoiceStatus>, String> {
+    Ok(crate::tts::Voices::new(&state.data_dir).list())
 }
 
 #[tauri::command]
 pub async fn install_voice(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
+    voice_id: String,
 ) -> Result<(), String> {
     let voices = crate::tts::Voices::new(&state.data_dir);
     let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        voices.install(&move |p| {
+        voices.install(&voice_id, &move |p| {
             let _ = handle.emit("voice:download", p);
         })
     })
@@ -3067,8 +3110,9 @@ pub async fn install_voice(
 /// the async runtime.
 #[tauri::command]
 pub async fn speak(state: State<'_, AppState>, text: String) -> Result<(), String> {
+    let id = state.settings.lock().await.voice_id.clone();
     let voices = crate::tts::Voices::new(&state.data_dir);
-    tauri::async_runtime::spawn_blocking(move || voices.speak(&text, 1.0))
+    tauri::async_runtime::spawn_blocking(move || voices.speak(&text, 1.0, &id))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -3076,8 +3120,11 @@ pub async fn speak(state: State<'_, AppState>, text: String) -> Result<(), Strin
 /// Load the downloaded voice ahead of the first sentence, when a call starts.
 #[tauri::command]
 pub async fn warm_voice(state: State<'_, AppState>) -> Result<(), String> {
+    let id = state.settings.lock().await.voice_id.clone();
     let voices = crate::tts::Voices::new(&state.data_dir);
-    tauri::async_runtime::spawn_blocking(move || voices.warm()).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || voices.warm(&id))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -4432,54 +4479,30 @@ pub async fn rename_idea(
     Ok(())
 }
 
-/// Rename a subject on every idea that carries it. An empty `to` removes it.
+/// Rename a tag on every idea that carries it. An empty `to` removes it.
 #[tauri::command]
-pub async fn rename_category(
+pub async fn rename_tag(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     from: String,
     to: String,
 ) -> Result<usize, String> {
-    let n =
-        state.store.lock().await.rename_category(&from, to.trim()).map_err(|e| e.to_string())?;
+    let n = state.store.lock().await.rename_tag(&from, to.trim()).map_err(|e| e.to_string())?;
     let _ = app.emit("ideas:changed", ());
     Ok(n)
 }
 
-/// Give a conversation its subject by hand, from the rail's tag picker. The
-/// picker's list is the same one the live annotation and the digest are told
-/// to reuse, so the two cannot drift apart.
+/// Give a conversation its category by hand, from the rail's picker. A category
+/// is one word, and once given it is locked: the app's own guesses never move it
+/// again. An empty string clears it.
 #[tauri::command]
-pub async fn set_session_tag(
+pub async fn set_session_category(
     state: State<'_, AppState>,
     session_id: i64,
-    tag: String,
+    category: String,
 ) -> Result<(), String> {
-    state.store.lock().await.set_session_tag(session_id, &tag.trim().split_whitespace().next().unwrap_or_default().to_lowercase()).map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-/// File a conversation under the categories the person picked, primary first —
-/// what the rail's picker writes. Written whole, because this is the person
-/// saying what the conversation is: unlike the app's own filing, it may take a
-/// category away as well as give one.
-#[tauri::command]
-pub async fn set_session_tags(
-    state: State<'_, AppState>,
-    session_id: i64,
-    tags: Vec<String>,
-) -> Result<(), String> {
-    let clean: Vec<String> = tags
-        .iter()
-        .map(|t| t.trim().split_whitespace().next().unwrap_or_default().to_lowercase())
-        .filter(|t| !t.is_empty())
-        .collect();
-    state
-        .store
-        .lock()
-        .await
-        .set_session_tags(session_id, &clean)
-        .map_err(|e| e.to_string())?;
+    let clean = category.split_whitespace().next().unwrap_or_default().to_lowercase();
+    state.store.lock().await.set_session_category(session_id, &clean).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -4672,6 +4695,14 @@ pub async fn set_session_archived(
 }
 
 #[tauri::command]
+pub async fn mark_session_opened(
+    state: State<'_, AppState>,
+    session_id: i64,
+) -> Result<(), String> {
+    state.store.lock().await.touch_session_opened(session_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn delete_idea(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
@@ -4843,25 +4874,14 @@ pub async fn reextract_all(
     state: State<'_, AppState>,
     folder: Option<i64>,
 ) -> Result<usize, String> {
-    // Scoped to a folder when one is given: re-reading everything to fix one
-    // line of thinking means paying for every other one too. Archived
-    // conversations are skipped — they were deliberately set aside, and
-    // clearing one would leave it pending but out of the queue, with its ideas
-    // hidden and nothing to read it.
-    let sessions: Vec<i64> =
-        state.store.lock().await.unarchived_session_ids(folder).map_err(|e| e.to_string())?;
-
-    for id in &sessions {
-        state.store.lock().await.clear_extraction(*id).map_err(|e| e.to_string())?;
-    }
-
+    // Queue only. Nothing is cleared and nothing starts: the conversations go
+    // into the digest with the ideas they already have, and the reading begins
+    // when the person asks for it. A never-read conversation is left to be read
+    // normally; a conversation already reading is left alone. Archived
+    // conversations are skipped — they were deliberately set aside.
+    let queued = state.store.lock().await.queue_reread(folder).map_err(|e| e.to_string())?;
     let _ = app.emit("ideas:changed", ());
-    let handle = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let state = handle.state::<AppState>();
-        drain_pending_in(&handle, &state, folder).await;
-    });
-    Ok(sessions.len())
+    Ok(queued)
 }
 
 // ------------------------------------------------------------ API keys
@@ -6308,38 +6328,56 @@ mod annotation_tests {
 
     #[test]
     fn a_clean_json_is_read() {
-        let a = parse_annotation("{\"title\":\"Debt Binds the Future\",\"tag\":\"money\"}");
+        let a = parse_annotation("{\"title\":\"Debt Binds the Future\",\"category\":\"money\"}");
         assert_eq!(a.title.as_deref(), Some("Debt Binds the Future"));
-        assert_eq!(a.tag.as_deref(), Some("money"));
+        assert_eq!(a.category.as_deref(), Some("money"));
     }
 
     #[test]
     fn fenced_or_chatty_replies_are_tolerated() {
-        let a = parse_annotation("Here you go:\n```json\n{\"title\": \"Debt Binds the Future\", \"tag\": \"money\"}\n```\nLet me know.");
+        let a = parse_annotation("Here you go:\n```json\n{\"title\": \"Debt Binds the Future\", \"category\": \"money\"}\n```\nLet me know.");
         assert_eq!(a.title.as_deref(), Some("Debt Binds the Future"));
-        assert_eq!(a.tag.as_deref(), Some("money"));
+        assert_eq!(a.category.as_deref(), Some("money"));
     }
 
     #[test]
     fn an_empty_or_missing_field_is_none() {
-        let a = parse_annotation("{\"tag\":\"\"}");
+        let a = parse_annotation("{\"category\":\"\"}");
         assert_eq!(a.title, None);
-        assert_eq!(a.tag, None);
+        assert_eq!(a.category, None);
     }
 
+    fn allowed() -> Vec<String> {
+        crate::store::DEFAULT_CATEGORIES.iter().map(|c| c.to_string()).collect()
+    }
+
+    /// A category the app's own guess proposes is only ever one the person
+    /// could have given: a default, or one already in use. Never an invention.
     #[test]
-    fn a_long_sentence_tag_is_cut_to_one_word() {
+    fn a_drifted_category_is_refused() {
+        let known = allowed();
         assert_eq!(
-            sanitize_tag("Things I want to remember about my health and diet".into()),
-            "things".to_string(),
-            "a drifted sentence collapses to its head word"
+            sanitize_category("Things I want to remember about my health".into(), &known),
+            None,
+            "an invented category is never accepted"
         );
         assert_eq!(
-            sanitize_tag("Personal Finance".into()),
-            "personal",
-            "a multi-word subject keeps only its first word"
+            sanitize_category("Personal Finance".into(), &known),
+            Some("personal".to_string()),
+            "a default is taken by its first word"
         );
-        assert_eq!(sanitize_tag("  Money .".into()), "money", "punctuation and case are cleaned");
-        assert_eq!(sanitize_tag("work".into()), "work", "a clean tag passes through");
+        assert_eq!(sanitize_category("  Work .".into(), &known), Some("work".to_string()));
+        assert_eq!(
+            sanitize_category("money".into(), &known),
+            None,
+            "a word that is neither a default nor in use is refused"
+        );
+        let mut with_money = known.clone();
+        with_money.push("money".to_string());
+        assert_eq!(
+            sanitize_category("Money".into(), &with_money),
+            Some("money".to_string()),
+            "a category already in use passes through"
+        );
     }
 }

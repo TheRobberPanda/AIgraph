@@ -3,6 +3,9 @@
 const KEY = "rail.recentlyRead";
 const EVENT = "aigraph:recent";
 
+/** How many conversations the recent list holds. */
+export const RECENT_LIMIT = 5;
+
 export function recentlyRead(): number[] {
   try {
     const v = JSON.parse(localStorage.getItem(KEY) ?? "[]");
@@ -17,7 +20,7 @@ export function markRead(id: number) {
   // and pushes the oldest off the end.
   const now = recentlyRead();
   if (now.includes(id)) return;
-  const list = [id, ...now].slice(0, 5);
+  const list = [id, ...now].slice(0, RECENT_LIMIT);
   try {
     localStorage.setItem(KEY, JSON.stringify(list));
   } catch {

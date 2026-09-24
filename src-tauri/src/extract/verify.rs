@@ -312,7 +312,7 @@ mod tests {
             title: String::new(),
             quote: quote.into(),
             reasoning: String::new(),
-            category: String::new(),
+            tag: String::new(),
             notes: vec![],
         }
     }

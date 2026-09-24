@@ -553,7 +553,8 @@ impl Embedded {
         if flat.is_file() {
             // Read the build note directly — server_build() asks
             // current_flavour(), which asks us: a loop.
-            let note = std::fs::read_to_string(self.engine_dir().join("build.txt")).unwrap_or_default();
+            let note =
+                std::fs::read_to_string(self.engine_dir().join("build.txt")).unwrap_or_default();
             let name = note
                 .split('·')
                 .nth(1)
@@ -732,10 +733,7 @@ impl Embedded {
         // there.
         if let Some(dir) = bin.parent() {
             let lib = dir.join("lib");
-            cmd.env(
-                "LD_LIBRARY_PATH",
-                format!("{}:{}", dir.display(), lib.display()),
-            );
+            cmd.env("LD_LIBRARY_PATH", format!("{}:{}", dir.display(), lib.display()));
         }
         cmd.arg("-m")
             .arg(&model)
@@ -1042,10 +1040,15 @@ fn toolkit_install_script() -> Option<&'static str> {
     // Which manager by which distribution, not by what happens to be on PATH:
     // a Fedora box can have apt installed (someone added a Debian repo), and
     // handing that system to apt-get fails before a package is even named.
-    if std::path::Path::new("/etc/fedora-release").exists() || std::path::Path::new("/etc/redhat-release").exists() {
+    if std::path::Path::new("/etc/fedora-release").exists()
+        || std::path::Path::new("/etc/redhat-release").exists()
+    {
         which_on_path("dnf").map(|_| "dnf install -y cuda-toolkit cmake gcc-c++")
-    } else if std::path::Path::new("/etc/SUSE-brand").exists() || std::path::Path::new("/etc/SuSE-release").exists() {
-        which_on_path("zypper").map(|_| "zypper --non-interactive install cuda-toolkit cmake gcc-c++")
+    } else if std::path::Path::new("/etc/SUSE-brand").exists()
+        || std::path::Path::new("/etc/SuSE-release").exists()
+    {
+        which_on_path("zypper")
+            .map(|_| "zypper --non-interactive install cuda-toolkit cmake gcc-c++")
     } else if std::path::Path::new("/etc/debian_version").exists() {
         // A third-party repository failing its signature must not stop the
         // install — `update` is only a cache refresh; `install` still works

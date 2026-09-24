@@ -7,7 +7,7 @@ import { getSettings, onSettingsChanged } from "../lib/settings";
  * Null until the setting is known: showing a paragraph and then taking it
  * away is worse than a beat of nothing.
  */
-function useInlineExplanations(): boolean | null {
+export function useInlineExplanations(): boolean | null {
   const [inline, setInline] = useState<boolean | null>(null);
 
   useEffect(() => {
@@ -45,7 +45,7 @@ export default function Hint({ children }: { children: React.ReactNode }) {
 }
 
 /** The mark itself, with its explanation folded under it. */
-function Mark({ children }: { children: React.ReactNode }) {
+export function Mark({ children }: { children: React.ReactNode }) {
   return (
     <span className="hint">
       <span className="hint-mark" tabIndex={0} role="note" aria-label="What this means">

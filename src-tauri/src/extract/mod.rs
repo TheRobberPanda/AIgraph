@@ -99,7 +99,7 @@ pub async fn run(extractor: &dyn IdeaExtractor, turns: &[Turn]) -> Result<Extrac
 pub async fn run_with_progress(
     extractor: &dyn IdeaExtractor,
     turns: &[Turn],
-    known_categories: &[String],
+    known_tags: &[String],
     on_phase: &(dyn Fn(Phase) + Send + Sync),
 ) -> Result<Extraction, LlmError> {
     on_phase(Phase::Asking);
@@ -107,7 +107,7 @@ pub async fn run_with_progress(
     // still runs against the real turns, so this cannot widen what counts as a
     // quote, only narrow what the model is tempted to reach for.
     let for_model = for_extraction(turns);
-    let extracted = extractor.extract(&for_model, known_categories).await?;
+    let extracted = extractor.extract(&for_model, known_tags).await?;
     let notes = extracted.conversation.clone();
     let title = extracted.title.trim().to_string();
     let definitions = verify_definitions(&extracted.definitions, turns);
@@ -149,7 +149,7 @@ pub async fn run_with_progress(
             .join("\n"),
     );
 
-    match extractor.extract(&corrective, known_categories).await {
+    match extractor.extract(&corrective, known_tags).await {
         Ok(extracted) => {
             let mut second = sort_out(extracted.ideas, turns);
             second.retried = true;
@@ -219,7 +219,7 @@ fn verify_definitions(raws: &[prompt::RawDefinition], turns: &[Turn]) -> Vec<Ver
                 title: String::new(),
                 quote: d.quote.clone(),
                 reasoning: String::new(),
-                category: String::new(),
+                tag: String::new(),
                 notes: vec![],
             };
             let located = verify::verify(&shell, turns).ok()?;
@@ -279,7 +279,7 @@ mod tests {
             title: String::new(),
             quote: quote.into(),
             reasoning: String::new(),
-            category: String::new(),
+            tag: String::new(),
             notes: vec![],
         }
     }

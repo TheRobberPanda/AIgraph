@@ -34,6 +34,8 @@ export interface Settings {
   /** Short answers, read aloud — for talking rather than reading. */
   call_mode: boolean;
   voice: Voice;
+  /** Which downloaded voice reads replies aloud, by id. */
+  voice_id: string;
   /** Hand the chat the titles of ideas already recorded. */
   recall: boolean;
   /** Let the model think out loud before answering. */
@@ -52,6 +54,8 @@ export interface Settings {
   mic_timeout_seconds: number;
   runtime: Runtime;
   layout: Layout;
+  /** Say so on the next launch if the last one closed unexpectedly. */
+  show_crash_notice: boolean;
   /** The folder the app opens in — the last one used, remembered across restarts. */
   current_folder: number;
   /** Whether explanations sit on the page or wait under a hint. */
@@ -220,7 +224,7 @@ export const MAP_STYLES: { value: MapStyle; label: string; blurb: string; hidden
 export type Voice = "off" | "system" | "neural";
 
 /** Argue the substance, or just help lay it out. */
-export type ChatStance = "neutral" | "challenge" | "organize";
+export type ChatStance = "neutral" | "challenge" | "organize" | "connect";
 
 /** Extra ways of answering. Each adds one fixed line to what the model is told. */
 export type AnswerStyle = "brief" | "examples" | "questions" | "plain" | "steps" | "analogies";
@@ -685,8 +689,21 @@ export function voiceStatus(): Promise<{ installed: boolean; download_mb: number
   return invoke("voice_status");
 }
 
-export function installVoice(): Promise<void> {
-  return invoke("install_voice");
+/** One downloadable voice, as the voices list offers it. */
+export interface VoiceEntry {
+  id: string;
+  name: string;
+  installed: boolean;
+  download_mb: number;
+}
+
+/** Every voice that can be downloaded, each saying whether it is here yet. */
+export function voiceList(): Promise<VoiceEntry[]> {
+  return invoke<VoiceEntry[]>("voice_list");
+}
+
+export function installVoice(voiceId: string): Promise<void> {
+  return invoke("install_voice", { voiceId });
 }
 
 export function onVoiceDownload(

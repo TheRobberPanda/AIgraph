@@ -78,6 +78,8 @@ pub struct Settings {
     /// How a reply is spoken. `off`, `system` for the machine's own voice, or
     /// `neural` for the downloaded one.
     pub voice: Voice,
+    /// Which downloaded voice reads replies aloud, by id — see `tts::VOICES`.
+    pub voice_id: String,
     /// Hand the model the titles of ideas already recorded, so it can connect
     /// what is being said now to what was said before.
     pub recall: bool,
@@ -122,6 +124,14 @@ pub struct Settings {
     /// Whether the map, ideas and conversations sit around the conversation
     /// or are visited one at a time.
     pub layout: Layout,
+    /// Whether the next launch says the last one closed unexpectedly.
+    ///
+    /// On. The app saves every conversation as it happens, so a crash costs
+    /// nothing — but not being told reads as if it might have, and the folder
+    /// of plain files is the reassurance. Off for anyone who would rather the
+    /// app stayed quiet about it; nothing about what is saved changes.
+    #[serde(default = "default_true")]
+    pub show_crash_notice: bool,
     /// Whether the app's explanations sit on the page or wait under a hint.
     ///
     /// Off by default: most of them are read once and then are furniture, and
@@ -371,6 +381,11 @@ fn default_current_folder() -> i64 {
     crate::store::ROOT_FOLDER
 }
 
+/// A switch that is on unless a settings file says otherwise.
+fn default_true() -> bool {
+    true
+}
+
 /// How the map arranges itself.
 ///
 /// Three arrangements of the same material, not three skins: each decides
@@ -455,6 +470,10 @@ pub enum ChatStance {
     Challenge,
     /// Help structure and clarify without arguing the substance.
     Organize,
+    /// Leave the thought itself alone and make the connections around it: how
+    /// it relates to other things already said or already recorded. Commentary
+    /// on the links, never a verdict on the point.
+    Connect,
 }
 
 /// An extra way of answering, chosen on top of the stance. Any number of
@@ -718,6 +737,7 @@ impl Default for Settings {
             extraction: None,
             call_mode: false,
             voice: Voice::Off,
+            voice_id: "libritts_r".into(),
             recall: true,
             reasoning: false,
             reasoning_auto: false,
@@ -731,6 +751,7 @@ impl Default for Settings {
             mic_timeout_seconds: 0,
             runtime: Runtime::default(),
             layout: Layout::default(),
+            show_crash_notice: true,
             show_explanations: false,
             ask_why: true,
             map_style: MapStyle::default(),
@@ -860,6 +881,18 @@ mod tests {
     #[test]
     fn nothing_is_filed_by_itself_unless_asked() {
         assert!(!Settings::default().auto_file);
+    }
+
+    /// The crash notice is on for a new install and for a settings file
+    /// written before it existed — it must not read as "off" just because the
+    /// file predates the field.
+    #[test]
+    fn the_crash_notice_starts_on() {
+        assert!(Settings::default().show_crash_notice);
+        let dir = tmpdir("crash-notice");
+        std::fs::write(Settings::path(&dir), r#"{"idle_minutes": 7}"#).unwrap();
+        assert!(Settings::load(&dir).show_crash_notice);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// A language nobody chose is a language the source decides.

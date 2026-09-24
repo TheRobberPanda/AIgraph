@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import Sheet from "./Sheet";
 import { downloadSpeechModel, onDownloadProgress, speechModelStatus } from "../lib/dictation";
-import { installVoice, onVoiceDownload, voiceStatus } from "../lib/settings";
+import { getSettings, installVoice, onVoiceDownload, voiceStatus } from "../lib/settings";
 
 const KEY = "aigraph-first-run";
 
@@ -82,7 +82,10 @@ export default function FirstRun({
     setFailed(null);
     try {
       if (!voice?.speech) await downloadSpeechModel();
-      if (!voice?.neural) await installVoice();
+      if (!voice?.neural) {
+        const s = await getSettings().catch(() => null);
+        await installVoice(s?.voice_id ?? "libritts_r");
+      }
       setVoice({ speech: true, neural: true });
     } catch (e) {
       setFailed(String(e));

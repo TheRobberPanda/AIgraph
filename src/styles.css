@@ -773,6 +773,43 @@ input, textarea {
   background: var(--surface);
 }
 .center-place-title { margin: 0; font-size: 0.86rem; font-weight: 650; letter-spacing: 0.05em; }
+/* The way out and the way to fill the pane, both pushed to the right edge:
+   the place's name on the left, the controls on the right. */
+.center-place-actions { margin-left: auto; display: flex; align-items: center; gap: 0.5rem; }
+/* "Open", the same word the side panels use — the whole place over the
+   screen, both panels put away, toggling to "Close". */
+.center-place-open {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--faint);
+  font: inherit;
+  font-family: var(--mono);
+  font-size: 0.58rem;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  cursor: pointer;
+  transition: color 100ms ease;
+}
+.center-place-open:hover { color: var(--accent); }
+/* Not a control so much as an X: no box, no border, just the mark, and it
+   turns red when the pointer is on it. */
+.center-place-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 1.5rem;
+  height: 1.5rem;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: color 100ms ease;
+}
+.center-place-x:hover { color: var(--danger); }
 .center-place > .pane-inner, .center-place > * { min-height: 0; }
 .center-place > *:not(.center-place-head) { flex: 1; overflow: hidden; display: flex; flex-direction: column; }
 
@@ -890,7 +927,96 @@ input, textarea {
   background: color-mix(in srgb, var(--accent) 16%, transparent);
 }
 /* The magnifying glass, lit while its box is out. */
-.rail-find-btn { margin-left: auto; }
+/* The sort buttons and the search sit together at the right end of the head.
+   Clicking one folds its icon away and opens its choices in place; that row
+   takes the whole head so the words have room to sit on one line. */
+.rail-sorts {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.1rem;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+.rail-sort-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.1rem;
+  flex-wrap: nowrap;
+}
+.rail-sort-slot {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.rail-sort-btn { color: var(--muted); }
+.rail-sort-btn:hover { color: var(--fg); }
+.rail-sort-current {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.2rem 0.45rem;
+  border: 1px solid var(--accent);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  font: inherit;
+  font-size: 0.7rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.rail-sort-name {
+  font-family: var(--mono);
+  font-size: 0.56rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--faint);
+  margin-right: 0.15rem;
+}
+.rail-sort-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.2rem 0.4rem;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.72rem;
+  text-align: left;
+  cursor: pointer;
+}
+.rail-sort-opt:hover { color: var(--fg); background: var(--surface); }
+.rail-sort-opt.on { color: var(--accent); font-weight: 600; }
+.rail-cat-dot {
+  flex: none;
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 50%;
+  display: block;
+}
+.rail-sort-empty { padding: 0.25rem 0.4rem; font-size: 0.72rem; color: var(--faint); }
+/* The categories, as a scrollable dropdown under the category button. */
+.rail-cat-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 0.05rem;
+  min-width: 8rem;
+  max-height: 15rem;
+  overflow-y: auto;
+  padding: 0.3rem;
+  background: var(--surface-lift);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+}
+.rail-find-btn { margin-left: 0.15rem; }
 .rail-find-btn.on { color: var(--accent); }
 /* The filter box, a strip under the head. */
 .rail-find {
@@ -995,6 +1121,12 @@ input, textarea {
   line-height: 1.5; letter-spacing: 0.02em; vertical-align: 0.08rem; white-space: nowrap;
 }
 .import-note svg { width: 0.62rem; height: 0.62rem; }
+/* In the rail the mark is its icon alone — the word said on hover instead. */
+.import-note.compact { padding: 0.05rem 0.3rem; }
+/* The row is a flex with its own gap, so the pill's trailing margin (right
+   for a mark followed by a word elsewhere) doubled the space between the
+   import and short marks. Inside the rail the gap is the only spacing. */
+.rail-name > .import-note { margin-right: 0; }
 
 /* Conversations not read for ideas yet, first and folded on their own. */
 .rail-section-head {
@@ -1060,6 +1192,7 @@ input, textarea {
 .workspace.expanded-conversations .ws-right,
 .workspace.expanded-left .ws-left,
 .workspace.expanded-right .ws-right { display: flex; }
+.workspace.expanded-center .ws-center { display: flex; }
 /* Simple mode shows one place at a time, the chat included. */
 .workspace.expanded-chat .ws-center { display: flex; }
 .workspace.expanded .ws-body .pane-inner { padding: 1.1rem 1.5rem 2rem; }
@@ -1585,8 +1718,8 @@ input, textarea {
 
 .settings-wrap {
   display: grid;
-  grid-template-columns: 13rem minmax(0, 1fr);
-  gap: 1.6rem;
+  grid-template-columns: 15rem minmax(0, 1fr);
+  gap: 1.5rem;
   align-items: start;
 }
 .settings-nav {
@@ -1594,13 +1727,29 @@ input, textarea {
   top: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.15rem;
+  gap: 0.1rem;
+  padding: 0.55rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.settings-nav-head {
+  padding: 0.35rem 0.7rem 0.5rem;
+  margin-bottom: 0.2rem;
+  border-bottom: 1px solid var(--line);
+  font-family: var(--mono);
+  font-size: 0.6rem;
+  font-weight: 600;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  color: var(--faint);
 }
 .settings-cat {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 0.05rem;
-  padding: 0.45rem 0.6rem;
+  padding: 0.5rem 0.75rem;
   border: none;
   border-radius: 8px;
   background: transparent;
@@ -1610,19 +1759,207 @@ input, textarea {
   text-align: left;
   cursor: pointer;
 }
-.settings-cat:hover { background: var(--surface); color: var(--fg); }
+/* The active mark rides on the leading edge, so the label does not shift when
+   the item is chosen. */
+.settings-cat::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.5rem;
+  bottom: 0.5rem;
+  width: 3px;
+  border-radius: 3px;
+  background: transparent;
+}
+.settings-cat:hover { background: color-mix(in srgb, var(--fg) 6%, transparent); color: var(--fg); }
 .settings-cat.on {
   background: var(--surface-lift);
   color: var(--fg);
-  box-shadow: inset 0 -2px 0 var(--accent);
 }
-.settings-cat-title { font-weight: 500; }
+.settings-cat.on::before { background: var(--accent); }
+.settings-cat-title { font-weight: 600; letter-spacing: -0.005em; }
 .settings-cat-summary {
   font-family: var(--mono);
-  font-size: 0.6rem;
+  font-size: 0.58rem;
   color: var(--faint);
 }
-.settings-pane { min-width: 0; max-width: 44rem; }
+.settings-cat.on .settings-cat-summary { color: var(--muted); }
+.settings-pane { min-width: 0; max-width: 46rem; }
+.settings-pane-head {
+  margin: 0 0 1.4rem;
+  padding-bottom: 0.9rem;
+  border-bottom: 1px solid var(--line);
+}
+.settings-pane-head h1 {
+  margin: 0;
+  font-size: 1.15rem;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+}
+.settings-pane-head p {
+  margin: 0.35rem 0 0;
+  max-width: 40rem;
+  color: var(--muted);
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
+/* Sub-sections inside a category: a rule and a label, so the groups of
+   settings read as separate blocks rather than one long list. The first needs
+   neither — the pane header above it is already the line. */
+.settings-pane .section {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 2rem 0 0.35rem;
+  padding-top: 1.1rem;
+  border-top: 1px solid var(--line);
+  color: var(--fg);
+  font-weight: 600;
+  letter-spacing: 0.13em;
+}
+.settings-pane .section:first-of-type {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
+}
+
+/* One setting: what it is on the left, its control on the right. */
+.set-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1.6rem;
+  padding: 0.85rem 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 45%, transparent);
+}
+.set-row:last-child { border-bottom: none; }
+.set-text { display: flex; flex-direction: column; gap: 0.12rem; min-width: 0; }
+.set-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.86rem;
+  font-weight: 550;
+  color: var(--fg);
+}
+.set-desc { font-size: 0.76rem; line-height: 1.45; color: var(--muted); max-width: 34rem; }
+.set-control {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  max-width: 58%;
+}
+
+/* The switch, for anything simply on or off. */
+.switch {
+  position: relative;
+  flex: none;
+  width: 2.5rem;
+  height: 1.4rem;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.switch-knob {
+  position: absolute;
+  top: 50%;
+  left: 0.16rem;
+  width: 1.02rem;
+  height: 1.02rem;
+  border-radius: 50%;
+  background: var(--muted);
+  transform: translateY(-50%);
+  transition: left 0.15s ease, background 0.15s ease;
+}
+.switch.on { background: var(--accent); border-color: var(--accent); }
+.switch.on .switch-knob { left: calc(100% - 1.02rem - 0.16rem); background: #fff; }
+.switch:disabled { opacity: 0.45; cursor: not-allowed; }
+.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* A small segmented control where one of a few answers is chosen. */
+.choice { display: inline-flex; flex-wrap: wrap; gap: 0.35rem; justify-content: flex-end; }
+.choice-btn {
+  padding: 0.34rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.76rem;
+  cursor: pointer;
+}
+.choice-btn:hover:not(:disabled) {
+  color: var(--fg);
+  border-color: color-mix(in srgb, var(--fg) 25%, var(--line));
+}
+.choice-btn.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.choice-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.choice-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.choice.wrap { max-width: 28rem; }
+.path-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.4rem;
+  text-align: right;
+}
+
+/* One downloadable voice: pick it once it is here, download it until then. */
+.voice-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.4rem;
+  padding: 0.5rem 0.7rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.voice-row.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.voice-pick {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.05rem;
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.voice-pick:disabled { cursor: default; opacity: 0.7; }
+.voice-name { font-size: 0.84rem; font-weight: 550; color: var(--fg); }
+.voice-row.on .voice-name { color: var(--accent); }
+.voice-meta { font-family: var(--mono); font-size: 0.58rem; color: var(--faint); }
+
+/* Narrow windows stack the section list above the pane, scrolled sideways. */
+@media (max-width: 760px) {
+  .settings-wrap { grid-template-columns: 1fr; gap: 1rem; }
+  .settings-nav {
+    position: static;
+    flex-direction: row;
+    align-items: center;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .settings-nav::-webkit-scrollbar { display: none; }
+  .settings-nav-head { display: none; }
+  .settings-cat { flex: none; }
+  .settings-cat::before { top: auto; left: 0.75rem; right: 0.75rem; bottom: 0; width: auto; height: 2px; }
+  .settings-cat-summary { display: none; }
+  .set-row { flex-direction: column; align-items: stretch; gap: 0.55rem; }
+  .set-control { justify-content: flex-start; max-width: none; }
+  .choice { justify-content: flex-start; }
+  .path-col { align-items: flex-start; text-align: left; }
+}
 
 /* ---- Panel headings, shared ---- */
 
@@ -1880,6 +2217,24 @@ button { font-family: inherit; }
 .modal.confirm { min-width: 0; width: max-content; max-width: min(24rem, 80vw); }
 .modal.confirm p { margin: 0 0 0.9rem; color: var(--fg); font-size: 0.9rem; white-space: nowrap; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 0.5rem; }
+/* Said in the window when the last run closed unexpectedly: the same words
+   the OS dialog used to carry, with the folder it points at readable and
+   selectable, and an answer for anyone who would rather not be told again. */
+.modal.crash-notice { min-width: 0; width: min(28rem, 88vw); }
+.modal.crash-notice .crash-notice-title { margin: 0 0 0.7rem; font-size: 1rem; font-weight: 600; }
+.modal.crash-notice p { margin: 0 0 0.6rem; color: var(--fg); font-size: 0.88rem; }
+.modal.crash-notice .crash-notice-path {
+  margin: 0 0 0.7rem;
+  padding: 0.45rem 0.6rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  word-break: break-all;
+  user-select: text;
+}
+.modal.crash-notice .modal-actions { justify-content: space-between; }
 
 /* An in-app tooltip, replacing the browser's own — which renders as an
    unstyled OS popup (famously a jarring yellow box on Linux) instead of
@@ -2676,12 +3031,12 @@ blockquote {
   position: absolute; right: 0.6rem; bottom: 0.6rem;
   display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.15rem 0.7rem;
   max-width: 60%;
-  /* Every subject is listed now, so a busy map scrolls the key rather than
+  /* Every category is listed now, so a busy map scrolls the key rather than
      letting it climb over the drawing. */
   max-height: 35%; overflow-y: auto;
   font-family: var(--mono); font-size: 0.6rem; color: var(--faint); pointer-events: none;
 }
-/* Expanded, the whole key takes the pointer: the gaps between tags would
+/* Expanded, the whole key takes the pointer: the gaps between categories would
    otherwise hand the wheel to the map, which zooms instead of scrolling. */
 .graph-key.all { pointer-events: auto; overscroll-behavior: contain; }
 .graph-key button {
@@ -3149,6 +3504,28 @@ blockquote {
 /* The digest window's rows: a title that opens once to the start of the
    conversation, twice to all of it, and folds on the third click. */
 .queue-list { list-style: none; margin: 0 0 1rem; padding: 0; }
+/* A heading between the queue's two kinds of conversation. */
+.queue-subhead {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  margin: 1.1rem 0 0.2rem;
+  font-family: var(--mono);
+  font-size: 0.6rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.09em;
+  color: var(--muted);
+}
+.queue-subhead:first-child { margin-top: 0.3rem; }
+.queue-subhead-note {
+  font-family: inherit;
+  font-size: 0.58rem;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--faint);
+}
 .queue-item {
   display: flex; gap: 0.9rem; align-items: flex-start;
   border-bottom: 1px solid var(--line);
@@ -3514,10 +3891,10 @@ blockquote {
 
 /* Accent swatches: round chips of the colour they pick. The "theme default"
    one is empty — shown as a ring, since it has no colour of its own. */
-.accent-row { gap: 0.5rem; align-items: center; }
+.accent-row { gap: 0.7rem; align-items: center; }
 .accent-swatch {
-  width: 1.35rem;
-  height: 1.35rem;
+  width: 1.5rem;
+  height: 1.5rem;
   padding: 0;
   border-radius: 50%;
   border: 1px solid var(--line);
@@ -3862,6 +4239,17 @@ blockquote {
   line-height: 1.5;
 }
 .make-answer { align-self: stretch; font-size: 0.9rem; line-height: 1.6; }
+/* What can be done with one answered question: ask it again, or keep it as a
+   preset. Quiet, since they are not what the page is for. */
+.make-turn-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: -0.15rem;
+}
+.make-turn-actions .btn { font-size: 0.72rem; padding: 0.22rem 0.55rem; }
+.make-turn-actions .btn svg { width: 0.8rem; height: 0.8rem; }
+.make-turn-actions .btn:disabled svg { opacity: 0.6; }
 .make-box { margin-top: 0.9rem; }
 .make-box textarea {
   width: 100%; border: none; background: transparent; color: var(--fg);
@@ -6409,6 +6797,43 @@ textarea.field.book-ch-plan { margin-top: 0.35rem; font-size: 0.8rem; color: var
   height: 0.55rem;
   border-radius: 50%;
   display: block;
+}
+/* The category said as a word in the row, in its own colour — the preview that
+   shows categories inside the conversations rather than only as a dot. */
+.rail-name .cat-chip {
+  flex: none;
+  padding: 0 0.32rem;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-family: var(--mono);
+  font-size: 0.58rem;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: 0.02em;
+  opacity: 0.9;
+}
+/* A recent row folded into the list, marked where the section head used to
+   carry it. */
+.rail-name .recent-note {
+  flex: none;
+  margin-left: 0.15rem;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 0.58rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+/* Queued to be read again. Distinct from recent, and not the unread mark: it
+   was read once and its ideas are still there. */
+.rail-name .reread-note {
+  flex: none;
+  margin-left: 0.15rem;
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 0.58rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  opacity: 0.85;
 }
 .tag-menu {
   z-index: 125;

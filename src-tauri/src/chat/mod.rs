@@ -532,6 +532,7 @@ impl Conversation {
                     crate::settings::ChatStance::Neutral => "",
                     crate::settings::ChatStance::Challenge => style::SYSTEM_PROMPT,
                     crate::settings::ChatStance::Organize => style::ORGANIZE_SYSTEM_PROMPT,
+                    crate::settings::ChatStance::Connect => style::CONNECT_SYSTEM_PROMPT,
                 });
                 sys.push_str(style::NAVIGATION);
                 sys.push_str(&crate::settings::language_instruction());

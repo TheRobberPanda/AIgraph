@@ -11,7 +11,7 @@ import { useUndoable } from "../lib/undo";
 import Markdown from "./Markdown";
 import Select from "./Select";
 import { longDate } from "../lib/format";
-import { IconClose, IconFolder, IconPencil, IconPlus, IconSend, IconStop } from "./Icons";
+import { IconCheck, IconClose, IconFolder, IconPencil, IconPlus, IconRepeat, IconSend, IconStop } from "./Icons";
 
 interface Turn {
   asked: string;
@@ -118,6 +118,14 @@ function listenForTokens() {
 
 /** The folder picker's value for "every folder at once". */
 const ALL = "all";
+
+/** A first guess at what to call a kept question, from the question itself:
+ *  one line, no trailing punctuation, short enough to read on a button. */
+function suggestPresetName(question: string): string {
+  const clean = question.trim().replace(/\s+/g, " ").replace(/[?.!]+$/, "");
+  const short = clean.length > 48 ? `${clean.slice(0, 45).trimEnd()}…` : clean;
+  return short.charAt(0).toUpperCase() + short.slice(1);
+}
 
 /**
  * Asking a folder anything.
@@ -318,6 +326,20 @@ export default function Ask({ initialFolder, local }: { initialFolder: number; l
   const folderLabel = (id: number | null) =>
     id === null ? "Every folder" : (folders.find((f) => f.id === id)?.name ?? "A folder");
 
+  /** Whether a question is already kept as a preset button. Compared on the
+   *  wording itself, which is what a preset is. */
+  const keptAsPreset = (question: string) =>
+    presets.some((p) => p.prompt.trim() === question.trim());
+
+  /** Open the "keep a new question" form with this question in it, so it can be
+   *  named before it is saved. */
+  const keepQuestion = (question: string) => {
+    setEditing(null);
+    setAdding(true);
+    setNewName(suggestPresetName(question));
+    setNewPrompt(question);
+  };
+
   return (
     <div className="ask-layout">
     <div className="pane-inner ask">
@@ -418,6 +440,7 @@ export default function Ask({ initialFolder, local }: { initialFolder: number; l
         <div className="make-new">
           <input
             className="field"
+            autoFocus
             placeholder="What the button says — “Who do I keep mentioning?”"
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
@@ -513,8 +536,42 @@ export default function Ask({ initialFolder, local }: { initialFolder: number; l
           <div key={i} className="make-turn">
             <p className="make-asked">{x.asked}</p>
             <div className="make-answer">
-              {x.answer ? <Markdown>{x.answer}</Markdown> : <span className="spinner" aria-hidden="true" />}
+              {x.answer ? <Markdown plain>{x.answer}</Markdown> : <span className="spinner" aria-hidden="true" />}
             </div>
+            {/* Only under an answer: a turn still arriving has nothing to
+                repeat or keep yet. */}
+            {x.answer && (
+              <div className="make-turn-actions">
+                <button
+                  className="btn subtle"
+                  disabled={busy || !packed || empty}
+                  data-tip="Ask this question again"
+                  onClick={() => void ask(x.asked)}
+                >
+                  <IconRepeat />
+                  <span className="btn-label">Ask again</span>
+                </button>
+                {keptAsPreset(x.asked) ? (
+                  <button
+                    className="btn subtle"
+                    disabled
+                    data-tip="This question is already one of your presets"
+                  >
+                    <IconCheck />
+                    <span className="btn-label">Already a preset</span>
+                  </button>
+                ) : (
+                  <button
+                    className="btn subtle"
+                    data-tip="Keep this question as a one-click preset"
+                    onClick={() => keepQuestion(x.asked)}
+                  >
+                    <IconPlus />
+                    <span className="btn-label">Add to preset</span>
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         ))}
         <div ref={endRef} />

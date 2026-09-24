@@ -78,7 +78,7 @@ pub trait IdeaExtractor: Send + Sync {
     async fn extract(
         &self,
         transcript: &str,
-        known_categories: &[String],
+        known_tags: &[String],
     ) -> Result<crate::extract::prompt::Extracted, LlmError>;
 
     /// A general structured-JSON call, used by reconciliation to adjudicate

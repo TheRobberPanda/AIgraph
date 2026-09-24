@@ -142,10 +142,10 @@ pub fn assemble(folder_name: &str, rows: Vec<BookRow>) -> Book {
     let mut chapters: Vec<Chapter> = Vec::new();
 
     for row in rows {
-        let subject = if row.category.trim().is_empty() {
+        let subject = if row.tag.trim().is_empty() {
             "Unsorted".to_string()
         } else {
-            capitalise(row.category.trim())
+            capitalise(row.tag.trim())
         };
 
         if chapters.last().map(|c| c.name != subject).unwrap_or(true) {
@@ -754,12 +754,12 @@ fn write_contents(
 mod tests {
     use super::*;
 
-    fn row(idea: i64, category: &str, title: &str, quote: &str) -> BookRow {
+    fn row(idea: i64, tag: &str, title: &str, quote: &str) -> BookRow {
         BookRow {
             idea_id: idea,
             title: title.into(),
             claim: title.into(),
-            category: category.into(),
+            tag: tag.into(),
             quote: quote.into(),
             reasoning: "because of what was said".into(),
             said_on: "2026-08-27T17:11:00+00:00".into(),

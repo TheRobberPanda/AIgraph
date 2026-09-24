@@ -39,12 +39,26 @@ function urlTransform(url: string): string {
   return url.startsWith(RECALL_SCHEME) ? url : defaultUrlTransform(url);
 }
 
-function Markdown({ children }: { children: string }) {
-  const titles = useIdeaTitles(children);
+/**
+ * Render a model reply.
+ *
+ * `plain` renders the text exactly as it was written, skipping the recall
+ * post-processing below. That machinery is for chat replies — the model is told
+ * to mark a sentence that draws on an earlier idea, and the marker becomes an
+ * inline highlight. Everywhere else the model was never told to write markers,
+ * and guessing them from a title or an "earlier" phrase mangles the reply: it
+ * wraps whole table rows and lines inside code fences (which then show the
+ * link as raw text) and rewrites bare citations. The Ask tab answers questions,
+ * so it wants its own words left alone.
+ */
+function Markdown({ children, plain = false }: { children: string; plain?: boolean }) {
+  const titles = useIdeaTitles(plain ? "" : children);
   return (
     <div className="md">
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={components} urlTransform={urlTransform}>
-        {markRecall(markEchoedIdeas(markNamedIdeas(withKeptMarkers(children), titles), titles))}
+        {plain
+          ? children
+          : markRecall(markEchoedIdeas(markNamedIdeas(withKeptMarkers(children), titles), titles))}
       </ReactMarkdown>
     </div>
   );

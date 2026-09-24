@@ -54,9 +54,9 @@ pub struct RawIdea {
     pub reasoning: String,
     /// A short label for what this idea is *about* — "moral philosophy",
     /// "latency", "my sister". Groups the map by subject rather than by which
-    /// conversation happened to produce it.
+    /// conversation happened to produce it. May span several words.
     #[serde(default)]
-    pub category: String,
+    pub tag: String,
     /// Marginal notes. Often empty — an idea with nothing to add is finished.
     ///
     /// One list rather than a balanced pair on purpose: two arrays invite the

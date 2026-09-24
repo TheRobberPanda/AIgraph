@@ -35,7 +35,7 @@ import { extractionProgress, onExtractionProgress } from "../lib/ideas";
 import { getSettings, onSettingsChanged } from "../lib/settings";
 import { currentFolder } from "../lib/folders";
 import { listSessions } from "../lib/chat";
-import { tagOf } from "../lib/tags";
+import { categoryOf } from "../lib/categories";
 import Markdown from "./Markdown";
 import ContextMenu from "./ContextMenu";
 import Mic from "./Mic";
@@ -124,14 +124,14 @@ const STILL_MS = 60_000;
 /** Nothing touched for this long and the app counts as free. */
 const QUIET_MS = 90_000;
 
-/** How often he may offer to tidy up names and tags at most. */
+/** How often he may offer to tidy up names and categories at most. */
 const TIDY_EVERY_MS = 24 * 60 * 60 * 1000;
 const TIDY_KEY = "bubik.tidyAt";
 
 /** Shown to him as the person's message when he pops out to offer a tidy. */
 const TIDY_ASK =
   "(The person is away and the app has been quiet. Look at the conversations " +
-  "in the state: some have no tag, and some titles may not say what the " +
+  "in the state: some have no category, and some titles may not say what the " +
   "conversation is about. If a handful would be helped by it, offer to sort " +
   "them out — one short line saying what you propose, with a " +
   "rename_conversations or retag_conversations card (or both) naming the " +
@@ -509,12 +509,12 @@ function Helper() {
     ]);
   }
 
-  /** Every once in a while, quietly, offer to name and tag the pile. */
+  /** Every once in a while, quietly, offer to name and categorise the pile. */
   async function maybeOfferTidy(): Promise<void> {
     if (Date.now() - (Number(localStorage.getItem(TIDY_KEY)) || 0) < TIDY_EVERY_MS) return;
     const here = await currentFolder().catch(() => 1);
     const sessions = await listSessions(here).catch(() => []);
-    if (sessions.length < 8 || sessions.filter((s) => !tagOf(s.id)).length < 5) return;
+    if (sessions.length < 8 || sessions.filter((s) => !categoryOf(s.id)).length < 5) return;
     localStorage.setItem(TIDY_KEY, String(Date.now()));
     nudge("", [], TIDY_ASK);
   }

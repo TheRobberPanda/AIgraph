@@ -115,6 +115,7 @@ export default function Queue({
           l.filter(
             (s) =>
               !s.archived &&
+              !s.reread_queued &&
               s.idea_count === 0 &&
               s.extract_state !== "pending" &&
               s.extract_state !== "extracting",
@@ -236,6 +237,11 @@ export default function Queue({
     () => (rows ?? []).filter((s) => s.id !== runningId),
     [rows, runningId],
   );
+  // Split so queued re-reads get their own heading. They are already-read
+  // conversations, and reading down the list a person should be able to tell
+  // which is which.
+  const firstReads = useMemo(() => shown.filter((s) => !s.reread_queued), [shown]);
+  const rereads = useMemo(() => shown.filter((s) => s.reread_queued), [shown]);
 
   /* The sheet's own scroller, which the windowed list measures against. */
   const scroller = useRef<HTMLDivElement | null>(null);
@@ -345,7 +351,7 @@ export default function Queue({
                 Not reading anything. Last read{" "}
                 {progress.last.error === STOPPED_READ ? "ran" : "took"} {progress.last.seconds}s
                 {progress.last.error === STOPPED_READ ? (
-                  <> and was stopped. It is back in the queue, unread.</>
+                  <> and was stopped. It is back in the queue.</>
                 ) : progress.last.error ? (
                   /* That it failed is said on the status bar when it happens,
                      and why is said below under "Would not read" — a third
@@ -393,9 +399,29 @@ export default function Queue({
         {rows !== null && shown.length === 0 && trouble.length === 0 && !reading ? (
           <p className="empty">{t("queue_empty")}</p>
         ) : (
-          <WindowedList scroller={scroller} className="queue-list" list={shown} off={anyOpen}>
-            {(s) => row(s)}
-          </WindowedList>
+          <>
+            {firstReads.length > 0 && (
+              <>
+                <h2 className="queue-subhead">
+                  Read for the first time · {firstReads.length}
+                </h2>
+                <WindowedList scroller={scroller} className="queue-list" list={firstReads} off={anyOpen}>
+                  {(s) => row(s)}
+                </WindowedList>
+              </>
+            )}
+            {rereads.length > 0 && (
+              <>
+                <h2 className="queue-subhead">
+                  Read again · {rereads.length}
+                  <span className="queue-subhead-note">keeps what they found until the new read lands</span>
+                </h2>
+                <WindowedList scroller={scroller} className="queue-list" list={rereads} off={anyOpen}>
+                  {(s) => row(s)}
+                </WindowedList>
+              </>
+            )}
+          </>
         )}
 
         {/* At the bottom, where the queue puts them: a conversation that
@@ -577,7 +603,7 @@ function LivePanel({ wire, progress }: { wire: WireRequest | null; progress: Ext
             <li key={n}>
               {i.title && <strong>{i.title}</strong>}
               {i.claim && <span>{i.claim}</span>}
-              {i.category && <span className="tag">{i.category}</span>}
+              {i.tag && <span className="tag">{i.tag}</span>}
             </li>
           ))}
         </ol>

@@ -36,6 +36,15 @@ CREATE TABLE IF NOT EXISTS sessions (
     title_locked  INTEGER NOT NULL DEFAULT 0,
     archived      INTEGER NOT NULL DEFAULT 0,
     folder_id     INTEGER NOT NULL DEFAULT 1 REFERENCES folders(id),
+    -- When the conversation was last picked back up. Written when it is opened
+    -- from the rail; the recent list reads it, so recency lives with the
+    -- conversation rather than in a list beside it. Null until first opened.
+    last_opened_at TEXT,
+    -- Set when the conversation has been put back in the queue for a full
+    -- re-read. Kept apart from `extract_state` on purpose: a conversation that
+    -- was already read must not turn unread while it waits, and keeps its old
+    -- ideas until the new read has actually succeeded.
+    reread_queued INTEGER NOT NULL DEFAULT 0,
     -- The AI settings this conversation ran under, as JSON. See `migrate`.
     ai_profile TEXT
 );
@@ -63,9 +72,9 @@ CREATE TABLE IF NOT EXISTS ideas (
     -- than sliced out of the claim — "Giving as a hedge against envy", not the
     -- first sixty characters of the sentence.
     title      TEXT NOT NULL DEFAULT '',
-    -- What the idea is about. Colours the map by subject rather than by which
-    -- conversation happened to produce it.
-    category   TEXT NOT NULL DEFAULT '',
+    -- The idea's tag. Colours the map by subject rather than by which
+    -- conversation happened to produce it. May span several words.
+    tag        TEXT NOT NULL DEFAULT '',
     revision   INTEGER NOT NULL DEFAULT 0,
     -- Set when a re-read leaves an idea with no evidence behind it. The idea is
     -- kept rather than deleted: nothing a person thought should be destroyed by
@@ -329,17 +338,59 @@ pub fn migrate(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
         .prepare("SELECT name FROM pragma_table_info('sessions')")?
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    if !session_cols.iter().any(|c| c == "tag") {
-        // A conversation's subject, told while it is being had and re-told when
-        // it is read. Given its own column so it can appear before the ideas do;
-        // the derived list of idea subjects still rides on `SessionSummary.tags`.
-        conn.execute_batch("ALTER TABLE sessions ADD COLUMN tag TEXT NOT NULL DEFAULT '';")?;
+    // A conversation's category, told while it is being had and re-told when it
+    // is read. Renamed from `tag`: the words are the person's, and the concept
+    // is what the conversation is, singular.
+    if session_cols.iter().any(|c| c == "tag") && !session_cols.iter().any(|c| c == "category") {
+        conn.execute_batch("ALTER TABLE sessions RENAME COLUMN tag TO category;")?;
     }
+    let session_cols: Vec<String> = conn
+        .prepare("SELECT name FROM pragma_table_info('sessions')")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    if !session_cols.iter().any(|c| c == "category") {
+        conn.execute_batch("ALTER TABLE sessions ADD COLUMN category TEXT NOT NULL DEFAULT '';")?;
+    }
+    // A conversation wears exactly one category now. Older rows stored a
+    // comma-joined list, primary first: keep the primary and drop the rest.
+    conn.execute_batch(
+        "UPDATE sessions SET category = lower(trim(
+             CASE WHEN instr(category, ',') > 0
+                  THEN substr(category, 1, instr(category, ',') - 1)
+                  ELSE category END))
+         WHERE category <> '';",
+    )?;
     if !session_cols.iter().any(|c| c == "subtags") {
         // The read's own labels for what is concretely in the conversation —
-        // up to two words each, unlike `tag`, because these are retrieval keys
-        // the model composes with rather than labels a person scans.
+        // up to two words each, unlike `category`, because these are retrieval
+        // keys the model composes with rather than a label a person picks.
         conn.execute_batch("ALTER TABLE sessions ADD COLUMN subtags TEXT NOT NULL DEFAULT '';")?;
+    }
+    let session_cols: Vec<String> = conn
+        .prepare("SELECT name FROM pragma_table_info('sessions')")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    if !session_cols.iter().any(|c| c == "category_locked") {
+        // Set once the person picks a category by hand, so the app's own
+        // guesses — from the first words, or from a read — never move it again.
+        conn.execute_batch(
+            "ALTER TABLE sessions ADD COLUMN category_locked INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    if !session_cols.iter().any(|c| c == "last_opened_at") {
+        // When the conversation was last picked back up, so the Recent list can
+        // be read from the conversations themselves instead of a list beside
+        // them. Nullable and defaulted empty: every conversation filed before
+        // this simply has no answer, which reads as "not opened since".
+        conn.execute_batch("ALTER TABLE sessions ADD COLUMN last_opened_at TEXT;")?;
+    }
+    if !session_cols.iter().any(|c| c == "reread_queued") {
+        // A conversation waiting to be read again. Not folded into
+        // `extract_state`: that would make it look unread and would let a stop
+        // lose what the earlier read found.
+        conn.execute_batch(
+            "ALTER TABLE sessions ADD COLUMN reread_queued INTEGER NOT NULL DEFAULT 0;",
+        )?;
     }
 
     let columns: Vec<String> = conn
@@ -359,8 +410,15 @@ pub fn migrate(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
         .prepare("SELECT name FROM pragma_table_info('ideas')")?
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    if !idea_cols.iter().any(|c| c == "category") {
-        conn.execute_batch("ALTER TABLE ideas ADD COLUMN category TEXT NOT NULL DEFAULT '';")?;
+    if idea_cols.iter().any(|c| c == "category") && !idea_cols.iter().any(|c| c == "tag") {
+        conn.execute_batch("ALTER TABLE ideas RENAME COLUMN category TO tag;")?;
+    }
+    let idea_cols: Vec<String> = conn
+        .prepare("SELECT name FROM pragma_table_info('ideas')")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    if !idea_cols.iter().any(|c| c == "tag") {
+        conn.execute_batch("ALTER TABLE ideas ADD COLUMN tag TEXT NOT NULL DEFAULT '';")?;
     }
     if !idea_cols.iter().any(|c| c == "title") {
         conn.execute_batch("ALTER TABLE ideas ADD COLUMN title TEXT NOT NULL DEFAULT '';")?;

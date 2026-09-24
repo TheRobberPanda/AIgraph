@@ -280,7 +280,7 @@ pub fn build(
 
     for (i, file) in ideas.iter().zip(&idea_files) {
         let title = if i.title.trim().is_empty() { i.claim.trim() } else { i.title.trim() };
-        let mut body = frontmatter(&[("title", yaml(title))], std::slice::from_ref(&i.category));
+        let mut body = frontmatter(&[("title", yaml(title))], std::slice::from_ref(&i.tag));
         body.push_str(&format!("# {title}\n\n{}\n", i.claim.trim()));
         let section = |body: &mut String, name: &str, items: &[String]| {
             let items: Vec<&String> = items.iter().filter(|s| !s.trim().is_empty()).collect();

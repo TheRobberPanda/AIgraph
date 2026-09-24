@@ -38,9 +38,10 @@ export function sessionMenuItems({
       onSelect: () => onRename(session.id, session.title || session.opening),
     },
     {
-      // Read it again from scratch: useful when the extraction prompt has
-      // changed, or a read went badly. Existing ideas are archived rather than
-      // lost, and the ones this still supports come back.
+      // Put it back in the digest for a full re-read, useful when the
+      // extraction prompt has changed or a read went badly. Nothing is cleared
+      // now: its ideas stay exactly as they are until the new read succeeds,
+      // and the reading starts when the queue is run.
       label: "Read it again",
       group: "work",
       onSelect: () => void reextractSession(session.id).then(() => onChanged("read")).catch(fail),

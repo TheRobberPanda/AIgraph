@@ -17,7 +17,7 @@ import ImportChat from "./ImportChat";
 import ImportNote from "./ImportNote";
 import { isImportConversation } from "../lib/import";
 import { ConversationFile, IdeaFile } from "./Deep";
-import { categoryColor } from "../lib/categories";
+import { labelColor } from "../lib/labels";
 import { ROOT_FOLDER } from "../lib/folders";
 import { longDate } from "../lib/format";
 import { repeatedAmong } from "../lib/similarity";
@@ -136,8 +136,8 @@ export default function Ideas({
   const tags = useMemo(() => {
     const counts = new Map<string, number>();
     for (const i of ideas) {
-      if (!i.category) continue;
-      counts.set(i.category, (counts.get(i.category) ?? 0) + 1);
+      if (!i.tag) continue;
+      counts.set(i.tag, (counts.get(i.tag) ?? 0) + 1);
     }
     return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   }, [ideas]);
@@ -153,7 +153,7 @@ export default function Ideas({
   }, [tags, allTags, subjects]);
 
   const shown = useMemo(
-    () => (subjects.size === 0 ? ideas : ideas.filter((i) => subjects.has(i.category))),
+    () => (subjects.size === 0 ? ideas : ideas.filter((i) => subjects.has(i.tag))),
     [ideas, subjects],
   );
 
@@ -255,9 +255,11 @@ laterRepeats(sessions, dismissed),
             uid: `local-${list.length}`,
             opening: "",
             title: "",
-            tag: "",
+            category: "",
             archived: false,
             folder_id: ROOT_FOLDER,
+            last_opened_at: null,
+            reread_queued: false,
             digested_turns: 0,
             text_chars: 0,
           },
@@ -419,7 +421,7 @@ laterRepeats(sessions, dismissed),
                 })
               }
             >
-              <i style={{ background: categoryColor(name) }} /> {name}
+              <i style={{ background: labelColor(name) }} /> {name}
               <span className="row-meta">{n}</span>
             </button>
           ))}
@@ -462,7 +464,7 @@ laterRepeats(sessions, dismissed),
                       {session.tags.length > 0 && (
                         <span className="chat-tags">
                           {session.tags.map((t) => (
-                            <i key={t} className="tag-swatch" style={{ "--tag-color": categoryColor(t) } as React.CSSProperties} data-tip={t} />
+                            <i key={t} className="tag-swatch" style={{ "--tag-color": labelColor(t) } as React.CSSProperties} data-tip={t} />
                           ))}
                         </span>
                       )}
@@ -493,7 +495,7 @@ laterRepeats(sessions, dismissed),
                         return (
                           <li key={idea.id} className={isOpen ? "idea open" : "idea"}>
                             <button className="row-btn" onClick={() => openIdea(idea.id)} aria-expanded={isOpen}>
-                              <span className={returned ? "dot returned" : "dot"} style={{ "--dot-color": categoryColor(idea.category) } as React.CSSProperties} aria-hidden="true" />
+                              <span className={returned ? "dot returned" : "dot"} style={{ "--dot-color": labelColor(idea.tag) } as React.CSSProperties} aria-hidden="true" />
                               <span className="row-main">
                                 {idea.title && idea.title !== idea.claim ? idea.title : shortTitle(idea.claim)}
                                 <Addenda addenda={idea.addenda} />
@@ -571,7 +573,7 @@ laterRepeats(sessions, dismissed),
                             <i
                               key={t}
                               className="tag-swatch"
-                              style={{ "--tag-color": categoryColor(t) } as React.CSSProperties}
+                              style={{ "--tag-color": labelColor(t) } as React.CSSProperties}
                               data-tip={t}
                             />
                           ))}
@@ -637,7 +639,7 @@ laterRepeats(sessions, dismissed),
                                 means the same thing there too: returned to. */}
                             <span
                               className={returned ? "dot returned" : "dot"}
-                              style={{ "--dot-color": categoryColor(idea.category) } as React.CSSProperties}
+                              style={{ "--dot-color": labelColor(idea.tag) } as React.CSSProperties}
                               aria-hidden="true"
                             />
                             <span className="row-main">
@@ -762,7 +764,7 @@ laterRepeats(sessions, dismissed),
                     <span className="row-btn">
                       <span
                         className="dot"
-                        style={{ "--dot-color": categoryColor(idea.category) } as React.CSSProperties}
+                        style={{ "--dot-color": labelColor(idea.tag) } as React.CSSProperties}
                         aria-hidden="true"
                       />
                       <span className="row-main">
