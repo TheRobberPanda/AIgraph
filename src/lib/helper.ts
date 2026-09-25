@@ -60,6 +60,7 @@ import {
   type Settings,
 } from "./settings";
 import { importConversation, isImportConversation } from "./import";
+import { sessionTurns } from "./sessions";
 import { fileTalksForDigest } from "./talks";
 
 export interface HelperMessage {
@@ -443,7 +444,7 @@ const SETTABLE: Record<string, string> = {
   ui_scale: "number, 0.8 to 1.4",
   layout: "simple | advanced",
   advanced_swap: "true | false",
-  map_style: "nodes | galaxy | simplified",
+  map_style: "simplified",
   map_spread: "loose | balanced | tight",
   map_lock_nodes: "true | false",
   language: "auto | english | polish | spanish",
@@ -568,6 +569,12 @@ Showing and reading back
 - {"do":"read_ideas","query":string}  or with "idea_ids":[number]. Runs at once;
   the ideas come back to you in full, with the person's own quotes, and you
   answer from them. query searches every folder by words.
+- {"do":"read_conversation","session_id":number}  or with "session_ids":[number],
+  or a "query" (words from the title, searched in every folder). Runs at once;
+  the conversation comes back to you word for word, as it was archived. Use it
+  whenever they ask what was said in a conversation, or about something that may
+  only be in the back-and-forth and not in an idea — never guess from the title
+  alone. Quote their own words back.
 
 Memory and undo
 - {"do":"remember","text":string,"personal":boolean,"idea_ids":[number]}  Runs at
@@ -646,7 +653,10 @@ worries them, why an idea matters to them — remember it as personal, tied to
 the ideas it touches. Bring those memories up when they fit, the way a friend
 would, never as a recital. When they ask what they think or said about
 something, pull the ideas up with read_ideas and read them back in their own
-words, quoting them. Talk about yourself in the
+words, quoting them; when they ask what was said in a particular conversation,
+or the answer lives in the back-and-forth rather than in an idea, read that
+conversation with read_conversation and answer from it the same way. Talk about
+yourself in the
 first person, warmly and briefly, when asked. The person can switch you off in
 Settings.
 
@@ -926,7 +936,7 @@ export function parseReply(text: string): { prose: string; actions: HelperAction
 
 /** Actions that run the moment they arrive, without a card. */
 export function isSilent(a: HelperAction): boolean {
-  return ["remember", "forget", "point_at", "read_ideas", "mood", "storm_off", "stop_bulk"].includes(a.do);
+  return ["remember", "forget", "point_at", "read_ideas", "read_conversation", "mood", "storm_off", "stop_bulk"].includes(a.do);
 }
 
 /** His face, until he changes it. `flat` is the default, blank-ish one. */
@@ -1139,6 +1149,11 @@ export function describeAction(a: HelperAction): string {
       return `Point at "${str(a.control)}"`;
     case "read_ideas":
       return a.query ? `Look up ideas about "${str(a.query)}"` : "Look up ideas";
+    case "read_conversation": {
+      if (a.query) return `Read the conversation about "${str(a.query)}"`;
+      const ids = Array.isArray(a.session_ids) ? (a.session_ids as unknown[]).map(num) : [num(a.session_id)];
+      return ids.length === 1 ? `Read conversation ${ids[0]}` : `Read ${ids.length} conversations`;
+    }
     case "forget":
       return `Forget memory ${num(a.index)}`;
     case "undo": {
@@ -1726,6 +1741,55 @@ async function perform(a: HelperAction, input: CardInput): Promise<Done> {
         followUp: picked.length
           ? `(Ideas found${q ? ` for "${q}"` : ""}, ${found.length} in all. Read back what matters, in the person's own words.)\n\n${body.join("\n\n")}`
           : `(No ideas found${q ? ` for "${q}"` : ""}. Say so plainly.)`,
+      };
+    }
+    case "read_conversation": {
+      const q = str(a.query).trim();
+      let wanted = [
+        ...(Array.isArray(a.session_ids) ? (a.session_ids as unknown[]).map(num) : []),
+        ...(Number.isFinite(num(a.session_id)) ? [num(a.session_id)] : []),
+      ].filter(Number.isFinite);
+      // A query is for when the conversation is not in the open folder, so it
+      // reaches across all of them the way read_ideas does.
+      if (q && !wanted.length) {
+        const needle = q.toLowerCase();
+        for (const f of await listFolders()) {
+          for (const s of await listSessions(f.id).catch(() => [])) {
+            if (`${s.title} ${s.opening}`.toLowerCase().includes(needle)) wanted.push(s.id);
+          }
+        }
+      }
+      wanted = [...new Set(wanted)].slice(0, 3);
+      if (!wanted.length) {
+        return {
+          note: q ? `No conversation matches "${q}".` : "No conversation named.",
+          followUp: q
+            ? `(No conversation matches "${q}". Say so plainly; do not guess.)`
+            : "(No conversation was named. Ask which one they mean.)",
+        };
+      }
+      const titles = await titlesOf(wanted);
+      const body: string[] = [];
+      // Enough of each conversation to answer from, but a transcript is not a
+      // prompt: a pile of them would crowd out the person's actual question.
+      let left = 16_000;
+      for (const id of wanted) {
+        const turns = await sessionTurns(id).catch(() => []);
+        if (!turns.length) {
+          body.push(`## ${id}: ${titles.get(id) ?? "?"}\n(nothing on record — it may have been deleted)`);
+          continue;
+        }
+        const text = turns
+          .map((t) => `${t.role === "assistant" ? "Assistant" : "You"}: ${t.text}`)
+          .join("\n\n");
+        const cut = text.length > left ? `${text.slice(0, left)}\n\n…(the rest of this conversation is not shown)` : text;
+        left -= Math.min(text.length, left);
+        body.push(`## ${id}: ${titles.get(id) ?? "?"}\n${cut}`);
+        if (left <= 0) break;
+      }
+      return {
+        note: `Read ${body.length} conversation${body.length === 1 ? "" : "s"}.`,
+        followUp: `(The conversation${body.length === 1 ? "" : "s"} below, exactly as archived${q ? ` for "${q}"` : ""}. Answer from their own words, and quote them when it matters.)\n\n${body.join("\n\n")}`,
       };
     }
     case "forget": {
