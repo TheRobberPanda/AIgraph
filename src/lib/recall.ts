@@ -108,7 +108,7 @@ export function markRecall(text: string): string {
  */
 export function recallSentences(text: string): { ideaId: number; sentence: string }[] {
   const out: { ideaId: number; sentence: string }[] = [];
-  for (const m of markRecall(text).matchAll(/\[([^\]]+)\]\(recall:(\d+)\)/g)) {
+  for (const m of markRecall(withKeptMarkers(text)).matchAll(/\[([^\]]+)\]\(recall:(\d+)\)/g)) {
     const sentence = m[1].replace(/\*\*|__|`/g, "").trim();
     if (sentence) out.push({ ideaId: Number(m[2]), sentence });
   }
