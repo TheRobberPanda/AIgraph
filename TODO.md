@@ -270,18 +270,23 @@ exist yet, not because it was forgotten.
   conversation (or as ideas on the map), and walks out — closing the app —
   if someone will not let up.
 
-## M. Forest and sunflower maps, hidden until reworked
+## M. Archived arrangements
 
-Both arrangements are out of the pickers (`hidden` in `MAP_STYLES`,
-`src/lib/settings.ts`); anyone who already had one chosen still gets it.
+Classic (`simplified`) is the only arrangement on offer. The rest — Forest,
+Sunflower, Neuron (`nodes`) and Galaxy — are out of the pickers (`hidden` in
+`MAP_STYLES`, `src/lib/settings.ts`); anyone who already had one chosen still
+gets it, and fresh settings default to Classic.
 
-- **They break on large folders.** With many conversations and ideas the layout
-  stops working — trees and flowers pile up and the map becomes unusable.
-- **They are badly designed in general.** Hard to read, and the decoration
-  gets in the way of seeing what connects to what.
+- **Forest and sunflower break on large folders.** With many conversations and
+  ideas the layout stops working — trees and flowers pile up and the map
+  becomes unusable. They are hard to read, and the decoration gets in the way
+  of seeing what connects to what.
+- **Neuron and Galaxy are archived with them**, so the map has one shape to
+  learn. The layout code and settings values are kept, so unhiding one is a
+  flag rather than a rewrite.
 
-Fix both before unhiding: a layout that holds up at hundreds of ideas, and a
-design that earns its place next to Galaxy and Simplified — or drop them.
+Unhide one only with a layout that holds up at hundreds of ideas and a reason
+to choose it over Classic.
 
 ## Decided against, so they stop coming back
 

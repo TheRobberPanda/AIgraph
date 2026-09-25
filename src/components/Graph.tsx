@@ -21,7 +21,6 @@ import {
   onSettingsChanged,
   saveSettings,
   MAP_SPREADS,
-  MAP_STYLES,
   type MapSpread,
   type MapStyle,
 } from "../lib/settings";
@@ -2485,7 +2484,7 @@ function Graph({
   const spreadRef = useRef<MapSpread>("balanced");
   /** Mirrors of the two map settings, so the map's own controls can show
    *  which is on. The refs above are what the draw loop reads. */
-  const [style, setStyle] = useState<MapStyle>("nodes");
+  const [style, setStyle] = useState<MapStyle>("simplified");
   const [spread, setSpread] = useState<MapSpread>("balanced");
   /** Whether nodes may be dragged out of place. The handlers read the ref;
    *  the state is for the toggle that shows what is set. */
@@ -5692,39 +5691,21 @@ function chordClearance(
 
       {!empty && (
         <div className="graph-arrange">
-          {/* The arrangement lives here rather than only in Settings. It is
-              not a preference you set once — it is a way of looking at what
-              is on screen, and the whole point of trying another one is
-              seeing this map in it. Leaving the switch two tabs away made it
-              a thing you configure instead of a thing you use. */}
+          {/* The map's own settings live here rather than two tabs away in
+              Settings: the spacing between nodes, how conversations are
+              grouped, and whether a node can be dragged. They change the thing
+              on screen, so they sit on it. The arrangement itself is fixed —
+              Classic is the one on offer. */}
           <button
             type="button"
             className={showArrange ? "graph-arrange-btn on" : "graph-arrange-btn"}
             aria-expanded={showArrange}
             onClick={() => setShowArrange((v) => !v)}
           >
-            {MAP_STYLES.find((m) => m.value === style)?.label ?? "Arrange"}
+            Arrange
           </button>
           {showArrange && (
             <div className="graph-arrange-panel">
-              <p className="graph-arrange-head">Arrangement</p>
-              <div className="graph-arrange-row">
-                {MAP_STYLES.filter((m) => !m.hidden).map((m) => (
-                  <button
-                    type="button"
-                    key={m.value}
-                    className={style === m.value ? "on" : undefined}
-                    title={m.blurb}
-                    onClick={() => {
-                      void getSettings().then((st) =>
-                        saveSettings({ ...st, map_style: m.value }),
-                      );
-                    }}
-                  >
-                    {m.label}
-                  </button>
-                ))}
-              </div>
               <p className="graph-arrange-head">Spacing</p>
               <div className="graph-arrange-row">
                 {MAP_SPREADS.map((m) => (

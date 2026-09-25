@@ -27,7 +27,6 @@ import {
   type Settings as S,
   type Theme,
   type VoiceEntry,
-  MAP_STYLES,
   OUTPUT_FORMATS,
 } from "../lib/settings";
 import Confirm from "./Confirm";
@@ -251,11 +250,6 @@ export default function Settings() {
     },
   ];
   const active = CATEGORIES.find((c) => c.id === category) ?? CATEGORIES[0];
-  const mapChoices = MAP_STYLES.filter((m) => !m.hidden).map((m) => ({
-    value: m.value,
-    label: m.label,
-    hint: m.blurb,
-  }));
 
   return (
     <div className="pane-inner settings-wrap">
@@ -343,15 +337,8 @@ export default function Settings() {
             </SetRow>
 
             <Section>The map</Section>
-            <SetRow name="Arrangement" desc="Where the ideas sit on the map. Classic lays each conversation and its ideas on a circle; Neuron is a force graph whose shape comes from what connects to what; Galaxy puts ideas in orbit around the conversation they came from. None of them hides anything — it is the same map, drawn differently.">
-              <Seg
-                value={s.map_style}
-                options={mapChoices}
-                onChange={(v) => void update({ map_style: v })}
-              />
-            </SetRow>
-            {/* The galaxy's hidden layer. Offered here and nowhere else — the
-                map's own arrange panel keeps the three arrangements it is for. */}
+            {/* The galaxy's hidden layer. Only reachable by someone who already
+                had Galaxy chosen: the arrangement is archived from the pickers. */}
             {s.map_style === "galaxy" && (
               <SwitchRow
                 name="Worlds, lit"

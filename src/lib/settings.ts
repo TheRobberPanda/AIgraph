@@ -165,9 +165,10 @@ export type Layout = "simple" | "advanced" | "classic";
 /**
  * How the map arranges itself.
  *
- * Three arrangements of the same material, not three skins: each decides
- * where nodes go. Nothing is ever hidden by one — a style that dropped nodes
- * would be a filter wearing an appearance setting's clothes.
+ * Classic is the one on offer. The rest are archived: each still renders for
+ * anyone who already chose it, but no picker offers them. Nothing is ever
+ * hidden by one — a style that dropped nodes would be a filter wearing an
+ * appearance setting's clothes.
  */
 export type MapStyle = "nodes" | "forest" | "sunflower" | "galaxy" | "simplified";
 
@@ -197,13 +198,14 @@ export const MAP_STYLES: { value: MapStyle; label: string; blurb: string; hidden
   {
     value: "forest",
     label: "Forest",
-    // Hidden until reworked: see TODO.md, "Forest and sunflower maps".
+    // Archived: see TODO.md, "Archived arrangements".
     hidden: true,
     blurb: "A tree per conversation, side by side, with its ideas as the roots beneath it.",
   },
   {
     value: "sunflower",
     label: "Sunflower",
+    // Archived: see TODO.md, "Archived arrangements".
     hidden: true,
     blurb: "A sunflower per conversation; its ideas are flowers in the grass around it, joined by drifting pollen.",
   },
@@ -213,11 +215,15 @@ export const MAP_STYLES: { value: MapStyle; label: string; blurb: string; hidden
     // in everyone's settings file already, and a rename that reaches the disk
     // costs a migration to buy nothing.
     label: "Neuron",
+    // Archived: see TODO.md, "Archived arrangements".
+    hidden: true,
     blurb: "A force-directed graph. Everything is a peer; the shape comes from what connects to what.",
   },
   {
     value: "galaxy",
     label: "Galaxy",
+    // Archived: see TODO.md, "Archived arrangements".
+    hidden: true,
     blurb: "Ideas orbit the conversation they came from. Ideas linked to each other share a ring.",
   },
 ];

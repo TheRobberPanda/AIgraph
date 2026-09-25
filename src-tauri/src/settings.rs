@@ -388,8 +388,9 @@ fn default_true() -> bool {
 
 /// How the map arranges itself.
 ///
-/// Three arrangements of the same material, not three skins: each decides
-/// where nodes go, and each says something different about what a folder is.
+/// Each variant decides where nodes go, and each says something different
+/// about what a folder is. Classic is the one on offer; the rest are archived,
+/// still rendering for anyone who already chose them but offered nowhere.
 /// Nothing is ever hidden by a style — the map's job is to show you everything
 /// you have thought, and a style that dropped nodes would be a filter wearing
 /// an appearance setting's clothes.
@@ -415,22 +416,25 @@ pub enum MapSpread {
 #[serde(rename_all = "lowercase")]
 pub enum MapStyle {
     /// A force-directed graph: everything is a peer, and the shape comes from
-    /// what is connected to what. The plainest reading, and the default.
-    #[default]
+    /// what is connected to what. Archived; still renders when already chosen.
     Nodes,
     /// A tree per conversation, side by side, its ideas the roots beneath it.
     /// Says that ideas grew from somewhere, and that separate conversations
-    /// are separate growths.
+    /// are separate growths. Archived; still renders when already chosen.
     Forest,
     /// Ideas in orbit around the conversation they came from, turning slowly.
     /// Ideas linked to each other share an orbit, so a ring is a set of
-    /// thoughts that belong together.
+    /// thoughts that belong together. Archived; still renders when already
+    /// chosen.
     Galaxy,
     /// A sunflower per conversation, its ideas the flowers in the grass around
     /// it, joined by pollen. The forest grown outward instead of down.
+    /// Archived; still renders when already chosen.
     Sunflower,
     /// Each conversation with its ideas on a circle around it, the
-    /// conversations set out in rows. Nothing moves; the plainest picture.
+    /// conversations set out in rows. Nothing moves; the plainest picture, and
+    /// the one on offer.
+    #[default]
     Simplified,
 }
 
