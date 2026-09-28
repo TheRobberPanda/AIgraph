@@ -444,7 +444,6 @@ const SETTABLE: Record<string, string> = {
   ui_scale: "number, 0.8 to 1.4",
   layout: "simple | advanced",
   advanced_swap: "true | false",
-  map_style: "simplified",
   map_spread: "loose | balanced | tight",
   map_lock_nodes: "true | false",
   language: "auto | english | polish | spanish",
@@ -478,7 +477,10 @@ its own, exactly like this:
 
 The person sees each action as a card with a button and decides. Never claim
 something is done — say what the card will do. Only use ids from the state
-below. Available actions:
+below. A few actions (marked "Runs at once") are not cards: they happen the
+moment you send them and their result comes back to you. Never announce one of
+those, describe what you are about to do, or ask permission first — send it in
+the reply and answer from what it returns. Available actions:
 
 Folders and conversations
 - {"do":"create_folder","name":string}
@@ -574,7 +576,12 @@ Showing and reading back
   the conversation comes back to you word for word, as it was archived. Use it
   whenever they ask what was said in a conversation, or about something that may
   only be in the back-and-forth and not in an idea — never guess from the title
-  alone. Quote their own words back.
+  alone. Quote their own words back. It needs ONE conversation named: an id, or
+  words from its title. Never send it bare — with no id and no query it does
+  nothing and you will only stall. If they mean every conversation still waiting
+  to be read, that is read_now, not this. It runs on its own and the text comes
+  straight back to you, so do not announce it, preview it, or ask "Ready?" —
+  send the action in the same reply and answer from what returns.
 
 Memory and undo
 - {"do":"remember","text":string,"personal":boolean,"idea_ids":[number]}  Runs at
@@ -1765,7 +1772,7 @@ async function perform(a: HelperAction, input: CardInput): Promise<Done> {
           note: q ? `No conversation matches "${q}".` : "No conversation named.",
           followUp: q
             ? `(No conversation matches "${q}". Say so plainly; do not guess.)`
-            : "(No conversation was named. Ask which one they mean.)",
+            : "(No conversation was named, so nothing was read. Ask which one they mean in one short question, naming a title from the state — or offer read_now if they meant the conversations still waiting to be read. Do not send read_conversation again until they name one.)",
         };
       }
       const titles = await titlesOf(wanted);

@@ -2615,6 +2615,33 @@ impl Store {
         rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
     }
 
+    /// Read conversations with no category that the person has not locked,
+    /// each with its folder and the tags of the ideas it evidences — what a
+    /// digest would file it by, for filling in ones an older read left bare.
+    pub fn uncategorised_read_sessions(&self) -> Result<Vec<BareSession>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT s.id, s.folder_id, i.tag
+             FROM sessions s
+             JOIN evidence e ON e.session_id = s.id
+             JOIN ideas i ON i.id = e.idea_id
+             WHERE s.category = '' AND s.category_locked = 0
+               AND s.extract_state = 'done' AND i.tag <> ''
+             ORDER BY s.id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, String>(2)?))
+        })?;
+        let mut out: Vec<BareSession> = Vec::new();
+        for row in rows {
+            let (id, folder, tag) = row?;
+            match out.last_mut() {
+                Some(last) if last.0 == id => last.2.push(tag),
+                _ => out.push((id, folder, vec![tag])),
+            }
+        }
+        Ok(out)
+    }
+
     /// Every idea with its stored vector, for shortlisting.
     ///
     /// Vectors from a different embedding model are skipped rather than
@@ -3916,11 +3943,38 @@ impl Store {
     /// Set the AI-generated title, unless someone has already named this
     /// conversation by hand — a re-extraction must never quietly rename it back.
     pub fn set_session_title_ai(&mut self, session_id: i64, title: &str) -> Result<()> {
+        let title = crate::extract::prompt::clean_title(title);
+        if title.is_empty() {
+            return Ok(());
+        }
         self.conn.execute(
             "UPDATE sessions SET title = ?2 WHERE id = ?1 AND title_locked = 0",
             params![session_id, title],
         )?;
         Ok(())
+    }
+
+    /// Clean the model titles an older read stored with the reply's structure
+    /// still on them (see `clean_title`). A title the person wrote is theirs
+    /// and is left as it is. Returns how many were changed.
+    pub fn repair_leaked_titles(&mut self) -> Result<usize> {
+        let rows: Vec<(i64, String)> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, title FROM sessions WHERE title_locked = 0 AND title IS NOT NULL",
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let mut n = 0;
+        for (id, title) in rows {
+            let clean = crate::extract::prompt::clean_title(&title);
+            if clean != title {
+                self.conn
+                    .execute("UPDATE sessions SET title = ?2 WHERE id = ?1", params![id, clean])?;
+                n += 1;
+            }
+        }
+        Ok(n)
     }
 
     /// Write the category and a working title a live conversation was given
@@ -4868,6 +4922,9 @@ fn normalize_tag(raw: &str) -> String {
 /// story, a piece of politics. A person may file under any of these, or add
 /// one of their own; the app's own guesses may only ever choose from here or
 /// from the categories already in use, never coin a new one.
+/// A conversation with no category: its id, folder, and its ideas' tags.
+pub type BareSession = (i64, Option<i64>, Vec<String>);
+
 pub const DEFAULT_CATEGORIES: &[&str] = &[
     "project",
     "politics",
@@ -5311,9 +5368,7 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         let (session, turns) = session_with(&mut store, "latency is the problem");
         let idea = verified("Latency is the problem", "latency is the problem", &turns);
-        store
-            .apply_decision(session, &idea, &Decision::New { related: vec![] }, "t", "m")
-            .unwrap();
+        store.apply_decision(session, &idea, &Decision::New { related: vec![] }, "t", "m").unwrap();
         store.set_extract_state(session, "done", None).unwrap();
 
         assert!(store.queue_reread_one(session).unwrap());

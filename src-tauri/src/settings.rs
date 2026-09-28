@@ -141,17 +141,6 @@ pub struct Settings {
     pub show_explanations: bool,
     /// Whether an idea's notes are followed by a question about them.
     pub ask_why: bool,
-    /// How the map arranges itself.
-    pub map_style: MapStyle,
-    /// Whether the galaxy draws its nodes as textured worlds.
-    ///
-    /// A hidden extra, off by default and offered only in Settings: no node
-    /// ever stops being its subject's colour, and nothing is added or removed
-    /// from the map. It is a way of looking, not a different map.
-    pub secret_galaxy: bool,
-    /// Whether the forest grows mixed species — acacia, baobab, oak, birch —
-    /// instead of one kind of fir. The same hidden kind of extra as the galaxy's.
-    pub secret_trees: bool,
     /// The inverse workflow: a document is taken as an output and read back
     /// into ideas, instead of ideas being talked out and made into documents.
     ///
@@ -163,9 +152,9 @@ pub struct Settings {
     /// Whether the map's nodes can be dragged out of place.
     ///
     /// Off by default — pushing nodes around is half of what a live map is
-    /// for. But the arrangements (a forest, a galaxy) are compositions, and a
-    /// tree dragged sideways stays sideways; anyone who wants the picture kept
-    /// exactly as drawn asks for it to be locked.
+    /// for. But the map is a composition, and a node dragged sideways stays
+    /// sideways; anyone who wants the picture kept exactly as drawn asks for
+    /// it to be locked.
     pub map_lock_nodes: bool,
     /// Advanced layout order: conversations on the left and Make on the
     /// right, instead of the default Make left / conversations right.
@@ -386,18 +375,9 @@ fn default_true() -> bool {
     true
 }
 
-/// How the map arranges itself.
-///
-/// Each variant decides where nodes go, and each says something different
-/// about what a folder is. Classic is the one on offer; the rest are archived,
-/// still rendering for anyone who already chose them but offered nowhere.
-/// Nothing is ever hidden by a style — the map's job is to show you everything
-/// you have thought, and a style that dropped nodes would be a filter wearing
-/// an appearance setting's clothes.
 /// How much room the map's nodes claim from each other.
 ///
-/// Separate from [`MapStyle`], which decides *where* things go. This decides
-/// how insistently they push apart once they are there — the difference
+/// How insistently they push apart once they are laid out — the difference
 /// between a map you can read a single node out of and one whose shape you
 /// can take in at a glance. Both are worth having and neither is right for
 /// everyone, which is what makes it a setting rather than a number in the code.
@@ -410,32 +390,6 @@ pub enum MapSpread {
     Balanced,
     /// Close together, so the whole shape fits without panning.
     Tight,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum MapStyle {
-    /// A force-directed graph: everything is a peer, and the shape comes from
-    /// what is connected to what. Archived; still renders when already chosen.
-    Nodes,
-    /// A tree per conversation, side by side, its ideas the roots beneath it.
-    /// Says that ideas grew from somewhere, and that separate conversations
-    /// are separate growths. Archived; still renders when already chosen.
-    Forest,
-    /// Ideas in orbit around the conversation they came from, turning slowly.
-    /// Ideas linked to each other share an orbit, so a ring is a set of
-    /// thoughts that belong together. Archived; still renders when already
-    /// chosen.
-    Galaxy,
-    /// A sunflower per conversation, its ideas the flowers in the grass around
-    /// it, joined by pollen. The forest grown outward instead of down.
-    /// Archived; still renders when already chosen.
-    Sunflower,
-    /// Each conversation with its ideas on a circle around it, the
-    /// conversations set out in rows. Nothing moves; the plainest picture, and
-    /// the one on offer.
-    #[default]
-    Simplified,
 }
 
 /// How much of the app is on screen at once.
@@ -758,9 +712,6 @@ impl Default for Settings {
             show_crash_notice: true,
             show_explanations: false,
             ask_why: true,
-            map_style: MapStyle::default(),
-            secret_galaxy: false,
-            secret_trees: false,
             learning_mode: false,
             map_spread: MapSpread::default(),
             map_lock_nodes: false,
@@ -878,6 +829,19 @@ mod tests {
         let s = Settings::load(&dir);
         assert_eq!(s.idle_minutes, 7);
         assert_eq!(s.theme, Theme::Auto);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A settings file from before the map's other arrangements were removed
+    /// still carries a `map_style`. It must load — the key is ignored, not
+    /// treated as corrupt, or choosing Galaxy once would reset every setting.
+    #[test]
+    fn a_removed_map_style_does_not_wipe_the_file() {
+        let dir = tmpdir("map-style");
+        std::fs::write(Settings::path(&dir), r#"{"idle_minutes": 7, "map_style": "galaxy"}"#)
+            .unwrap();
+        let s = Settings::load(&dir);
+        assert_eq!(s.idle_minutes, 7);
         std::fs::remove_dir_all(&dir).ok();
     }
 

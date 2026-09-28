@@ -58,10 +58,11 @@ wording updates to the newer version, and the old one is a click away. When the
 model isn't confident the two are the same thought, it links them instead of
 merging them.
 
-**The map.** Conversations and their ideas, laid out as a forest, a sunflower
-field, a galaxy, a neuron or plain rings. An idea that came up in two
-conversations connects them. Click a node to open it; right-click to move,
-archive, re-read or delete it. Deleted things go to a bin and can be restored.
+**The map.** Conversations and their ideas, laid out as a graph: dots sized by
+how connected they are, with names that fade in as you zoom. An idea that came
+up in two conversations connects them. Click a node to open it; right-click to
+move, archive, re-read or delete it. Deleted things go to a bin and can be
+restored.
 
 **Arguing back.** The model leaves notes on each idea: what holds up and what
 doesn't. You can answer any note, typed or spoken. Your answer is kept next to

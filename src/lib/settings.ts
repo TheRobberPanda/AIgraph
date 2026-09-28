@@ -62,11 +62,6 @@ export interface Settings {
   show_explanations: boolean;
   /** Whether an idea's notes are followed by a question about them. */
   ask_why: boolean;
-  map_style: MapStyle;
-  /** A hidden extra for the galaxy: nodes drawn as textured worlds. */
-  secret_galaxy: boolean;
-  /** A hidden extra for the forest: mixed species instead of one fir. */
-  secret_trees: boolean;
   /** The inverse workflow: read a document back into ideas and a map. */
   learning_mode: boolean;
   /** How hard the map's nodes push each other apart. */
@@ -163,21 +158,11 @@ export function formatExt(f: OutputFormat): string {
 export type Layout = "simple" | "advanced" | "classic";
 
 /**
- * How the map arranges itself.
- *
- * Classic is the one on offer. The rest are archived: each still renders for
- * anyone who already chose it, but no picker offers them. Nothing is ever
- * hidden by one — a style that dropped nodes would be a filter wearing an
- * appearance setting's clothes.
- */
-export type MapStyle = "nodes" | "forest" | "sunflower" | "galaxy" | "simplified";
-
-/**
  * How widely the map's ideas are spaced apart.
  *
- * Separate from the arrangement, which decides *where* things go. This decides
- * the spacing between ideas once they are there — in every arrangement, not
- * just the force layout.
+ * The spacing between ideas once they are laid out — the difference between a
+ * map you can read a single node out of and one whose shape you can take in at
+ * a glance.
  */
 export type MapSpread = "loose" | "balanced" | "tight";
 
@@ -187,46 +172,6 @@ export const MAP_SPREADS: { value: MapSpread; label: string; blurb: string }[] =
   { value: "tight", label: "Close", blurb: "Ideas sit close together; the shape stays compact." },
 ];
 
-/** `hidden` styles still render if already chosen, but no picker offers them. */
-export const MAP_STYLES: { value: MapStyle; label: string; blurb: string; hidden?: true }[] = [
-  {
-    value: "simplified",
-    // Renamed in the interface only; the stored value stays "simplified".
-    label: "Classic",
-    blurb: "Obsidian's graph view: grey dots sized by their links, names that fade in as you zoom, hover to light up what connects.",
-  },
-  {
-    value: "forest",
-    label: "Forest",
-    // Archived: see TODO.md, "Archived arrangements".
-    hidden: true,
-    blurb: "A tree per conversation, side by side, with its ideas as the roots beneath it.",
-  },
-  {
-    value: "sunflower",
-    label: "Sunflower",
-    // Archived: see TODO.md, "Archived arrangements".
-    hidden: true,
-    blurb: "A sunflower per conversation; its ideas are flowers in the grass around it, joined by drifting pollen.",
-  },
-  {
-    value: "nodes",
-    // Renamed in the interface only. The stored value stays "nodes" — it is
-    // in everyone's settings file already, and a rename that reaches the disk
-    // costs a migration to buy nothing.
-    label: "Neuron",
-    // Archived: see TODO.md, "Archived arrangements".
-    hidden: true,
-    blurb: "A force-directed graph. Everything is a peer; the shape comes from what connects to what.",
-  },
-  {
-    value: "galaxy",
-    label: "Galaxy",
-    // Archived: see TODO.md, "Archived arrangements".
-    hidden: true,
-    blurb: "Ideas orbit the conversation they came from. Ideas linked to each other share a ring.",
-  },
-];
 export type Voice = "off" | "system" | "neural";
 
 /** Argue the substance, or just help lay it out. */

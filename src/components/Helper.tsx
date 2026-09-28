@@ -483,6 +483,24 @@ function Helper() {
     setOpen(true);
   }
 
+  /**
+   * Wipe the bubble for a fresh talk. The one being left is filed first — the
+   * same as closing — so clearing the screen never loses a word of it.
+   */
+  function clear() {
+    if (writing) return;
+    file.current();
+    kept.current = null;
+    setMessages([]);
+    setCards({});
+    setLive(null);
+    setDraft("");
+    setSuggestion("");
+    setError(null);
+    clearProvocation();
+    setFeeling("flat");
+  }
+
   // A big read finishing is worth a word.
   useEffect(() => {
     let most = 0;
@@ -765,7 +783,20 @@ function Helper() {
       )}
       {open && !pointing && (
         <div className="helper-bubble" role="dialog" aria-label="Bubik">
-          <div className="helper-name">Bubik</div>
+          <div className="helper-name">
+            Bubik
+            {messages.length > 0 && (
+              <button
+                type="button"
+                className="helper-clear"
+                onClick={clear}
+                disabled={writing}
+                title="Clear this talk"
+              >
+                Clear
+              </button>
+            )}
+          </div>
           <div
             className="helper-log"
             ref={scroll}

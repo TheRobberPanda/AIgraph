@@ -123,6 +123,11 @@ impl AppState {
         md_dir: PathBuf,
     ) -> Result<Self, crate::store::StoreError> {
         let settings = Settings::load(db_path.parent().unwrap_or(std::path::Path::new(".")));
+        let mut store = Store::open(db_path)?;
+        file_missing_categories(&mut store);
+        if let Err(e) = store.repair_leaked_titles() {
+            tracing::warn!(error = %e, "could not repair conversation titles");
+        }
         Ok(Self {
             conversation: Mutex::new(None),
             compose: Mutex::new(None),
@@ -130,7 +135,7 @@ impl AppState {
             output_threads: Mutex::new(Default::default()),
             active: Mutex::new(None),
             session: Mutex::new(None),
-            store: Mutex::new(Store::open(db_path)?),
+            store: Mutex::new(store),
             progress: Mutex::new(ExtractionProgress::default()),
             models: Models::new(db_path.parent().unwrap_or(std::path::Path::new("."))),
             dictation: Mutex::new(None),
@@ -944,7 +949,9 @@ fn parse_annotation(reply: &str) -> SessionAnnotation {
             Some(value.to_string())
         }
     };
-    SessionAnnotation { title: field("title"), category: field("category") }
+    let title =
+        field("title").map(|t| crate::extract::prompt::clean_title(&t)).filter(|t| !t.is_empty());
+    SessionAnnotation { title, category: field("category") }
 }
 
 /// A model's free-answer "category" collapsed into the category it was asked
@@ -965,6 +972,57 @@ fn sanitize_category(raw: String, allowed: &[String]) -> Option<String> {
         return None;
     }
     Some(w)
+}
+
+/// The category a digest files a conversation under: the one its ideas' tags
+/// name most often, among the categories the person could have given.
+///
+/// The tags are collapsed to categories *before* they are counted. Counting
+/// the raw tags and reading only the top one meant a conversation whose ideas
+/// named "politics" among more common subjects stayed uncategorised even
+/// though a category was right there. A tie settles by name, so re-reading a
+/// conversation files the same category as the read before it.
+fn best_category<'a>(tags: impl Iterator<Item = &'a str>, allowed: &[String]) -> Option<String> {
+    let mut counts: std::collections::HashMap<String, usize> = Default::default();
+    for tag in tags {
+        if let Some(category) = sanitize_category(tag.trim().to_string(), allowed) {
+            *counts.entry(category).or_default() += 1;
+        }
+    }
+    let mut ranked: Vec<(String, usize)> = counts.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    ranked.into_iter().next().map(|(category, _)| category)
+}
+
+/// File a category on read conversations an older digest left bare, from the
+/// tags their ideas already carry — the same choice a re-read would make now,
+/// without the re-read. Never over a category the person chose or cleared.
+fn file_missing_categories(store: &mut Store) {
+    let bare = match store.uncategorised_read_sessions() {
+        Ok(b) => b,
+        Err(e) => {
+            tracing::warn!(error = %e, "could not list uncategorised conversations");
+            return;
+        }
+    };
+    let mut allowed_in: std::collections::HashMap<Option<i64>, Vec<String>> = Default::default();
+    for (id, folder, tags) in bare {
+        let allowed = allowed_in.entry(folder).or_insert_with(|| {
+            let mut a: Vec<String> =
+                crate::store::DEFAULT_CATEGORIES.iter().map(|c| c.to_string()).collect();
+            for u in store.session_categories_in(folder).unwrap_or_default() {
+                if !a.contains(&u) {
+                    a.push(u);
+                }
+            }
+            a
+        });
+        if let Some(category) = best_category(tags.iter().map(String::as_str), allowed) {
+            if let Err(e) = store.file_session_category(id, &category) {
+                tracing::warn!(error = %e, "could not file the conversation's category");
+            }
+        }
+    }
 }
 
 /// One line per reply in the log, naming where the time went.
@@ -1710,7 +1768,11 @@ pub async fn extract_session_inner(
         // everything its earlier read found; only a first read waits unread.
         if reread {
             let _ = state.store.lock().await.set_extract_state(session_id, "done", None);
-            tracing::info!(session = session_id, seconds, "re-read stopped part way; earlier ideas kept");
+            tracing::info!(
+                session = session_id,
+                seconds,
+                "re-read stopped part way; earlier ideas kept"
+            );
         } else {
             let _ = state.store.lock().await.set_extract_state(session_id, "pending", None);
             tracing::info!(session = session_id, seconds, "read stopped part way; left unread");
@@ -1809,20 +1871,15 @@ pub async fn extract_session_inner(
                         allowed.push(u);
                     }
                 }
-                let mut counts: std::collections::HashMap<String, usize> = Default::default();
-                for i in &extraction.ideas {
-                    let c = i.raw.tag.trim().to_ascii_lowercase();
-                    if !c.is_empty() {
-                        *counts.entry(c).or_default() += 1;
-                    }
-                }
-                if let Some((tag, _)) = counts.into_iter().max_by_key(|(_, n)| *n) {
-                    if let Some(category) = sanitize_category(tag, &allowed) {
-                        if let Err(e) =
-                            state.store.lock().await.file_session_category(session_id, &category)
-                        {
-                            tracing::warn!(error = %e, "could not file the conversation's category");
-                        }
+                // The categories the ideas carry, not the tags themselves: an
+                // idea's tag is its subject, and only some subjects collapse to
+                // a category the person could have given. See `best_category`.
+                let tags = extraction.ideas.iter().map(|i| i.raw.tag.as_str());
+                if let Some(category) = best_category(tags, &allowed) {
+                    if let Err(e) =
+                        state.store.lock().await.file_session_category(session_id, &category)
+                    {
+                        tracing::warn!(error = %e, "could not file the conversation's category");
                     }
                 }
             }
@@ -2793,12 +2850,7 @@ pub async fn reextract_session(
     state: State<'_, AppState>,
     session_id: i64,
 ) -> Result<(), String> {
-    state
-        .store
-        .lock()
-        .await
-        .queue_reread_one(session_id)
-        .map_err(|e| e.to_string())?;
+    state.store.lock().await.queue_reread_one(session_id).map_err(|e| e.to_string())?;
     let _ = app.emit("ideas:changed", ());
     Ok(())
 }
@@ -3081,7 +3133,9 @@ pub async fn voice_status(state: State<'_, AppState>) -> Result<crate::tts::Voic
 
 /// Every voice that can be downloaded, each saying whether it is on disk yet.
 #[tauri::command]
-pub async fn voice_list(state: State<'_, AppState>) -> Result<Vec<crate::tts::VoiceStatus>, String> {
+pub async fn voice_list(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::tts::VoiceStatus>, String> {
     Ok(crate::tts::Voices::new(&state.data_dir).list())
 }
 
@@ -6379,5 +6433,36 @@ mod annotation_tests {
             Some("money".to_string()),
             "a category already in use passes through"
         );
+    }
+
+    /// The digest counts categories, not subjects: a conversation whose ideas
+    /// mostly name subjects still gets the category one of their tags names,
+    /// rather than being left undotted because its most common tag was not a
+    /// category.
+    #[test]
+    fn the_most_carried_category_wins_over_a_more_common_subject() {
+        let known = allowed();
+        assert_eq!(
+            best_category(["taxes", "politics", "politics"].into_iter(), &known),
+            Some("politics".to_string())
+        );
+        assert_eq!(
+            best_category(["taxes", "taxes", "taxes", "politics"].into_iter(), &known),
+            Some("politics".to_string()),
+            "the category is chosen even when a subject is said more often"
+        );
+    }
+
+    /// A conversation with nothing a person could have categorised is left
+    /// alone, and a tie between two real categories settles the same way every
+    /// read.
+    #[test]
+    fn no_category_is_invented_and_ties_are_stable() {
+        let known = allowed();
+        assert_eq!(best_category(["taxes", "weather"].into_iter(), &known), None);
+        assert_eq!(best_category([].into_iter(), &known), None);
+        let first = best_category(["study", "work"].into_iter(), &known);
+        let again = best_category(["work", "study"].into_iter(), &known);
+        assert_eq!(first, again, "a re-read files the same category");
     }
 }

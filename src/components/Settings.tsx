@@ -337,24 +337,6 @@ export default function Settings() {
             </SetRow>
 
             <Section>The map</Section>
-            {/* The galaxy's hidden layer. Only reachable by someone who already
-                had Galaxy chosen: the arrangement is archived from the pickers. */}
-            {s.map_style === "galaxy" && (
-              <SwitchRow
-                name="Worlds, lit"
-                desc="A quiet extra for the Galaxy arrangement: every node is drawn as a small world, lit from one side, with bands or craters. The colour is still the idea's own."
-                on={s.secret_galaxy}
-                onChange={(v) => void update({ secret_galaxy: v })}
-              />
-            )}
-            {s.map_style === "forest" && (
-              <SwitchRow
-                name="Mixed woodland"
-                desc="A quiet extra for the Forest arrangement: each conversation grows its own kind of tree — acacia, baobab, oak, birch — instead of all firs."
-                on={s.secret_trees}
-                onChange={(v) => void update({ secret_trees: v })}
-              />
-            )}
             <SwitchRow
               name="Lock node positions"
               desc="On, the map stays exactly as it is drawn. Off, you can drag a node out of the way and it stays where you put it. Clicking a node still opens it either way."

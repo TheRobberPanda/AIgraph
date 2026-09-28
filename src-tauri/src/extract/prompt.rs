@@ -361,6 +361,37 @@ pub struct Extracted {
     pub definitions: Vec<RawDefinition>,
 }
 
+/// A model's title with any of the reply's own structure cut off it.
+///
+/// A drifting model sometimes runs on past the title into the next field —
+/// "Homelessness and Public Space Laws subtags: [" — or writes only the
+/// punctuation. The title ends where a field name of the reply begins, and
+/// stray brackets, quotes and colons are trimmed; what is left may be empty,
+/// which reads as no title rather than a broken one.
+pub fn clean_title(raw: &str) -> String {
+    const FIELDS: &[&str] =
+        &["subtags", "ideas", "language", "title", "category", "conversation", "definitions"];
+    let lower = raw.to_lowercase();
+    let mut end = raw.len();
+    for f in FIELDS {
+        let mut from = 0;
+        while let Some(i) = lower[from..].find(f) {
+            let at = from + i;
+            from = at + f.len();
+            // Only a whole word followed by a colon, like `subtags:` or
+            // `"ideas":`, and after some title: "Ideas: Where They Come From"
+            // is a title, not a leak.
+            let before_ok = !lower[..at].trim().is_empty()
+                && lower[..at].chars().next_back().is_some_and(|c| !c.is_alphanumeric());
+            let rest = lower[from..].trim_start_matches(['"', '\'']).trim_start();
+            if before_ok && rest.starts_with(':') && at < end {
+                end = at;
+            }
+        }
+    }
+    raw[..end].trim_matches(|c: char| c.is_whitespace() || "[]{}\"':,".contains(c)).to_string()
+}
+
 /// Parse the model's reply.
 ///
 /// Small local models wrap JSON in prose or fences even when told not to, so we
@@ -594,6 +625,20 @@ fn truncate(s: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A title that ran on into the next field ends where the field begins,
+    /// and one that is only punctuation is no title at all.
+    #[test]
+    fn a_leaked_field_is_cut_off_the_title() {
+        assert_eq!(
+            clean_title("Homelessness and Public Space Laws subtags: ["),
+            "Homelessness and Public Space Laws"
+        );
+        assert_eq!(clean_title("Debt Binds \"ideas\": [{"), "Debt Binds");
+        assert_eq!(clean_title(":"), "");
+        assert_eq!(clean_title("Pedagogía: Saber y Aplicar"), "Pedagogía: Saber y Aplicar");
+        assert_eq!(clean_title("Ideas: Where They Come From"), "Ideas: Where They Come From");
+    }
+
     use super::*;
 
     #[test]

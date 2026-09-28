@@ -270,23 +270,26 @@ exist yet, not because it was forgotten.
   conversation (or as ideas on the map), and walks out — closing the app —
   if someone will not let up.
 
-## M. Archived arrangements
+## M. Other map arrangements removed
 
-Classic (`simplified`) is the only arrangement on offer. The rest — Forest,
-Sunflower, Neuron (`nodes`) and Galaxy — are out of the pickers (`hidden` in
-`MAP_STYLES`, `src/lib/settings.ts`); anyone who already had one chosen still
-gets it, and fresh settings default to Classic.
+The map has one shape: Classic (Obsidian's graph view). Forest, Sunflower,
+Neuron (`nodes`) and Galaxy were archived here, then deleted outright — the
+type, the settings keys (`map_style`, `secret_galaxy`, `secret_trees`), and all
+their layout and drawing code are gone.
 
-- **Forest and sunflower break on large folders.** With many conversations and
-  ideas the layout stops working — trees and flowers pile up and the map
-  becomes unusable. They are hard to read, and the decoration gets in the way
-  of seeing what connects to what.
-- **Neuron and Galaxy are archived with them**, so the map has one shape to
-  learn. The layout code and settings values are kept, so unhiding one is a
-  flag rather than a rewrite.
+- **Forest and sunflower never held up on large folders.** With many
+  conversations and ideas the layouts stopped working — trees and flowers piled
+  up and the map became unusable. They were hard to read, and the decoration got
+  in the way of seeing what connects to what.
+- **Neuron and Galaxy went with them**, so the map has one shape to learn and
+  one layout to keep working.
+- **Old settings still load.** A file carrying `map_style` from before the
+  removal loads fine; the key is ignored and the map draws Classic, and nothing
+  else in the file is reset.
 
-Unhide one only with a layout that holds up at hundreds of ideas and a reason
-to choose it over Classic.
+Bringing one back would now be a rewrite, not a flag — worth it only with a
+layout that holds up at hundreds of ideas and a reason to choose it over
+Classic.
 
 ## Decided against, so they stop coming back
 
