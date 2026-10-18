@@ -46,7 +46,7 @@ export default function Tooltip() {
   useEffect(() => {
     let timer: number | undefined;
 
-    function show(target: HTMLElement) {
+    function show(target: Element) {
       const text = target.getAttribute("data-tip");
       if (!text) return;
       const r = target.getBoundingClientRect();
@@ -65,7 +65,8 @@ export default function Tooltip() {
     function onOver(e: MouseEvent) {
       const target = (e.target as HTMLElement | null)?.closest?.("[data-tip]");
       window.clearTimeout(timer);
-      if (!(target instanceof HTMLElement)) {
+      // Element, not HTMLElement, so SVG parts (the fork map) get hints too.
+      if (!(target instanceof Element)) {
         setTip(null);
         return;
       }

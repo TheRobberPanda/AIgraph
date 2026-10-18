@@ -30,9 +30,18 @@ pub enum Theme {
     Ember,
     /// Near-black, for late nights.
     Ink,
+    /// Volcanic glass: black with a violet sheen. Briefly stored as "obsidian".
+    #[serde(alias = "obsidian")]
+    Purpura,
+    /// Graphite greys with a violet accent, after the Obsidian note app.
+    Volcanic,
     /// A cool dark with blue-grey surfaces.
     Slate,
-    /// Warm paper, deeper than Light.
+    /// Green-black under a pine canopy, needle-green accent.
+    Conifer,
+    /// Warm paper, deeper than Light. Also where a removed "birch" theme
+    /// lands, so a file that chose it still loads.
+    #[serde(alias = "birch")]
     Paper,
 }
 
@@ -52,6 +61,10 @@ pub struct Settings {
     /// new settings, and would mark an old file migrated before it was.
     #[serde(default)]
     pub ui_scale_rebased: bool,
+    /// Whether a context left at the old 8K default has been raised to the
+    /// new one. Field default `false` for the same reason as above.
+    #[serde(default)]
+    pub context_rebased: bool,
     /// File a conversation by itself once it has gone quiet.
     ///
     /// Off. Walking away from a half-finished thought and coming back to find
@@ -149,6 +162,9 @@ pub struct Settings {
     pub learning_mode: bool,
     /// How hard the map's nodes push each other apart.
     pub map_spread: MapSpread,
+    /// How hard ideas of other conversations push each other apart inside a
+    /// grouped disc.
+    pub map_family_repulsion: FamilyRepulsion,
     /// Whether the map's nodes can be dragged out of place.
     ///
     /// Off by default — pushing nodes around is half of what a live map is
@@ -169,9 +185,16 @@ pub struct Settings {
     pub quick_tune: bool,
     /// Bubik, the helper tree: his icon, his bubble, and his pop-ups. On.
     pub helper: bool,
+    /// Whether Bubik sometimes opens with a question of his own about one of
+    /// the person's ideas, when he knows nothing personal about them yet. On.
+    pub helper_asks_first: bool,
     /// Whether the digest also reads the talks with Bubik. Off: they are
     /// off the leash, not work, so they stay out unless asked in.
     pub digest_talks: bool,
+    /// How many conversations the rail's "Recently opened" section holds.
+    /// 0 keeps the section out entirely. 8 by default.
+    #[serde(default = "default_rail_recent")]
+    pub rail_recent_count: u32,
     /// The folder the app was in when it last closed.
     ///
     /// Everything on screen — the ideas, the map, the Make tab, the digest —
@@ -375,21 +398,45 @@ fn default_true() -> bool {
     true
 }
 
-/// How much room the map's nodes claim from each other.
+/// How many conversations the rail's recent section holds out of the box.
+fn default_rail_recent() -> u32 {
+    8
+}
+
+/// How much room the map's nodes appear to have.
 ///
-/// How insistently they push apart once they are laid out — the difference
-/// between a map you can read a single node out of and one whose shape you
-/// can take in at a glance. Both are worth having and neither is right for
-/// everyone, which is what makes it a setting rather than a number in the code.
+/// A zoom on the drawn map, not a layout: the same shape stands closer or
+/// further back — the difference between a map you can read a single node out
+/// of and one whose shape you can take in at a glance. Both are worth having
+/// and neither is right for everyone, which is what makes it a setting rather
+/// than a number in the code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum MapSpread {
-    /// Room to breathe: nothing overlaps, and the map is large.
+    /// Room to breathe: the map drawn large, a node at a time.
     Loose,
     #[default]
     Balanced,
-    /// Close together, so the whole shape fits without panning.
+    /// The whole shape at a glance, ideas drawn close together.
     Tight,
+}
+
+/// How hard ideas of other conversations push each other apart inside a
+/// grouped disc.
+///
+/// The same idea-to-idea force as `map_spread`, but between nodes that belong
+/// to different conversations: off lets the groups blend, firm holds them as
+/// separate piles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum FamilyRepulsion {
+    /// No extra push between conversations; the groups mingle.
+    Off,
+    Gentle,
+    /// The default: groups hold together without crowding their neighbours.
+    #[default]
+    Firm,
+    Strong,
 }
 
 /// How much of the app is on screen at once.
@@ -445,6 +492,12 @@ pub enum AnswerStyle {
     Plain,
     Steps,
     Analogies,
+    /// Plain language and brevity together, for someone who finds the reply
+    /// both wordy and abstract — the two failures travel together, since
+    /// padding is what abstract phrasing looks like when it has room.
+    Layman,
+    /// Carry the person's thought one step past where they left it.
+    Further,
 }
 
 /// The language the app works in.
@@ -643,6 +696,17 @@ impl KvCacheType {
     }
 }
 
+/// Context a fresh install allocates, for the app's model and for Ollama.
+///
+/// The old 8K could not hold a read: the instructions, the transcript and the
+/// 5,000 tokens extraction may write all have to fit, and a real conversation
+/// cut the answer off until someone found the slider. With the cache stored as
+/// `q8_0` this is still a fraction of what the models carry.
+const DEFAULT_CONTEXT: u32 = 32_768;
+/// The default before `DEFAULT_CONTEXT`, raised once on load where it was
+/// never changed.
+const OLD_DEFAULT_CONTEXT: u32 = 8_192;
+
 impl Default for Runtime {
     fn default() -> Self {
         Self {
@@ -650,7 +714,7 @@ impl Default for Runtime {
             // already contend for one card, and a bad default here shows up as
             // a crash rather than as slowness.
             gpu_layers: 0,
-            context_length: 8192,
+            context_length: DEFAULT_CONTEXT,
             // On. The cache is several gigabytes at a large context, and left
             // in system memory every token of it crosses the bus. It was off
             // out of caution about VRAM and the caution cost more than it
@@ -677,7 +741,7 @@ impl Default for Runtime {
             cache_reuse: 256,
             draft_model: String::new(),
             draft_max: 16,
-            ollama_context: 8192,
+            ollama_context: DEFAULT_CONTEXT,
         }
     }
 }
@@ -688,6 +752,7 @@ impl Default for Settings {
             theme: Theme::Auto,
             ui_scale: 100,
             ui_scale_rebased: true,
+            context_rebased: true,
             auto_file: false,
             idle_minutes: 10,
             transcripts_dir: String::new(),
@@ -714,12 +779,15 @@ impl Default for Settings {
             ask_why: true,
             learning_mode: false,
             map_spread: MapSpread::default(),
+            map_family_repulsion: FamilyRepulsion::default(),
             map_lock_nodes: false,
             advanced_swap: false,
             show_timing: false,
             quick_tune: true,
             helper: true,
+            helper_asks_first: true,
             digest_talks: false,
+            rail_recent_count: default_rail_recent(),
             current_folder: crate::store::ROOT_FOLDER,
             accent: String::new(),
             presets: default_presets(),
@@ -748,6 +816,17 @@ impl Settings {
             // a reference a quarter larger, so the interface keeps its size.
             loaded.ui_scale = (loaded.ui_scale * 4 / 5).clamp(70, 130);
             loaded.ui_scale_rebased = true;
+        }
+        if !loaded.context_rebased {
+            // Only a context nobody touched: one someone chose stays theirs.
+            let rt = &mut loaded.runtime;
+            if rt.context_length == OLD_DEFAULT_CONTEXT {
+                rt.context_length = DEFAULT_CONTEXT;
+            }
+            if rt.ollama_context == OLD_DEFAULT_CONTEXT {
+                rt.ollama_context = DEFAULT_CONTEXT;
+            }
+            loaded.context_rebased = true;
         }
         // Pin here rather than at the call site: every way into the app reads
         // settings, and only one of them would remember to do this.
@@ -810,6 +889,25 @@ mod tests {
         assert_eq!(back.theme, Theme::Dark);
         assert_eq!(back.idle_minutes, 5);
         assert_eq!(back.chat.unwrap().model, "m");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_untouched_old_context_is_raised_once() {
+        let dir = tmpdir("context");
+        let old = r#"{"runtime":{"context_length":8192,"ollama_context":16384}}"#;
+        std::fs::write(Settings::path(&dir), old).unwrap();
+        let back = Settings::load(&dir);
+        assert_eq!(back.runtime.context_length, DEFAULT_CONTEXT);
+        assert_eq!(back.runtime.ollama_context, 16384, "a chosen size stays");
+        assert!(back.context_rebased);
+
+        // Once migrated, choosing 8K again is respected.
+        let mut s = back;
+        s.runtime.context_length = OLD_DEFAULT_CONTEXT;
+        s.save(&dir).unwrap();
+        assert_eq!(Settings::load(&dir).runtime.context_length, OLD_DEFAULT_CONTEXT);
+        assert_eq!(Settings::default().runtime.context_length, DEFAULT_CONTEXT);
         std::fs::remove_dir_all(&dir).ok();
     }
 

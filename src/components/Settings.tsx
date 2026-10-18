@@ -2,6 +2,8 @@ import { useEffect, useState, type ReactNode } from "react";
 import ImportBatches from "./ImportBatches";
 import { rememberImport } from "../lib/imports";
 import ArmedButton from "./ArmedButton";
+import CategoryManager from "./CategoryManager";
+import { onOpenCategoryManager, takeCategoryManagerRequest } from "../lib/categories";
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import { useNoWheel } from "../lib/noWheel";
 import Engine from "./Engine";
@@ -47,22 +49,37 @@ import {
 } from "../lib/dictation";
 
 const THEMES: { value: Theme; label: string }[] = [
-  { value: "auto", label: "Match the system" },
+  { value: "auto", label: "System" },
   { value: "dark", label: "Dark" },
   { value: "ember", label: "Ember" },
   { value: "ink", label: "Ink" },
+  { value: "purpura", label: "Purpura" },
+  { value: "volcanic", label: "Volcanic rock" },
   { value: "slate", label: "Slate" },
+  { value: "conifer", label: "Coniferous forest" },
   { value: "light", label: "Light" },
   { value: "paper", label: "Paper" },
 ];
 
+const STANCES: { value: S["chat_stance"]; label: string }[] = [
+  { value: "neutral", label: "Default" },
+  { value: "challenge", label: "Push back" },
+  // Renamed in the interface only. The stored value stays "organize" — it is
+  // in everyone's settings file already.
+  { value: "organize", label: "Lay it out" },
+  { value: "connect", label: "Connect" },
+];
+
 type Category =
-  | "appearance"
   | "conversation"
+  | "appearance"
+  | "layout"
   | "voice"
   | "engine"
-  | "writing"
-  | "import"
+  | "make"
+  | "categories"
+  | "files"
+  | "general"
   | "about";
 
 /**
@@ -84,7 +101,24 @@ export default function Settings() {
   const [redigesting, setRedigesting] = useState(false);
   const [redigestNote, setRedigestNote] = useState<string | null>(null);
   const [dirError, setDirError] = useState("");
+  // The rail's category picker sends the person here for New and Edit. Each
+  // request opens the table fresh, so Edit never finds a stale add row.
   const [category, setCategory] = useState<Category>("conversation");
+  const [catOpen, setCatOpen] = useState({ adding: false, n: 0 });
+  useEffect(() => {
+    const open = (adding: boolean) => {
+      setCategory("categories");
+      setCatOpen((o) => ({ adding, n: o.n + 1 }));
+    };
+    // A request made before this pane mounted — the usual case, since the app
+    // switches here in answer to it.
+    const pending = takeCategoryManagerRequest();
+    if (pending) open(pending.adding);
+    return onOpenCategoryManager((adding) => {
+      takeCategoryManagerRequest();
+      open(adding);
+    });
+  }, []);
   /** A document being read in from the Import page, and how it went. */
   const [importing, setImporting] = useState(false);
   const [importNote, setImportNote] = useState<string | null>(null);
@@ -116,6 +150,8 @@ export default function Settings() {
   const [voices, setVoices] = useState<VoiceEntry[] | null>(null);
   /** The voice being downloaded right now, so its own row can say so. */
   const [busyVoice, setBusyVoice] = useState<string | null>(null);
+  /** The voice whose sample is playing, so its button can say so. */
+  const [previewing, setPreviewing] = useState<string | null>(null);
   const [server, setServer] = useState<EmbeddedStatus | null>(null);
   const [fetching, setFetching] = useState<{ what: string; received: number; total: number } | null>(
     null,
@@ -176,7 +212,7 @@ export default function Settings() {
     try {
       const id = await learnDocument(picked);
       rememberImport(picked.split(/[\\/]/).pop() ?? "a document", [id]);
-      setImportNote("Imported. It is with the conversations in this folder, waiting to be read.");
+      setImportNote("Imported. It waits in this folder's conversations until you press Read.");
     } catch (e) {
       setImportNote(String(e));
     } finally {
@@ -186,67 +222,77 @@ export default function Settings() {
 
   if (!s) return <div className="pane-inner" />;
 
-  const themeLabel = THEMES.find((t) => t.value === s.theme)!.label;
   const voiceLabel = s.call_mode
-    ? "call mode"
+    ? "Call mode"
     : s.voice === "off"
-      ? "silent"
+      ? "Silent"
       : s.voice === "neural"
-        ? "downloaded voice"
-        : "system voice";
+        ? "Downloaded"
+        : "System";
 
-  // Sorted core-first, the way the app is used: the conversation and how it
-  // answers, then how it looks, then the voice, then what runs it, then the
-  // files it writes, then what it reads in, then the standing note on AI.
+  // Core first: how the model answers, then how the app looks and is laid
+  // out, then voice, then what runs the model, then what the app writes and
+  // reads in, then the odds and ends, then the standing note on AI.
   const CATEGORIES: { id: Category; title: string; summary: string | null; blurb: string }[] = [
     {
       id: "conversation",
       title: "Conversation",
-      summary:
-        s.chat_stance === "challenge"
-          ? "pushes back"
-          : s.chat_stance === "organize"
-            ? "lays it out"
-            : s.chat_stance === "connect"
-              ? "makes connections"
-              : "default",
-      blurb: "How the model answers, what it remembers, and how a session ends.",
+      summary: STANCES.find((x) => x.value === s.chat_stance)?.label ?? null,
+      blurb: "How the model answers, and when a conversation ends.",
     },
     {
       id: "appearance",
       title: "Appearance",
-      summary: themeLabel,
-      blurb: "Theme, accent, type size, the map, and the conversations rail.",
+      summary: THEMES.find((t) => t.value === s.theme)!.label,
+      blurb: "Colours and size.",
+    },
+    {
+      id: "layout",
+      title: "Layout",
+      summary: null,
+      blurb: "The conversations rail and the map.",
     },
     {
       id: "voice",
       title: "Voice & dictation",
       summary: voiceLabel,
-      blurb: "Speech in and speech out: call mode, dictation, and the voice that reads replies.",
+      blurb: "Replies read aloud, and speech typed for you.",
     },
     {
       id: "engine",
-      title: "Models & engine",
-      summary: server?.server_ready ? server.server_build ?? "ready" : "none installed",
-      blurb: "The models the app talks to, and the engine that runs one on this machine.",
+      title: "Engine",
+      summary: server?.server_ready ? server.server_build ?? "Installed" : "Not installed",
+      blurb: "What runs a model on this computer.",
     },
     {
-      id: "writing",
-      title: "Writing & files",
-      summary: `${s.presets.length} instructions`,
-      blurb: "The Make buttons, and where your Markdown copies are kept.",
+      id: "make",
+      title: "Make",
+      summary: `${s.presets.length} button${s.presets.length === 1 ? "" : "s"}`,
+      blurb: "Buttons on the Make page. Each sends its instruction to the model with the current folder.",
     },
     {
-      id: "import",
-      title: "Import",
-      summary: importing ? "reading…" : "documents",
-      blurb: "Read a finished document back into ideas.",
+      id: "categories",
+      title: "Categories",
+      summary: null,
+      blurb: "What your talks are filed under. The model only files a talk under one of these.",
+    },
+    {
+      id: "files",
+      title: "Files & import",
+      summary: importing ? "Importing…" : null,
+      blurb: "Where transcripts are saved, and documents brought in.",
+    },
+    {
+      id: "general",
+      title: "General",
+      summary: null,
+      blurb: "The helper, hints, and diagnostics.",
     },
     {
       id: "about",
       title: "How this app uses AI",
       summary: null,
-      blurb: "What leaves this machine, and what never does.",
+      blurb: "What the model does, and what leaves this computer.",
     },
   ];
   const active = CATEGORIES.find((c) => c.id === category) ?? CATEGORIES[0];
@@ -275,19 +321,105 @@ export default function Settings() {
         </header>
         {error && <p className="error">{error}</p>}
 
+        {category === "conversation" && (
+          <>
+            <SetRow
+              name="Language"
+              desc="What the model replies in and what new notes and ideas are written in. Past ideas are not rewritten."
+            >
+              <Seg
+                value={s.language}
+                options={LANGUAGES}
+                onChange={(v) => {
+                  // Nothing already read gets rewritten on its own — the switch
+                  // changes what happens from here forward, and whether to go
+                  // back and redo the rest is a real question, not a side
+                  // effect of picking a language.
+                  const was = s.language;
+                  void update({ language: v }).then(() => {
+                    if (v !== was)
+                      setOfferRedigest(LANGUAGES.find((l) => l.value === v)?.label ?? "");
+                  });
+                }}
+              />
+            </SetRow>
+
+            <Section>Replies</Section>
+            <SetRow
+              name="Stance"
+              desc="Push back: looks for the weak spot in what you said. Lay it out: sorts and clarifies without arguing. Connect: says how it relates to other things you've said. Default: just answers."
+            >
+              <Seg
+                value={s.chat_stance}
+                options={STANCES}
+                onChange={(v) => void update({ chat_stance: v })}
+              />
+            </SetRow>
+            <SetRow
+              name="Also"
+              desc="Extra instructions on top of the stance. Each is a fixed line of text sent to the model."
+            >
+              <div className="choice wrap">
+                {ANSWER_STYLES.map((st) => {
+                  const on = (s.answer_styles ?? []).includes(st.id);
+                  return (
+                    <button
+                      key={st.id}
+                      type="button"
+                      className={on ? "choice-btn on" : "choice-btn"}
+                      data-tip={st.hint}
+                      aria-pressed={on}
+                      onClick={() =>
+                        void update({
+                          answer_styles: on
+                            ? (s.answer_styles ?? []).filter((x) => x !== st.id)
+                            : [...(s.answer_styles ?? []), st.id],
+                        })
+                      }
+                    >
+                      {st.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </SetRow>
+            <SwitchRow
+              name="Recall earlier ideas"
+              desc="Sends the titles of your closest recorded ideas with each message, so replies can link to them. Only titles, never quotes or transcripts."
+              on={s.recall}
+              onChange={(v) => void update({ recall: v })}
+            />
+
+            <Section>Ending</Section>
+            <SwitchRow
+              name="File when quiet"
+              desc="Done always files a conversation. With this on, it also files itself after a stretch of silence."
+              on={s.auto_file}
+              onChange={(v) => void update({ auto_file: v })}
+            />
+            {s.auto_file && (
+              <SetRow name="Quiet for">
+                <Seg
+                  value={s.idle_minutes}
+                  options={[
+                    { value: 10, label: "10 min" },
+                    { value: 30, label: "30 min" },
+                    { value: 60, label: "1 hr" },
+                    { value: 120, label: "2 hr" },
+                  ]}
+                  onChange={(v) => void update({ idle_minutes: v })}
+                />
+              </SetRow>
+            )}
+          </>
+        )}
+
         {category === "appearance" && (
           <>
-            <Section>Look</Section>
-            <SwitchRow
-              name="Explanations on the page"
-              desc="Show each explanation on the page, as a line under the setting it belongs to. Leave this off and the words wait under the small ? beside each name — the page stays controls, and nothing is lost."
-              on={s.show_explanations}
-              onChange={(v) => void update({ show_explanations: v })}
-            />
-            <SetRow name="Theme" desc="The colours the whole app is drawn in. Pick one and it applies straight away; “Match the system” follows whatever your computer is set to, light or dark.">
+            <SetRow name="Theme" desc="System follows your computer's light or dark setting.">
               <Seg value={s.theme} options={THEMES} onChange={(v) => void update({ theme: v })} />
             </SetRow>
-            <SetRow name="Accent" desc="The one bright colour used for links, highlights, the chosen model, and the line under a selected row. “Theme default” keeps whatever the theme already uses.">
+            <SetRow name="Accent" desc="The highlight colour for links, selections and the current model.">
               <div className="row accent-row">
                 {ACCENTS.map((a) => (
                   <button
@@ -301,7 +433,7 @@ export default function Settings() {
                 ))}
               </div>
             </SetRow>
-            <SetRow name="Interface size" desc="Makes everything bigger or smaller at once — text, buttons and the gaps between them — so the layout keeps its proportions instead of breaking. Drag the slider and the change lands when you let go.">
+            <SetRow name="Interface size" desc="Scales text and controls together. Applies when you let go.">
               <div className="row scale-row">
                 <input
                   ref={scaleRef}
@@ -335,179 +467,51 @@ export default function Settings() {
                 )}
               </div>
             </SetRow>
+          </>
+        )}
 
-            <Section>The map</Section>
+        {category === "layout" && (
+          <>
+            <Section>Conversations rail</Section>
+            {/* Nothing to choose in Simple, which has no side panels. */}
+            {s.layout !== "simple" && (
+              <SetRow name="Side" desc="Which side the rail sits on in the Tryptich layout. Make takes the other.">
+                <Seg
+                  value={s.advanced_swap}
+                  options={[
+                    { value: true, label: "Left" },
+                    { value: false, label: "Right" },
+                  ]}
+                  onChange={(v) => void update({ advanced_swap: v })}
+                />
+              </SetRow>
+            )}
+            <SetRow name="Recently opened" desc="How many recent conversations to list at the top of the rail.">
+              <Seg
+                value={s.rail_recent_count}
+                options={[
+                  { value: 0, label: "Off" },
+                  { value: 5, label: "5" },
+                  { value: 8, label: "8" },
+                  { value: 15, label: "15" },
+                  { value: 25, label: "25" },
+                ]}
+                onChange={(v) => void update({ rail_recent_count: v })}
+              />
+            </SetRow>
             <SwitchRow
-              name="Lock node positions"
-              desc="On, the map stays exactly as it is drawn. Off, you can drag a node out of the way and it stays where you put it. Clicking a node still opens it either way."
-              on={s.map_lock_nodes}
-              onChange={(v) => void update({ map_lock_nodes: v })}
-            />
-
-            <Section>The conversations rail</Section>
-            <SwitchRow
-              name="Show categories as words"
-              desc="How a conversation's category shows in the rail. On, it is the word itself; off, it is a small coloured dot and the word appears when you hover. Either way it is the colour the map paints the group with."
+              name="Categories as words"
+              desc="Off shows a coloured dot instead, with the word on hover."
               on={catInRows}
               onChange={setCategoriesInRows}
             />
 
-            {/* Nothing to choose in Simple, which has no side panels — the
-                heading goes with the row. */}
-            {s.layout !== "simple" && (
-              <>
-                <Section>Layout</Section>
-                <SetRow name="Conversations side" desc="In the Tryptich layout, which side the list of conversations sits on. Make takes the other side, and the thinking stays in the middle where you can see it.">
-                  <Seg
-                    value={s.advanced_swap}
-                    options={[
-                      { value: false, label: "Right" },
-                      { value: true, label: "Left" },
-                    ]}
-                    onChange={(v) => void update({ advanced_swap: v })}
-                  />
-                </SetRow>
-              </>
-            )}
-          </>
-        )}
-
-        {category === "conversation" && (
-          <>
-            <Section>Language</Section>
-            <SetRow
-              name="Language"
-              desc="What the model replies in, and what your notes, titles and ideas are written in from here on. Changing it rewrites nothing already recorded — afterwards the app offers to re-read old conversations if you want everything in the new language."
-            >
-              <Seg
-                value={s.language}
-                options={LANGUAGES}
-                onChange={(v) => {
-                  // Nothing already read gets rewritten on its own — the switch
-                  // changes what happens from here forward, and whether to go
-                  // back and redo the rest is a real question, not a side
-                  // effect of picking a language.
-                  const was = s.language;
-                  void update({ language: v }).then(() => {
-                    if (v !== was)
-                      setOfferRedigest(LANGUAGES.find((l) => l.value === v)?.label ?? "");
-                  });
-                }}
-              />
-            </SetRow>
-
-            <Section>How it responds</Section>
-            <SetRow
-              name="Stance"
-              desc="How the model treats what you say. “Push back” argues the substance, testing a thought by looking for its weak part. “Lay it out” sorts and clarifies without disagreeing. “Just make the connections” leaves the point alone and says how it relates to other things said or recorded. The default does none of that, and simply answers. It also shapes what the margin notes on an idea tend to say."
-            >
-              <Seg
-                value={s.chat_stance}
-                options={[
-                  { value: "neutral", label: "Default" },
-                  { value: "challenge", label: "Push back" },
-                  // Renamed in the interface only. The stored value stays
-                  // "organize" — it is in everyone's settings file already.
-                  { value: "organize", label: "Lay it out" },
-                  { value: "connect", label: "Just make the connections" },
-                ]}
-                onChange={(v) => void update({ chat_stance: v })}
-              />
-            </SetRow>
-            <SetRow name="Also answer" desc="Extra instructions added on top of the stance above. Pick as many as you like; each one is a single fixed line handed to the model, never anything built from what you said.">
-              <div className="choice wrap">
-                {ANSWER_STYLES.map((st) => {
-                  const on = (s.answer_styles ?? []).includes(st.id);
-                  return (
-                    <button
-                      key={st.id}
-                      type="button"
-                      className={on ? "choice-btn on" : "choice-btn"}
-                      data-tip={st.hint}
-                      aria-pressed={on}
-                      onClick={() =>
-                        void update({
-                          answer_styles: on
-                            ? (s.answer_styles ?? []).filter((x) => x !== st.id)
-                            : [...(s.answer_styles ?? []), st.id],
-                        })
-                      }
-                    >
-                      {st.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </SetRow>
-
-            <Section>Memory</Section>
+            <Section>Map</Section>
             <SwitchRow
-              name="Recall earlier ideas"
-              desc="With this on, every message also carries the titles of the ideas already recorded in this folder that are closest to what you just said, so a reply can point out how the two connect. Titles only — never claims, quotes or transcripts. Turn it off and even those stop leaving."
-              on={s.recall}
-              onChange={(v) => void update({ recall: v })}
-            />
-
-            <Section>Replies</Section>
-            <SwitchRow
-              name="Generation timing"
-              desc="A small line under each reply saying where the time went: choosing which earlier ideas to recall, the model reading the prompt, and the model writing."
-              on={s.show_timing}
-              onChange={(v) => void update({ show_timing: v })}
-            />
-            <SwitchRow
-              name="Quick suggestions"
-              desc="Every second new chat, one question appears under the call button offering a quick change to how the AI behaves — like having it push back, or keep its replies brief. It is how most people find these settings; this turns the offer off."
-              on={s.quick_tune}
-              onChange={(v) => void update({ quick_tune: v })}
-            />
-
-            <Section>The helper</Section>
-            <SwitchRow
-              name="Bubik"
-              desc="The little tree at the top left. He answers questions, does small jobs in the app when you press his cards, and pops out after big moments like an import. Turn him off and he stays out of the way."
-              on={s.helper !== false}
-              onChange={(v) => void update({ helper: v })}
-            />
-            {/* Only meaningful while Bubik is on: nothing else makes a talk
-                with him for the digest to read. */}
-            {s.helper !== false && (
-              <SwitchRow
-                name="Read talks with Bubik"
-                desc="The digest reads your conversations for ideas. With this on it reads your talks with Bubik too; with it off they stay out, because talking to the helper is not quite the same as thinking something through yourself."
-                on={s.digest_talks}
-                onChange={(v) => void update({ digest_talks: v })}
-              />
-            )}
-
-            <Section>Ending a session</Section>
-            <SwitchRow
-              name="File automatically when quiet"
-              desc="A conversation files itself when you press Done. With this on it also files after a stretch of silence — handy if you wander off mid-thought, though it does mean a conversation can end before you meant it to."
-              on={s.auto_file}
-              onChange={(v) => void update({ auto_file: v })}
-            />
-            {s.auto_file && (
-              <SetRow name="Quiet for" desc="How long the app waits with nothing said before it files the conversation on its own.">
-                <Seg
-                  value={s.idle_minutes}
-                  options={[
-                    { value: 10, label: "10 min" },
-                    { value: 30, label: "30 min" },
-                    { value: 60, label: "1 hr" },
-                    { value: 120, label: "2 hr" },
-                  ]}
-                  onChange={(v) => void update({ idle_minutes: v })}
-                />
-              </SetRow>
-            )}
-
-            <Section>Startup</Section>
-            <SwitchRow
-              name="Say when the app closed unexpectedly"
-              desc="If the app is killed or crashes, the next launch says so and offers to open the folder where every conversation is kept as a plain file. Turn this off and it stays quiet. Nothing about what is saved changes either way."
-              on={s.show_crash_notice !== false}
-              onChange={(v) => void update({ show_crash_notice: v })}
+              name="Lock node positions"
+              desc="Off lets you drag nodes around. Clicking still opens them."
+              on={s.map_lock_nodes}
+              onChange={(v) => void update({ map_lock_nodes: v })}
             />
           </>
         )}
@@ -515,12 +519,15 @@ export default function Settings() {
         {category === "voice" && (
           <>
             <Section>Replies aloud</Section>
-            <SetRow name="Voice" desc="Which voice reads replies aloud. “This machine” uses the voice already set up on your computer and downloads nothing; a downloaded voice sounds more natural and works offline. Download one below.">
+            <SetRow
+              name="Voice"
+              desc="System uses your computer's built-in voice. A downloaded voice sounds more natural and works offline."
+            >
               <Seg
                 value={s.voice}
                 options={[
                   { value: "off", label: "Silent" },
-                  { value: "system", label: "This machine" },
+                  { value: "system", label: "System" },
                   { value: "neural", label: "Downloaded", disabled: !(voices ?? []).some((v) => v.installed) },
                 ]}
                 onChange={(v) => void update({ voice: v })}
@@ -531,7 +538,7 @@ export default function Settings() {
             {s.call_mode && (
               <SetRow
                 name="Pause before sending"
-                desc="In a call, how long the app waits after you stop talking before it sends what you said. Thinking out loud has pauses in it, so a little room helps. At zero nothing sends itself — what you said waits for Send."
+                desc="In a call, how long after you stop talking before it sends. At zero, nothing sends until you press Send."
               >
                 <div className="row scale-row">
                   <input
@@ -554,10 +561,6 @@ export default function Settings() {
             )}
 
             <Section>Voices</Section>
-            <p className="set-desc" style={{ marginBottom: "0.7rem" }}>
-              A downloaded voice sounds more natural than your computer's own and works with no
-              network. Download any of these, then choose one above.
-            </p>
             {(voices ?? []).map((v) => {
               const selected = s.voice_id === v.id;
               const busyHere = busyVoice === v.id;
@@ -571,7 +574,7 @@ export default function Settings() {
                     type="button"
                     className="voice-pick"
                     disabled={!v.installed}
-                    data-tip={v.installed ? "Read replies in this voice" : "Download it first"}
+                    data-tip={v.installed ? "Use this voice" : "Download it first"}
                     onClick={() => void update({ voice_id: v.id })}
                   >
                     <span className="voice-name">{v.name}</span>
@@ -580,63 +583,78 @@ export default function Settings() {
                       {selected ? " · in use" : ""}
                     </span>
                   </button>
-                  {!v.installed && (
+                  <div className="voice-actions">
+                    {/* A recorded sample (examples/voice-previews.rs), so a
+                        voice can be heard before it is downloaded. */}
                     <button
-                      className={busyHere ? "btn busy" : "btn"}
-                      disabled={busyVoice !== null}
+                      className="btn"
+                      disabled={previewing !== null}
+                      data-tip="Hear a sample of this voice"
                       onClick={() => {
-                        setBusyVoice(v.id);
-                        setError(null);
-                        installVoice(v.id)
-                          .then(() => voiceList().then(setVoices))
-                          .catch((e) => setError(String(e)))
-                          .finally(() => setBusyVoice(null));
+                        setPreviewing(v.id);
+                        const a = new Audio(`/voices/${v.id}.wav`);
+                        a.onended = a.onerror = () => setPreviewing(null);
+                        a.play().catch(() => setPreviewing(null));
                       }}
                     >
-                      {busyHere && <span className="spinner" aria-hidden="true" />}
-                      {busyHere
-                        ? pct !== null
-                          ? `Downloading… ${pct}%`
-                          : "Downloading…"
-                        : "Download"}
+                      {previewing === v.id ? "Playing…" : "Preview"}
                     </button>
-                  )}
+                    {!v.installed && (
+                      <button
+                        className={busyHere ? "btn busy" : "btn"}
+                        disabled={busyVoice !== null}
+                        onClick={() => {
+                          setBusyVoice(v.id);
+                          setError(null);
+                          installVoice(v.id)
+                            .then(() => voiceList().then(setVoices))
+                            .catch((e) => setError(String(e)))
+                            .finally(() => setBusyVoice(null));
+                        }}
+                      >
+                        {busyHere && <span className="spinner" aria-hidden="true" />}
+                        {busyHere
+                          ? pct !== null
+                            ? `Downloading… ${pct}%`
+                            : "Downloading…"
+                          : "Download"}
+                      </button>
+                    )}
+                  </div>
                 </div>
               );
             })}
-            {voices === null && <p className="blurb">Reading the list of voices…</p>}
+            {voices === null && <p className="blurb">Loading voices…</p>}
+            {voices?.length === 0 && <p className="blurb">No voices available.</p>}
 
             <Section>Dictation</Section>
-            {speech?.installed ? (
-              <p className="blurb">Installed, runs on the CPU.</p>
-            ) : downloading ? (
-              <p className="blurb">
-                Downloading… {Math.round((downloading.received / (downloading.total || 1)) * 100)}%
-              </p>
-            ) : (
-              <>
-                <p className="blurb">About {speech?.mb ?? 488}MB, once, offline.</p>
+            <SetRow
+              name="Speech model"
+              desc="Turns what you say into text, on this computer. Runs on the CPU, works offline."
+            >
+              {speech?.installed ? (
+                <span className="set-desc">Installed</span>
+              ) : downloading ? (
+                <span className="set-desc">
+                  Downloading… {Math.round((downloading.received / (downloading.total || 1)) * 100)}%
+                </span>
+              ) : (
                 <button className="btn" onClick={() => void downloadSpeechModel()}>
-                  Download the speech model
+                  Download · {speech?.mb ?? 488}MB
                 </button>
-              </>
-            )}
+              )}
+            </SetRow>
           </>
         )}
 
         {category === "engine" && (
-          <>
-            <Section>The engine</Section>
-            <Engine onChanged={() => void embeddedStatus().then(setServer).catch(() => {})} />
-          </>
+          <Engine onChanged={() => void embeddedStatus().then(setServer).catch(() => {})} />
         )}
 
-        {category === "writing" && (
+        {category === "categories" && <CategoryManager key={catOpen.n} startAdding={catOpen.adding} />}
+
+        {category === "make" && (
           <>
-            <Section>Make instructions</Section>
-            <p className="set-desc" style={{ marginBottom: "0.7rem" }}>
-              Each Make button sends the wording below, with the folder in front of the model.
-            </p>
             {s.presets.map((preset, i) => (
               <div key={preset.id} className="preset">
                 {/* The name and its way out on one line. "Remove" was a
@@ -644,27 +662,27 @@ export default function Settings() {
                     weight as everything else on the page — the largest thing
                     in the block was the one that destroys it. */}
                 <div className="preset-top">
-                <input
-                  className="field preset-name"
-                  value={preset.name}
-                  onChange={(e) => {
-                    const presets = [...s.presets];
-                    presets[i] = { ...preset, name: e.target.value };
-                    setS({ ...s, presets });
-                  }}
-                  onBlur={() => void update({ presets: s.presets })}
-                />
-                <ArmedButton
-                  tip={`Remove “${preset.name}”`}
-                  danger
-                  onFire={() => {
-                    const presets = s.presets.filter((x) => x.id !== preset.id);
-                    setS({ ...s, presets });
-                    void update({ presets });
-                  }}
-                >
-                  <IconTrash />
-                </ArmedButton>
+                  <input
+                    className="field preset-name"
+                    value={preset.name}
+                    onChange={(e) => {
+                      const presets = [...s.presets];
+                      presets[i] = { ...preset, name: e.target.value };
+                      setS({ ...s, presets });
+                    }}
+                    onBlur={() => void update({ presets: s.presets })}
+                  />
+                  <ArmedButton
+                    tip={`Remove “${preset.name}”`}
+                    danger
+                    onFire={() => {
+                      const presets = s.presets.filter((x) => x.id !== preset.id);
+                      setS({ ...s, presets });
+                      void update({ presets });
+                    }}
+                  >
+                    <IconTrash />
+                  </ArmedButton>
                 </div>
                 <textarea
                   className="field preset-prompt"
@@ -708,53 +726,107 @@ export default function Settings() {
                 className="btn"
                 onClick={() => resetPresets().then(setS).catch((e) => setError(String(e)))}
               >
-                Put them all back
+                Restore defaults
               </button>
-              <span className="set-desc">
-                Restores the instructions the app ships with. Anything you wrote yourself is kept.
-              </span>
+              <span className="set-desc">Brings back the built-in buttons. Yours are kept.</span>
             </div>
+          </>
+        )}
 
+        {category === "files" && (
+          <>
             <Section>Transcripts</Section>
             <SetRow
               name="Markdown folder"
-              desc="Every conversation is also written out as a plain Markdown file, so the record is yours and outlives this app. This is the folder those copies go in; the default sits inside the app's own data folder, or choose anywhere you like."
+              desc="Every conversation is also saved here as a plain Markdown file, so you keep it even without this app."
             >
               <div className="path-col">
                 <p className="path">{dir}</p>
                 {dirError && <p className="blurb warn">{dirError}</p>}
                 <div className="row">
                   <button className="btn" onClick={() => void chooseDir()}>
-                    Choose a folder
+                    Choose…
                   </button>
                   <button className="btn" onClick={() => void useDefaultDir()}>
-                    Back to the default
+                    Use default
                   </button>
                 </div>
               </div>
             </SetRow>
-          </>
-        )}
 
-        {category === "import" && (
-          <>
-            <Section>Import a document</Section>
+            <Section>Import</Section>
             <SetRow
-              name="Read a finished document"
-              desc="Bring in a finished piece of writing — notes, an essay, a PDF. It is filed in the current folder as if it were a conversation, then read for ideas like any other."
+              name="Import a document"
+              desc="Notes, an essay or a PDF. It is added to the current folder like a conversation, then read for ideas."
             >
               <button className="btn" disabled={importing} onClick={() => void importDocument()}>
                 {importing && <span className="spinner" aria-hidden="true" />}
-                {importing ? "Reading the document…" : "Choose a file…"}
+                {importing ? "Reading…" : "Choose…"}
               </button>
             </SetRow>
             {importNote && <p className="blurb">{importNote}</p>}
-            <Section>Past imports</Section>
-            <p className="set-desc" style={{ marginBottom: "0.7rem" }}>
-              Each import is remembered on its own, so one export can be moved into a folder of its
-              own long after it came in.
-            </p>
+            <Section hint="Each import is its own batch, so you can move it to another folder later.">
+              Past imports
+            </Section>
             <ImportBatches />
+          </>
+        )}
+
+        {category === "general" && (
+          <>
+            <Section>Helper</Section>
+            <SwitchRow
+              name="Bubik"
+              desc="The tree at the top left. Answers questions and does small jobs in the app."
+              on={s.helper !== false}
+              onChange={(v) => void update({ helper: v })}
+            />
+            {s.helper !== false && (
+              <SwitchRow
+                name="Bubik asks first"
+                desc="Sometimes, when you open him, he starts with a question about one of your ideas."
+                on={s.helper_asks_first !== false}
+                onChange={(v) => void update({ helper_asks_first: v })}
+              />
+            )}
+            {/* Only meaningful while Bubik is on: nothing else makes a talk
+                with him for the digest to read. */}
+            {s.helper !== false && (
+              <SwitchRow
+                name="Read talks with Bubik for ideas"
+                desc="Off keeps chats with the helper out of the digest."
+                on={s.digest_talks}
+                onChange={(v) => void update({ digest_talks: v })}
+              />
+            )}
+
+            <Section>Hints</Section>
+            <SwitchRow
+              name="Show explanations"
+              desc="Show these descriptions under each setting instead of behind the ?."
+              on={s.show_explanations}
+              onChange={(v) => void update({ show_explanations: v })}
+            />
+            <SwitchRow
+              name="Quick suggestions"
+              desc="Every other new chat, offer one quick change to how the model replies."
+              on={s.quick_tune}
+              onChange={(v) => void update({ quick_tune: v })}
+            />
+
+            <Section>Diagnostics</Section>
+            <SwitchRow
+              name="Reply timing"
+              desc="A line under each reply showing time spent on recall, reading the prompt, and writing."
+              on={s.show_timing}
+              onChange={(v) => void update({ show_timing: v })}
+            />
+            <SwitchRow
+              name="Crash notice"
+              desc="After a crash, say so on the next launch and offer to open the transcripts folder."
+              on={s.show_crash_notice !== false}
+              onChange={(v) => void update({ show_crash_notice: v })}
+            />
           </>
         )}
 
@@ -764,23 +836,23 @@ export default function Settings() {
                 through something that matters deserves to know what is machine-made
                 without going looking for it. */}
             <ul className="plain-list">
-              <li>Ideas are recorded by a model taking notes. It can misread, so every idea links back to the exact words it came from.</li>
-              <li>An idea the model cannot quote is discarded rather than shown. The Ideas page reports how often that happens.</li>
-              <li>Notes in the margin are the model's, marked <b>AI</b>, and never become recorded ideas.</li>
-              <li>The chat runs on one of a few fixed instructions, chosen in <i>Conversation</i> — arguing the substance, organizing it without arguing, or leaving it alone and drawing the connections around it — the same one every time regardless of model. Nothing about this app or its extraction is added.</li>
-              <li>With Recall on, the chat is also handed the <i>titles</i> of ideas already recorded in the folder you are in. Nothing else of yours reaches it, and turning Recall off removes even that.</li>
-              <li>Nothing leaves this machine unless a remote model is chosen in Models.</li>
+              <li>Ideas are pulled out by a model. It can misread, so every idea links to the exact words it came from.</li>
+              <li>If the model can't quote where an idea came from, the idea is dropped. The Ideas page shows how often.</li>
+              <li>Margin notes are the model's, marked <b>AI</b>. They never become ideas.</li>
+              <li>The chat gets one fixed instruction, set by the stance in <i>Conversation</i>. It is the same for every model. The app adds nothing else.</li>
+              <li>With Recall on, the chat also gets the <i>titles</i> of ideas in the current folder. Nothing else of yours.</li>
+              <li>Nothing leaves this computer unless you choose a cloud model.</li>
             </ul>
           </>
         )}
 
-        {redigesting && <p className="blurb">Queuing conversations to be read again…</p>}
+        {redigesting && <p className="blurb">Queuing conversations…</p>}
         {redigestNote && <p className="blurb">{redigestNote}</p>}
       </div>
 
       {offerRedigest && (
         <Confirm
-          title={`Queue everything to be read again in ${offerRedigest}? Ideas already recorded keep the language they were written in — only conversations you re-read from now on come out in ${offerRedigest}. Nothing is read until you press Read.`}
+          title={`Queue all conversations to be read again in ${offerRedigest}? Existing ideas stay as they are. Nothing runs until you press Read.`}
           onCancel={() => setOfferRedigest(null)}
           onConfirm={() => {
             setOfferRedigest(null);
@@ -790,8 +862,8 @@ export default function Settings() {
               .then((n) =>
                 setRedigestNote(
                   n > 0
-                    ? `Queued ${n} conversation${n === 1 ? "" : "s"} to be read again in ${offerRedigest}. Press Read to start.`
-                    : "Nothing to queue yet.",
+                    ? `Queued ${n} conversation${n === 1 ? "" : "s"}. Press Read to start.`
+                    : "Nothing to queue.",
                 ),
               )
               .catch((e) => setRedigestNote(String(e)))
@@ -802,6 +874,7 @@ export default function Settings() {
     </div>
   );
 }
+
 
 /** One setting: what it is on the left, its control on the right. What it does
  *  sits under the ? beside the name — on the page instead, when explanations

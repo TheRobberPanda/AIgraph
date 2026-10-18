@@ -17,10 +17,16 @@ Modules are the pipeline stages; each holds an invariant. Order matters.
                    verbatim or dropped. `verify.rs`, `clash.rs`, `prompt.rs`,
                    `paragraphs.rs`, `replies.rs`, `closing.rs`, `answer.rs`,
                    `style.rs`, `deepen.rs`.
-- `reconcile/`   — new idea vs. change to existing one. Under-merge, never
-                   over-merge. `prompt.rs`.
-- `embed/`       — local vectors for shortlisting and layout; never leaves the
-                   machine.
+- `reconcile/`   — two-judge engine: `recall.rs` shortlists candidates (cosine +
+                   topic-free keyword + recent); judge 1 is the language model,
+                   one pair at a time (`prompt.rs`); judge 2 a local NLI model
+                   (`embed/nli.rs`). `policy.rs` turns votes into auto / human
+                   review / nothing. Under-merge, never over-merge. Merges are
+                   undoable (`store` `idea_merges`); uncertain pairs go to the
+                   review queue.
+- `embed/`       — multilingual-e5-small (CPU, `query: ` prefix) + NLI mDeBERTa
+                   fp16, both CPU-only. Local vectors for shortlisting and
+                   layout; never leaves the machine.
 - `store/`       — SQLite + markdown the user owns. `schema.rs`.
 
 ## Other backend modules (`src-tauri/src/`)
@@ -48,7 +54,8 @@ Modules are the pipeline stages; each holds an invariant. Order matters.
 ## Backend tests (`src-tauri/tests/`)
 
 - `chat_purity.rs`   — enforces the chat  unsteered invariant.
-- `reconcile_fixtures.rs` — reconcile behavior with fixtures.
+- `reconcile_fixtures.rs` — live pair-judge cases.
+- `examples/engine_probe.rs` — end-to-end grading, `--engine <pairs.tsv>`.
 - `real_session.rs`, `speech.rs` — unit/round-trip tests.
 - `lmstudio_live.rs`, `openrouter_live.rs` — live-model tests, ignored by default
   (run with `IDEA_GRAPH_MODEL=... cargo test -- --ignored`).
@@ -60,9 +67,10 @@ Modules are the pipeline stages; each holds an invariant. Order matters.
 - `styles.css`     — global styling.
 - `lib/`           — pure/UI helpers and the frontend half of each feature:
   `chat.ts`, `sessions.ts`, `talks.ts`, `ideas.ts`, `categories.ts` (conversation
-  categories), `labels.ts` (tag/category colours),
+  categories; mirrors hidden defaults + added ones, opens the manager), `labels.ts` (tag/category colours),
   `graph.ts`, `similarity.ts` (dedupe/layout), `folders.ts`, `trash.ts`,
   `recent.ts`, `remembered.ts`, `recall.ts` (recall past ideas), `forks.ts`,
+  `minimap.ts` (fork layout),
   `repeats.ts`, `imports.ts`, `import.ts`, `making.ts`, `book.ts`, `document.ts`,
   `outputs.ts`, `compose.ts`, `credits.ts`→(`intake.ts`?), `intake.ts`,
   `definitions.ts`, `views.ts`, `settings.ts`, `format.ts`, `i18n.ts`,
@@ -73,7 +81,8 @@ Modules are the pipeline stages; each holds an invariant. Order matters.
   `Graph.tsx` (the map), `Ideas.tsx` (ideas list), `Make.tsx` (document build),
   `BookWriter.tsx`, `Settings.tsx`, `Models.tsx`, `Engine.tsx`, `Boundary.tsx`
   (session boundary), `ConversationsRail.tsx`, `Source.tsx`, `Chat`→(`Talks`?)
-  `SessionMenu.tsx`, `ForkMap.tsx`, `Fork`→(`Deep.tsx`?/`Resolve.tsx`),
+  `SessionMenu.tsx`, `ForkMap.tsx`, `ForkMinimap.tsx` (the drawn forks),
+  `Fork`→(`Deep.tsx`?/`Resolve.tsx`),
   `Resolve.tsx`, `Deep.tsx` (arguing back/notes), `Call.tsx`, `Mic.tsx`
   (dictation), `SpeakInto.tsx`, `Helper.tsx`, `PromptHelper.tsx`, `Ask.tsx`
   (MCP agent asks), `Agents.tsx`, `Definitions.tsx`, `RoutePicker.tsx`,
@@ -86,7 +95,10 @@ Modules are the pipeline stages; each holds an invariant. Order matters.
   (virtual list), `Markdown.tsx` (render), `Sheet.tsx`, `Outputs.tsx`,
   `FilePanel.tsx`, `Select.tsx`, `Icons.tsx`, `QuickTune.tsx`,
   `PresetPreview.tsx`, `Notice.tsx`, `NoIdeas.tsx`, `RecallHighlight.tsx`,
-  `Addenda.tsx`, `CategoryPicker.tsx`, `ArmedButton.tsx`, `Boundary.tsx`.
+  `Addenda.tsx`, `CategoryPicker.tsx` (rail popover: pick only; New/Edit jump
+  to Settings → Categories), `CategoryManager.tsx` (that table: add, rename,
+  kind/hint, delete; defaults hide via `hidden_categories`, Reset brings them
+  back), `ArmedButton.tsx`, `Boundary.tsx`.
 
 ## Docs & tooling
 

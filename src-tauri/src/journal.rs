@@ -75,7 +75,8 @@ pub struct ForkSpan {
 /// The main conversation followed by every fork, as one list of turns to
 /// file, and where each fork went in it.
 ///
-/// Forks are filed as turns so a digest reads them like anything else said.
+/// Forks are filed as turns so they are kept like anything else said; the
+/// digest reads only the branch that was on screen (see [`main_turns`]).
 pub fn with_forks(messages: &[Message], forks: &[Fork]) -> (Vec<Message>, Vec<ForkSpan>) {
     let mut all = messages.to_vec();
     let mut spans = Vec::with_capacity(forks.len());
@@ -334,6 +335,14 @@ mod tests {
     }
 }
 
+/// The filed turns without their forks: the branch that was on screen, which
+/// is all a digest reads — the others are kept, not mined for ideas twice.
+pub fn main_turns<T: Clone>(mut turns: Vec<T>, spans: &[ForkSpan]) -> Vec<T> {
+    let (main, _) = split_forks(&turns, spans);
+    turns.truncate(main);
+    turns
+}
+
 #[cfg(test)]
 mod fork_tests {
     use super::*;
@@ -360,5 +369,8 @@ mod fork_tests {
         assert_eq!(n, 3);
         assert_eq!(back[1].1[1].content, "then");
         assert_eq!(back[1].0.parent, Some(0));
+        let read = main_turns(all, &spans);
+        assert_eq!(read.len(), 3);
+        assert_eq!(read[2].content, "more");
     }
 }

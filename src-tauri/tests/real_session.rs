@@ -73,13 +73,6 @@ async fn extracts_ideas_from_a_real_archived_session() {
             i.located.matched_text,
             if i.located.normalized_match { "  [normalized match]" } else { "" }
         );
-        for n in &i.raw.notes {
-            let mark = match n.kind {
-                aigraph_lib::llm::types::NoteKind::Supports => "+",
-                aigraph_lib::llm::types::NoteKind::Questions => "?",
-            };
-            eprintln!("  {mark} {}", n.text);
-        }
     }
     for r in &out.rejected {
         eprintln!("\n✗ DROPPED ({:?}) {:?}", r.reason, r.raw.quote);

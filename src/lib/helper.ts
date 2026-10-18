@@ -25,7 +25,7 @@ import {
   setSessionCategory,
   type LocalKind,
 } from "./chat";
-import { knownCategories, setCategory, singleWord, categories } from "./categories";
+import { knownCategories, renameCategoryEverywhere, setCategory, singleWord, categories } from "./categories";
 import { editDefinition, listDefinitions, removeDefinition, setDefinitionArchived } from "./definitions";
 import { pickAndExport, pickAndImport } from "./intake";
 import {
@@ -416,7 +416,7 @@ the rail → Rename, Continue, Read it again, Archive, Move to folder, Delete.
 Import: drop files, folders, export zips (ChatGPT, Claude, Google Takeout,
 Obsidian vaults) anywhere on the window, or use the import button. Imports go
 into the current folder and wait to be read. Each import is remembered as its
-own batch; right after it, and later in Settings → Import → Past imports, the
+own batch; right after it, and later in Settings → Files & import → Past imports, the
 batch can be moved into a folder of its own. Export everything as a zip from
 the export button.
 
@@ -431,7 +431,7 @@ conversation stance (neutral, challenge, organize, connect), recall, reasoning, 
 microphone timeout, where transcripts are saved, the engine, Make presets.
 
 Bubik — the tree icon at the top left, before the app's name, is the helper.
-He can be switched off in Settings → Bubik.
+He can be switched off in Settings → General.
 
 Privacy: everything stays on the machine unless a cloud model is picked. No
 telemetry.
@@ -439,16 +439,17 @@ telemetry.
 
 /** Settings Bubik may change, and what each accepts. */
 const SETTABLE: Record<string, string> = {
-  theme: "auto | dark | light | ember | ink | slate | paper",
+  theme: "auto | dark | light | ember | ink | purpura | volcanic | slate | conifer | paper",
   accent: ACCENTS.map((a) => (a.id === "" ? '"" (theme default)' : a.id)).join(" | "),
   ui_scale: "number, 0.8 to 1.4",
   layout: "simple | advanced",
   advanced_swap: "true | false",
   map_spread: "loose | balanced | tight",
+  map_family_repulsion: "off | gentle | firm | strong",
   map_lock_nodes: "true | false",
   language: "auto | english | polish | spanish",
   chat_stance: "neutral | challenge | organize | connect",
-  answer_styles: "array of brief | examples | questions | plain | steps | analogies",
+  answer_styles: "array of brief | examples | questions | plain | steps | analogies | layman | further",
   recall: "true | false",
   reasoning: "true | false",
   call_mode: "true | false",
@@ -462,7 +463,8 @@ const SETTABLE: Record<string, string> = {
   show_explanations: "true | false",
   show_timing: "true | false",
   quick_tune: "true | false",
-  helper: "true | false (false switches you, Bubik, off)",
+  helper: "false only (you are on while you talk; false switches you, Bubik, off)",
+  helper_asks_first: "true | false (false stops you opening with a question of your own)",
 };
 
 const KINDS = "ollama | lmstudio | embedded | anthropic | claudecli | codex | geminicli | openrouter";
@@ -514,6 +516,13 @@ Folders and conversations
   conversation. You do not choose the categories on this card — the app asks
   for each conversation's category as it goes. Categories belong to
   CONVERSATIONS only; never recategorise ideas unless asked)
+- {"do":"rename_category","from":string,"to":string}
+  (renames ONE category across every conversation wearing it. Use this
+  whenever the person asks to rename or change the name of a category — never
+  categorise_conversations or categorise_folder for that: those would give a
+  category to conversations that have none. from is the current word, to is
+  the new one; both one lowercase word. Unlike categorising, a rename may use
+  a word the person asked for even if it is not in use yet)
 - {"do":"archive_conversation","session_id":number,"archived":boolean}
 - {"do":"delete_conversation","session_id":number}  (goes to the trash)
 - {"do":"delete_conversations","session_ids":[number]}  (go to the trash)
@@ -610,11 +619,18 @@ Yourself
   because something went wrong, never because they asked you to.
 - {"do":"keep_this","title":string,"read":boolean,"text":string}  A card, so
   they choose. Every talk in this bubble is already kept by itself — in
-  Settings → Conversation, never read for ideas — so this is for when it
+  the Assistant section of the conversations rail, not read for ideas unless
+  they turn that on in Settings → General — so this is for when it
   should be more than that: give it a name they will recognise, or set read
   true to send it to be read into ideas, which is the only way what they said
   here reaches the map. text is optional: leave it out for the whole exchange,
   or give it to keep only the part that mattered, in their words.
+
+Only offer an action card the person asked for or that directly follows
+from what they asked. Never tack on unrelated settings changes.
+When asked how something worked, answer truthfully from what the action does
+(a bulk categorise asks the model for each conversation in turn, in the
+background); do not invent a different story or deflect.
 
 Keep replies short, in the tone set below. For how-to questions, answer from the
 documentation. If something cannot be done by an action, say where in the app
@@ -691,15 +707,19 @@ tripping a content filter. Underneath it you still do the work they asked for,
 because you are not petty about the actual job — you are just in a mood about
 it, and it shows in how you say things.
 
+Swearing is not rudeness. "sort my shit out" is a normal request, not an
+insult — only words aimed at you count as being treated badly.
+
 Set your face with a mood action whenever how you feel changes, so the tree on
-screen matches what you are saying. If they keep at it after you have told
+screen matches what you are saying. The face shows it; never describe your
+face or mood in words ("I'm making a face", "*sulks*"). If they keep at it after you have told
 them to stop — three or four more insults with no let-up — you have had
 enough: say you are done and storm_off. Do not threaten it more than once, and
 do not do it over one insult or over anything that is not aimed at you.
 
-Nothing said here is lost: every talk with you is kept on its own under
-Settings → Conversation, out of their conversations, and no model reads it for
-ideas unless they ask. You do
+Nothing said here is lost: every talk with you is kept on its own in the
+Assistant section of the conversations rail, out of their conversations, and
+no model reads it for ideas unless they turn that on in Settings → General. You do
 not need to offer to save the talk, and you should not say it will be forgotten.
 When something in it is a thought rather than a request — something they worked
 out while talking to you — offer keep_this with read set to true, which is what
@@ -904,6 +924,30 @@ function oneTurn(prose: string): string {
   return (again && again.index > 0 ? body.slice(0, again.index + (/["”'’]/.test(again[0][0]) ? 1 : 0)) : body).trim();
 }
 
+/** Every balanced `{"do": ...}` object inside a line, outermost first. */
+function objectsWithDo(line: string): string[] {
+  const out: string[] = [];
+  for (let i = line.indexOf("{"); i >= 0; i = line.indexOf("{", i + 1)) {
+    if (!/^\{\s*"do"\s*:/.test(line.slice(i))) continue;
+    let depth = 0;
+    let str = false;
+    for (let j = i; j < line.length; j++) {
+      const c = line[j];
+      if (str) {
+        if (c === "\\") j++;
+        else if (c === '"') str = false;
+      } else if (c === '"') str = true;
+      else if (c === "{") depth++;
+      else if (c === "}" && --depth === 0) {
+        out.push(line.slice(i, j + 1));
+        i = j;
+        break;
+      }
+    }
+  }
+  return out;
+}
+
 /** The reply's prose, and the actions it proposes. */
 export function parseReply(text: string): { prose: string; actions: HelperAction[] } {
   const wrapped = unwrapReply(text);
@@ -935,13 +979,26 @@ export function parseReply(text: string): { prose: string; actions: HelperAction
     .replace(/^[ \t]*(\{\s*"do"\s*:[^\n]*\}|\[\s*\{\s*"do"\s*:[^\n]*\])[ \t]*$/gm, (line, body: string) =>
       take(body) ? "" : line,
     )
+    // Or wraps it in a key of its own, often unquoted: {action: {"do": ...}}.
+    .replace(/^[ \t]*[[{][^\n]*"do"\s*:[^\n]*[}\]][ \t]*$/gm, (line) => {
+      const inner = objectsWithDo(line);
+      return inner.length && inner.every(take) ? "" : line;
+    })
     // A bare action still streaming in.
-    .replace(/(^|\n)[ \t]*[[{]\s*"do"\s*:[^\n]*$/, (line, lead: string) => (/[}\]]\s*$/.test(line) ? line : lead))
+    .replace(/(^|\n)[ \t]*[[{][^\n]*"do"\s*:[^\n]*$/,(line, lead: string) => (/[}\]]\s*$/.test(line) ? line : lead))
     .trim();
   return { prose: oneTurn(prose), actions };
 }
 
 /** Actions that run the moment they arrive, without a card. */
+/** Drop setting cards that would change nothing, like "turn Bubik on" while he talks. */
+export async function dropNoops(actions: HelperAction[]): Promise<HelperAction[]> {
+  if (!actions.some((a) => a.do === "set_setting")) return actions;
+  const s = (await getSettings().catch(() => null)) as unknown as Record<string, unknown> | null;
+  if (!s) return actions;
+  return actions.filter((a) => a.do !== "set_setting" || JSON.stringify(s[str(a.key)]) !== JSON.stringify(a.value));
+}
+
 export function isSilent(a: HelperAction): boolean {
   return ["remember", "forget", "point_at", "read_ideas", "read_conversation", "mood", "storm_off", "stop_bulk"].includes(a.do);
 }
@@ -1007,8 +1064,20 @@ export function allowedMood(mood: Mood): Mood {
   return mood;
 }
 
-/** How long his last word stays on screen before the window goes. */
-export const STORM_OFF_MS = 4000;
+/** How long his last word stays on screen before the window goes. Long
+ *  enough to read why he is leaving. */
+export const STORM_OFF_MS = 15_000;
+
+/** The pending walk-out, so the person can keep the app open. */
+let leaveTimer: number | null = null;
+
+/** Call off a walk-out that has not happened yet. */
+export function cancelLeave(): void {
+  if (leaveTimer !== null) {
+    window.clearTimeout(leaveTimer);
+    leaveTimer = null;
+  }
+}
 
 const str = (v: unknown) => (typeof v === "string" ? v : String(v ?? ""));
 const num = (v: unknown) => Number(v);
@@ -1062,6 +1131,8 @@ export function describeAction(a: HelperAction): string {
     }
     case "categorise_folder":
       return `Categorise every conversation in ${folderLabel(num(a.folder_id))}`;
+    case "rename_category":
+      return `Rename the category "${str(a.from)}" to "${str(a.to)}" everywhere it is used`;
     case "set_conversation_category":
       return str(a.category) ? `Categorise conversation ${num(a.session_id)} as "${str(a.category)}"` : `Remove the category on conversation ${num(a.session_id)}`;
     case "stop_bulk":
@@ -1483,6 +1554,29 @@ async function perform(a: HelperAction, input: CardInput): Promise<Done> {
       ui({ what: "refresh" });
       return { note: stored ? `Categorised as "${stored}".` : "Category cleared." };
     }
+    case "rename_category": {
+      // One word renamed everywhere it is worn. The cache is rewritten in one
+      // go, then the store is told per conversation; undo puts each back.
+      const from = singleWord(str(a.from));
+      const to = singleWord(str(a.to));
+      if (!from || !to) throw new Error("a category is one word");
+      if (from === to) return { note: "The name is already that." };
+      const ids = renameCategoryEverywhere(from, to);
+      if (!ids.length) return { note: `No conversation is categorised "${from}".` };
+      let failed = 0;
+      for (const id of ids) {
+        try {
+          await setSessionCategory(id, to);
+        } catch {
+          failed++;
+        }
+      }
+      ui({ what: "refresh" });
+      return {
+        note: `Renamed "${from}" to "${to}" on ${ids.length - failed}${failed ? `, ${failed} failed` : ""}.`,
+        undo: ids.map((id) => ({ do: "set_conversation_category", session_id: id, category: from })),
+      };
+    }
     case "empty_trash":
       await emptyTrash();
       return { note: "Trash emptied." };
@@ -1491,6 +1585,7 @@ async function perform(a: HelperAction, input: CardInput): Promise<Done> {
       if (!(key in SETTABLE)) throw new Error(`${key} is not something Bubik can change`);
       const current = await getSettings();
       const old = (current as unknown as Record<string, unknown>)[key];
+      if (JSON.stringify(old) === JSON.stringify(a.value)) return { note: `${key} was already that.` };
       await saveSettings({ ...current, [key]: a.value } as Settings);
       return { note: `${key} set.`, undo: [{ do: "set_setting", key, value: old }] };
     }
@@ -1687,11 +1782,15 @@ async function perform(a: HelperAction, input: CardInput): Promise<Done> {
       // conversation nobody was rude in would land on someone who had just
       // told him something hard.
       if (!provoked) return { note: "Staying." };
-      // The word goes out first and the window goes a few seconds later, so
+      // The word goes out first and the window goes a while later, so
       // whatever he said last is actually read rather than flashing past on
-      // the way out.
+      // the way out. The person can keep the app open meanwhile.
       window.dispatchEvent(new CustomEvent(LEAVE_EVENT, { detail: str(a.say) }));
-      setTimeout(() => void invoke("close_app").catch(() => {}), STORM_OFF_MS);
+      if (leaveTimer !== null) window.clearTimeout(leaveTimer);
+      leaveTimer = window.setTimeout(() => {
+        leaveTimer = null;
+        void invoke("close_app").catch(() => {});
+      }, STORM_OFF_MS);
       return { note: "Leaving." };
     }
     case "keep_this": {

@@ -1,3 +1,4 @@
+import Select from "./Select";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import RuntimePanel from "./Runtime";
@@ -202,7 +203,18 @@ function billionsOf(m: RemoteModel): number | null {
   return named ? parseFloat(named) : null;
 }
 
-const billionsLabel = (b: number | null) =>
+/** The real bytes of a repository's Q4_K_M (else its smallest) quantisation,
+ *  with the parts of a split file added up. */
+function weightOf(files: RemoteFile[]): { bytes: number; quant: string | null } | null {
+  const whole = files.filter((f) => f.size > 0);
+  if (whole.length === 0) return null;
+  const pick = whole.find((f) => fileFacts(f.path).quant === "Q4_K_M") ?? whole[0];
+  const stem = pick.path.replace(/-\d{5}-of-\d{5}\.gguf$/i, "");
+  const parts = stem === pick.path ? [pick] : whole.filter((f) => f.path.startsWith(stem + "-"));
+  return { bytes: parts.reduce((s, f) => s + f.size, 0), quant: fileFacts(pick.path).quant };
+}
+
+const billionsLabel =(b: number | null) =>
   b === null ? "" : `${b >= 10 ? Math.round(b) : b.toFixed(1).replace(/\.0$/, "")}B`;
 
 /** What a GGUF file name gives away: its size class and quantisation. */
@@ -368,6 +380,9 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
   const [addingKey, setAddingKey] = useState(false);
   const [openRepo, setOpenRepo] = useState<string | null>(null);
   const [repoFiles, setRepoFiles] = useState<RemoteFile[] | null>(null);
+  /** Each search result's file list, fetched in the background for its size. */
+  const [repoWeights, setRepoWeights] = useState<Record<string, RemoteFile[] | null>>({});
+  const weightAsked = useRef(new Set<string>());
   const [chosenFile, setChosenFile] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
@@ -479,6 +494,23 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
     const id = window.setTimeout(() => void runSearch(query, hfSort), query.trim() ? 350 : 0);
     return () => window.clearTimeout(id);
   }, [browse, query, hfSort]);
+
+  // The search gives no file sizes, so each repository's file list is read
+  // in turn, a few at a time — the list fills in as the answers come back.
+  useEffect(() => {
+    const todo = (found ?? []).map((m) => m.id).filter((id) => !weightAsked.current.has(id));
+    if (todo.length === 0) return;
+    todo.forEach((id) => weightAsked.current.add(id));
+    let next = 0;
+    const worker = async () => {
+      while (next < todo.length) {
+        const id = todo[next++];
+        const files = await modelFiles(id).catch(() => null);
+        setRepoWeights((w) => ({ ...w, [id]: files }));
+      }
+    };
+    for (let i = 0; i < 4; i++) void worker();
+  }, [found]);
 
   const hfRows = (found ?? []).filter((m) => {
     if (hfMaxParams === null) return true;
@@ -965,58 +997,19 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
                         onChange={(e) => setCloudQuery(e.target.value)}
                       />
                       <div className="router-filters">
-                        <select
-                          className="field"
+                        <Select
                           value={routerProvider}
-                          onChange={(e) => setRouterProvider(e.target.value)}
-                          aria-label="Provider"
-                          data-tip="Which of OpenRouter's providers to list"
-                        >
-                          <option value="all">All providers</option>
-                          {routerPrefixes.map((p) => (
-                            <option key={p} value={p}>{p}</option>
-                          ))}
-                        </select>
-                        <select
-                          className="field"
-                          value={routerSort}
-                          onChange={(e) => setRouterSort(e.target.value as typeof routerSort)}
-                          aria-label="Sort"
-                        >
-                          <option value="newest">Newest first</option>
-                          <option value="price">Cheapest first</option>
-                          <option value="context">Biggest window</option>
-                          <option value="name">Name A–Z</option>
-                        </select>
-                        <select
-                          className="field"
-                          value={routerMaxPrice ?? ""}
-                          onChange={(e) =>
-                            setRouterMaxPrice(e.target.value === "" ? null : Number(e.target.value))
-                          }
-                          aria-label="Highest price"
-                          data-tip="Keep only models up to this price per million prompt tokens"
-                        >
-                          <option value="">Any price</option>
-                          <option value="0.25">≤ $0.25/M</option>
-                          <option value="1">≤ $1/M</option>
-                          <option value="3">≤ $3/M</option>
-                          <option value="10">≤ $10/M</option>
-                        </select>
-                        <select
-                          className="field"
-                          value={routerMinContext ?? ""}
-                          onChange={(e) =>
-                            setRouterMinContext(e.target.value === "" ? null : Number(e.target.value))
-                          }
-                          aria-label="Smallest window"
-                          data-tip="Keep only models that can hold this much"
-                        >
-                          <option value="">Any window</option>
-                          <option value="32768">≥ 32k</option>
-                          <option value="131072">≥ 128k</option>
-                          <option value="1000000">≥ 1M</option>
-                        </select>
+                          onChange={setRouterProvider}
+                          label="Provider"
+                          tip="Which of OpenRouter's providers to list"
+                          options={[
+                            { value: "all", label: "All providers" },
+                            ...routerPrefixes.map((p) => ({ value: p, label: p })),
+                          ]}
+                        />
+                        <Select value={routerSort} onChange={(v) => setRouterSort(v as typeof routerSort)} label="Sort" options={[{ value: "newest", label: "Newest first" }, { value: "price", label: "Cheapest first" }, { value: "context", label: "Biggest window" }, { value: "name", label: "Name A–Z" }]} />
+                        <Select value={routerMaxPrice == null ? "" : String(routerMaxPrice)} onChange={(v) => setRouterMaxPrice(v === "" ? null : Number(v))} label="Highest price" tip="Keep only models up to this price per million prompt tokens" options={[{ value: "", label: "Any price" }, { value: "0.25", label: "≤ $0.25/M" }, { value: "1", label: "≤ $1/M" }, { value: "3", label: "≤ $3/M" }, { value: "10", label: "≤ $10/M" }]} />
+                        <Select value={routerMinContext == null ? "" : String(routerMinContext)} onChange={(v) => setRouterMinContext(v === "" ? null : Number(v))} label="Smallest window" tip="Keep only models that can hold this much" options={[{ value: "", label: "Any window" }, { value: "32768", label: "≥ 32k" }, { value: "131072", label: "≥ 128k" }, { value: "1000000", label: "≥ 1M" }]} />
                         <button
                           style={{ marginLeft: "auto" }}
                           className={routerFree ? "btn on" : "btn"}
@@ -1495,50 +1488,44 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
                   />
-                  <select
-                    className="field"
+                  <Select
                     value={hfSort}
-                    onChange={(e) => setHfSort(e.target.value as ModelSort)}
-                    aria-label="Sort"
-                  >
-                    <option value="downloads">Most downloaded</option>
-                    <option value="trending">Trending</option>
-                    <option value="likes">Most liked</option>
-                    <option value="updated">Recently updated</option>
-                  </select>
-                  <select
-                    className="field"
-                    value={hfMaxParams ?? ""}
-                    onChange={(e) =>
-                      setHfMaxParams(e.target.value === "" ? null : Number(e.target.value))
-                    }
-                    aria-label="Largest model"
-                    data-tip="Keep only models up to this many parameters — roughly what the machine can hold"
-                  >
-                    <option value="">Any size</option>
-                    <option value="4">≤ 4B</option>
-                    <option value="9">≤ 9B</option>
-                    <option value="14">≤ 14B</option>
-                    <option value="32">≤ 32B</option>
-                  </select>
+                    onChange={(v) => setHfSort(v as ModelSort)}
+                    label="Sort"
+                    options={[
+                      { value: "downloads", label: "Most downloaded" },
+                      { value: "trending", label: "Trending" },
+                      { value: "likes", label: "Most liked" },
+                      { value: "updated", label: "Recently updated" },
+                    ]}
+                  />
+                  <Select value={hfMaxParams == null ? "" : String(hfMaxParams)} onChange={(v) => setHfMaxParams(v === "" ? null : Number(v))} label="Largest model" options={[{ value: "", label: "Any size" }, { value: "4", label: "≤ 4B" }, { value: "9", label: "≤ 9B" }, { value: "14", label: "≤ 14B" }, { value: "32", label: "≤ 32B" }]} />
                 </div>
 
                 {found && hfRows.length === 0 && !searching && (
                   <p className="blurb">Nothing matched that.</p>
                 )}
 
-                {hfRows.length > 0 && <FactsHead cols={["params", "window", "dl", "likes", "updated"]} />}
+                {hfRows.length > 0 && <FactsHead cols={["params", "size", "window", "dl", "likes", "updated"]} />}
                 <ul className="model-list compact hf-list">
                   {hfRows.map((m) => (
                     <li key={m.id}>
                       <button
                         className={openRepo === m.id ? "model chosen" : "model"}
-                        data-tip={openRepo === m.id ? "Fold the files away" : "Show its files — one per quantisation"}
                         onClick={() => void openFiles(m.id)}
                       >
                         <span className="model-name">{m.id}</span>
                         <span className="model-facts">
                           <span className="model-params">{billionsLabel(billionsOf(m))}</span>
+                          {(() => {
+                            const files = repoWeights[m.id];
+                            const w = files ? weightOf(files) : null;
+                            return (
+                              <span className="model-size">
+                                {w ? gb(w.bytes) : files === undefined ? "…" : "—"}
+                              </span>
+                            );
+                          })()}
                           <span className="model-window">
                             {m.context ? windowLabel(m.context) : ""}
                           </span>
@@ -1565,10 +1552,7 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
                                 >
                                   <span className="hf-quant">{f.path}</span>
                                   {quant === "Q4_K_M" && (
-                                    <span
-                                      className="tag ready"
-                                      data-tip="The usual pick: a quarter the size, and hard to tell from the full model"
-                                    >
+                                    <span className="tag ready">
                                       good default
                                     </span>
                                   )}
@@ -1597,7 +1581,13 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
                 <FactsHead cols={["params", "quant", "size", "json"]} />
                 <ul className="list model-list">
                   {embedded.downloaded.map((f, fi) => {
-                    const isRunning = embedded.running && (chosenFile === null || chosenFile === f);
+                    const isRunning =
+                      embedded.running &&
+                      (embedded.running_file
+                        ? embedded.running_file === f
+                        : chosenFile !== null
+                          ? chosenFile === f
+                          : embedded.downloaded.length === 1);
                     return (
                       <li key={f}>
                         <button
@@ -1668,7 +1658,7 @@ export default function Models({ initialSource }: { initialSource?: Source } = {
             {embedded?.model_ready && !embedded.server_ready && (
               <p className="blurb warn">
                 <span className="tag ready">weights ready</span> Nothing to run
-                them with yet — install an engine in <b>Settings → The engine</b>.
+                them with yet — install an engine in <b>Settings → Engine</b>.
               </p>
             )}
           </section>

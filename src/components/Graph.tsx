@@ -11,7 +11,7 @@ import {
   type SimulationLinkDatum,
   type SimulationNodeDatum,
 } from "d3-force";
-import { loadGraph, type GraphNode } from "../lib/graph";
+import { loadGraph, type GraphData, type GraphNode } from "../lib/graph";
 import { deleteIdea, onIdeasChanged, reextractSession } from "../lib/ideas";
 import { deleteSession, setSessionArchived } from "../lib/chat";
 import ContextMenu from "./ContextMenu";
@@ -21,7 +21,9 @@ import {
   onSettingsChanged,
   saveSettings,
   MAP_SPREADS,
+  MAP_FAMILY_REPULSIONS,
   type MapSpread,
+  type MapFamilyRepulsion,
 } from "../lib/settings";
 import { ConversationFile, IdeaFile } from "./Deep";
 import FilePanel from "./FilePanel";
@@ -82,6 +84,7 @@ interface Link extends SimulationLinkDatum<Node> {
 interface Palette {
   conversation: string;
   contradicts: string;
+  walkback: string;
   /** A translucent ground laid over the map when a category is picked out, so
    *  its own nodes stand forward instead of the whole map shouting at once. */
   wash: string;
@@ -104,12 +107,15 @@ function readPalette(): Palette {
   return {
     conversation: accent,
     contradicts: `color-mix(in srgb, ${danger} 70%, transparent)`,
+    // Calmer and quieter than a contradiction: a walk-back is a note that
+    // both sides stay, not a question waiting to be answered.
+    walkback: `color-mix(in srgb, ${accent} 55%, transparent)`,
     wash: `color-mix(in srgb, ${bg} 82%, transparent)`,
     // The theme's own ground, so the map is not a grey slab in a warm or
     // light theme. Lines and names are mixed from it rather than fixed.
     obsidian: {
       bg: token(st, "--bg", "#201d1b"),
-      line: `color-mix(in srgb, ${muted} 45%, ${token(st, "--bg", "#201d1b")})`,
+      line: `color-mix(in srgb, #8c8c8c 28%, ${token(st, "--bg", "#201d1b")})`,
       text: `color-mix(in srgb, ${fg} 85%, ${muted})`,
     },
   };
@@ -136,9 +142,8 @@ interface Pt {
   y: number;
 }
 
-/** A moon and the planet it keeps station on — or a bridge and the two it
- *  stands between, which is the same problem: a node with no place of its own,
- *  placed against nodes that are still moving. */
+/** A bridge and the two ideas it stands between: a node with no place of its
+ *  own, placed against nodes that are still moving. */
 interface Moon {
   node: Node;
   planet: Node;
@@ -150,30 +155,24 @@ interface Moon {
 
 /** A node placed against other nodes rather than laid out with the rest. */
 function tethered(n: Node): boolean {
-  return n.data.kind === "moon" || n.data.kind === "bridge";
+  return n.data.kind === "bridge";
 }
 
 /**
- * Work out where every moon sits relative to the idea it answers.
+ * Work out where every bridge sits relative to the two ideas it stands between.
  *
- * A moon has no conversation of its own, so rather than teach the layout what
- * one is, it is placed by the one rule that matters: an answer sits beside the
- * claim it defends, close enough that nothing comes between them. Which is a
- * *relative* position, so it is worked out once here and applied every frame
- * while the force layout is still settling.
- *
- * Above and to the right, fanning as they multiply.
+ * A bridge belongs to neither side, so it goes between them: it is what makes
+ * both stand, and hanging it off one side would read as that side's footnote
+ * rather than as the thing that resolved the pair. Which is a *relative*
+ * position, so it is worked out once here and applied every frame while the
+ * force layout is still settling.
  */
 function moonsOf(nodes: Node[]): Moon[] {
   const byIdea = new Map<number, Node>();
   for (const n of nodes) {
     if (n.data.kind === "idea" && n.data.idea_id !== null) byIdea.set(n.data.idea_id, n);
   }
-  const counted = new Map<Node, number>();
   const moons: Moon[] = [];
-  // A bridge belongs to neither of its two claims, so it goes between them:
-  // it is what makes both stand, and hanging it off one side would read as
-  // that side's footnote rather than as the thing that resolved the pair.
   for (const n of nodes) {
     if (n.data.kind !== "bridge" || !n.data.between) continue;
     const [x, y] = n.data.between;
@@ -182,29 +181,14 @@ function moonsOf(nodes: Node[]): Moon[] {
     if (!planet || !other) continue;
     moons.push({ node: n, planet, other, angle: 0, away: 0 });
   }
-  for (const n of nodes) {
-    if (n.data.kind !== "moon" || n.data.idea_id === null) continue;
-    const planet = byIdea.get(n.data.idea_id);
-    if (!planet) continue;
-    const k = counted.get(planet) ?? 0;
-    counted.set(planet, k + 1);
-    // A fifth of a turn per moon, starting up and to the right. A second lap
-    // sits slightly further out rather than on top of the first.
-    moons.push({
-      node: n,
-      planet,
-      angle: -Math.PI / 3 + (k % 4) * (Math.PI / 5),
-      away: MOON_ORBIT + Math.floor(k / 4) * 16,
-    });
-  }
   return moons;
 }
 
-/** Put every moon where it belongs, given where its planet is right now. */
+/** Put every bridge where it belongs, given where its two ideas are right now. */
 function settleMoons(moons: Moon[], except?: Node | null) {
   for (const m of moons) {
-    // The moon being pointed at stands still: its overlay is anchored where
-    // it was, and a moon that kept moving read as the map drifting away from
+    // The bridge being pointed at stands still: its overlay is anchored where
+    // it was, and a bridge that kept moving read as the map drifting away from
     // its own highlight.
     if (except && m.node === except) continue;
     if (m.other) {
@@ -216,8 +200,8 @@ function settleMoons(moons: Moon[], except?: Node | null) {
     }
     m.node.x = (m.planet.x ?? 0) + Math.cos(m.angle) * m.away;
     m.node.y = (m.planet.y ?? 0) + Math.sin(m.angle) * m.away;
-    // Pinned, so neither the simulation nor a drag pulls one away from the
-    // claim it belongs to.
+    // Pinned, so neither the simulation nor a drag pulls the bridge away from
+    // the two claims it belongs to.
     m.node.fx = m.node.x;
     m.node.fy = m.node.y;
   }
@@ -298,11 +282,9 @@ function sampleCubic(a: Pt, c1: Pt, c2: Pt, b: Pt, steps: number): Pt[] {
  * How far in and out the map goes, and where it stops being a map of things
  * with names and becomes a shape.
  *
- * Past `READABLE_ZOOM` a node draws as a dot in a bed of dots: titles are not
- * drawn at that size, and neither is the hover card — a bubble a fifth of the
- * screen wide, hanging off a speck, describing something you cannot see.
- * Pulled back that far the question is "what shape is this", and the map
- * itself is the answer to it.
+ * Pulled back far enough, a node draws as a dot in a bed of dots: titles are
+ * not drawn at that size. That far out the question is "what shape is this",
+ * and the map itself is the answer to it.
  */
 const MIN_ZOOM = 0.15;
 
@@ -312,17 +294,16 @@ function minZoom(fit: number): number {
   return Math.min(MIN_ZOOM, fit * 0.6);
 }
 const MAX_ZOOM = 4;
-const READABLE_ZOOM = 0.55;
 
 /** How many categories the map's legend lists before "and N more". */
 const LEGEND_SHOWN = 6;
 /** One press of a zoom button. About four presses to double. */
 const ZOOM_STEP = 1.2;
 
-/** How far a moon sits from the idea it answers, in world units. Close: the
- *  point of it is that it belongs to that one claim. */
+/** How far a bridge's link springs, in world units. It sits between two
+ *  ideas, so the spring only ever pulls on them, not on the bridge itself. */
 const MOON_ORBIT = 46;
-/** And how big it is. Smaller than an idea, on purpose. */
+/** And how big a bridge is. Smaller than an idea, on purpose. */
 const MOON_RADIUS = 3.2;
 
 /** Run a simulation toward rest for at most `budget` milliseconds. Whatever
@@ -351,101 +332,269 @@ function settleFor(sim: Simulation<Node, Link>, budget: number) {
   while (sim.alpha() > sim.alphaMin() && performance.now() - t0 < budget) sim.tick();
 }
 
-/** Pull conversations that share a tag toward each other, ideas in tow via their springs. */
-function forceTags(tagOf: Map<Node, string>) {
-  return (alpha: number) => {
-    const groups = new Map<string, Node[]>();
-    for (const [n, t] of tagOf) groups.set(t, [...(groups.get(t) ?? []), n]);
-    for (const g of groups.values()) {
-      if (g.length < 2) continue;
+/** The group a conversation with no category wears. Packed with the rest so it
+ *  still reserves its room, but never drawn — there is no colour to name it
+ *  by, and a ring around "everything else" says nothing. */
+const NONE_GROUP = "\u0000none";
+
+/** How many ideas one orbit around a conversation holds before they need a
+ *  second ring. Matches the map's own packing: nine labels to a circle. */
+const IDEAS_PER_RING = 9;
+
+/** How much room a conversation needs: its own disc, the ideas that ring it,
+ *  and a little air. The packing measures every conversation by this, so the
+ *  group discs never overlap. */
+function systemRadius(conv: Node, ideas: number): number {
+  const rings = Math.max(1, Math.ceil(ideas / IDEAS_PER_RING));
+  return conv.r + OBSIDIAN.link + (rings - 1) * 62 + 24;
+}
+
+/** One conversation, and the ideas that came out of it. */
+interface GroupSpot {
+  conv: Node;
+  ideas: Node[];
+}
+
+/**
+ * Where every conversation and idea stands when the map is grouped by category.
+ *
+ * One disc per category, packed around the centre largest first, each holding
+ * that category's conversations with the ideas that came out of them. Inside a
+ * disc the conversations are packed by the room their whole system needs —
+ * placed largest first, each clear of every system already set down — so one
+ * conversation's idea rings never lie over another's; the disc is measured to
+ * the furthest of them plus its ideas' rings. Each conversation's ideas ring
+ * it, evenly spaced, at the distances `systemRadius` reserved.
+ *
+ * The packing gives every disc a centre and every member a starting spot, so
+ * the discs clear each other by `GROUP_GAP` before the simulation runs. Once
+ * it does, `forceGroupCharge`, `forceGroupCentre` and `forceDiscBounds` treat
+ * each disc as its own universe: members push and pull only within it, and a
+ * node is held inside its rim. A group therefore cannot grow into another, and
+ * the colour ring drawn around it says what is in it and nothing else.
+ */
+function packGroupTargets(
+  groups: Map<string, GroupSpot[]>,
+): {
+  at: Map<Node, { x: number; y: number }>;
+  discs: Map<string, { x: number; y: number; r: number }>;
+  reach: number;
+} {
+  const at = new Map<Node, { x: number; y: number }>();
+  const discs = new Map<string, { x: number; y: number; r: number }>();
+  const laid: { key: string; r: number; offs: Map<Node, { x: number; y: number }> }[] = [];
+  for (const [key, members] of groups) {
+    const offs = new Map<Node, { x: number; y: number }>();
+    // Conversations are placed by the room their whole system needs — the
+    // conversation, the ideas ringing it, and a little air — not by one fixed
+    // step. A fixed step laid one conversation's idea rings over another's, so
+    // the two sets of ideas intermingled inside the same disc.
+    const systems = members
+      .map((m) => ({ m, r: systemRadius(m.conv, m.ideas.length) }))
+      .sort((a, b) => b.r - a.r);
+    const here: { x: number; y: number; r: number }[] = [];
+    for (const { m, r } of systems) {
       let cx = 0;
       let cy = 0;
-      for (const n of g) {
-        cx += n.x ?? 0;
-        cy += n.y ?? 0;
+      for (let step = 0; step < 4000; step++) {
+        const d = step * Math.max(10, r * 0.4);
+        const t = step * 2.399963;
+        cx = Math.cos(t) * d;
+        cy = Math.sin(t) * d;
+        const clash = here.some((p) => Math.hypot(cx - p.x, cy - p.y) < r + p.r);
+        if (!clash) break;
       }
-      cx /= g.length;
-      cy /= g.length;
-      for (const n of g) {
-        n.vx = (n.vx ?? 0) + (cx - (n.x ?? 0)) * alpha * 0.08;
-        n.vy = (n.vy ?? 0) + (cy - (n.y ?? 0)) * alpha * 0.08;
+      here.push({ x: cx, y: cy, r });
+      offs.set(m.conv, { x: cx, y: cy });
+      // The ideas ring the conversation they came from, evenly spaced and one
+      // ring per `IDEAS_PER_RING`, at the distances `systemRadius` reserved.
+      const rings = Math.max(1, Math.ceil(m.ideas.length / IDEAS_PER_RING));
+      for (let ring = 0; ring < rings; ring++) {
+        const inRing = m.ideas.slice(ring * IDEAS_PER_RING, (ring + 1) * IDEAS_PER_RING);
+        const rad = OBSIDIAN.link + ring * 62;
+        inRing.forEach((idea, i) => {
+          const a = (i / inRing.length) * Math.PI * 2 + ring * 0.6;
+          offs.set(idea, { x: cx + Math.cos(a) * rad, y: cy + Math.sin(a) * rad });
+        });
+      }
+    }
+    let r = 0;
+    for (const p of here) r = Math.max(r, Math.hypot(p.x, p.y) + p.r);
+    // The furthest member plus the pad the disc is drawn with, exactly the
+    // circle the paint pass will draw.
+    laid.push({ key, r: Math.max(28, r) + DISC_PAD, offs });
+  }
+
+  // Largest first, each set down at the first place walking out from the
+  // centre on the golden angle that clears every disc already there.
+  laid.sort((a, b) => b.r - a.r);
+  const placed: { cx: number; cy: number; r: number }[] = [];
+  for (const disc of laid) {
+    const start = disc.r + GROUP_GAP;
+    let cx = 0;
+    let cy = 0;
+    for (let step = 0; step < 4000; step++) {
+      const d = start + step * Math.max(12, disc.r * 0.5);
+      const t = step * 2.399963;
+      cx = Math.cos(t) * d;
+      cy = Math.sin(t) * d;
+      const clash = placed.some(
+        (p) => Math.hypot(cx - p.cx, cy - p.cy) < disc.r + p.r + GROUP_GAP,
+      );
+      if (!clash) break;
+    }
+    placed.push({ cx, cy, r: disc.r });
+    discs.set(disc.key, { x: cx, y: cy, r: disc.r });
+    for (const [n, o] of disc.offs) {
+      at.set(n, { x: cx + o.x, y: cy + o.y });
+    }
+  }
+  const reach = placed.reduce((m, p) => Math.max(m, Math.hypot(p.cx, p.cy) + p.r), 0);
+  return { at, discs, reach };
+}
+
+/**
+ * Grouped by category, charge shoves only within a disc: a conversation and the
+ * ideas that came out of it still spread apart, but a node in one category
+ * feels nothing from another, so the packed discs cannot shove each other. The
+ * falloff is `forceManyBody`'s — each of a pair pushes the other by
+ * `strength * alpha / distance^2`, with the same clamp on the shortest
+ * distances — but computed per pair so the groups never interact. O(n^2) per
+ * group.
+ *
+ * Ideas of other conversations inside the same disc are pushed `cross()` times
+ * harder, so a category's own members separate into the piles they came from
+ * rather than mingling.
+ */
+function forceGroupCharge(
+  groupOf: Map<Node, string>,
+  strength: (n: Node) => number,
+  familyOf: Map<Node, Node>,
+  cross: () => number,
+) {
+  const buckets = new Map<string, Node[]>();
+  for (const [n, key] of groupOf) {
+    const list = buckets.get(key);
+    if (list) list.push(n);
+    else buckets.set(key, [n]);
+  }
+  return (alpha: number) => {
+    const a = Math.max(alpha, 0.05);
+    for (const members of buckets.values()) {
+      for (let i = 0; i < members.length; i++) {
+        const n = members[i];
+        for (let j = i + 1; j < members.length; j++) {
+          const m = members[j];
+          let dx = (m.x ?? 0) - (n.x ?? 0);
+          let dy = (m.y ?? 0) - (n.y ?? 0);
+          let l = dx * dx + dy * dy;
+          if (l === 0) {
+            dx = (Math.random() - 0.5) * 1e-6;
+            dy = (Math.random() - 0.5) * 1e-6;
+            l = dx * dx + dy * dy;
+          }
+          if (l < 1) l = Math.sqrt(l);
+          // Different conversations in the same disc push each other apart, so
+          // their ideas do not mingle; the same conversation's own ideas keep
+          // the ordinary strength.
+          const fn = familyOf.get(n);
+          const fm = familyOf.get(m);
+          const k = fn !== undefined && fm !== undefined && fn !== fm ? cross() : 1;
+          const wn = ((strength(n) * a) / l) * k;
+          const wm = ((strength(m) * a) / l) * k;
+          // `dx` points n -> m, so applying it with the *other* node's weight
+          // pushes each away from the other, as `forceManyBody` does.
+          n.vx = (n.vx ?? 0) + dx * wm;
+          n.vy = (n.vy ?? 0) + dy * wm;
+          m.vx = (m.vx ?? 0) - dx * wn;
+          m.vy = (m.vy ?? 0) - dy * wn;
+        }
       }
     }
   };
 }
 
 /**
- * Keep each category's disc clear of the next, as wholes.
- *
- * `forceTags` pulls a group's conversations together, which is what makes a
- * group read as one — but two groups pulled that way can still settle on top
- * of each other, and then their colour rings overlap: every idea near the seam
- * sits inside the wrong one's ring. So every member of a group takes the same
- * shove: no group changes shape, only the distance between groups grows, until
- * the discs the paint pass draws around them — the furthest member plus its pad
- * — clear each other.
- *
- * An idea two conversations share is counted in neither: inside both radii,
- * each push would stretch them by as much as it moved the groups, and the next
- * push would be bigger.
+ * Grouped by category, every member springs toward the centre of the disc its
+ * category was packed into, with the same pull the origin springs use. Nodes
+ * with no group are left alone.
  */
-function forceTagGroups(tagOf: Map<Node, string>, links: Link[]) {
-  const owner = new Map<Node, string>();
-  for (const l of links) {
-    if (l.kind !== "from") continue;
-    const t = tagOf.get(l.source as Node);
-    if (!t) continue;
-    const idea = l.target as Node;
-    owner.set(idea, owner.has(idea) ? "\u0000shared" : t);
-  }
-  const members = new Map<string, Node[]>();
-  for (const [n, t] of tagOf) members.set(t, [...(members.get(t) ?? []), n]);
-  for (const [idea, t] of owner) members.get(t)?.push(idea);
-  const groups = [...members.values()];
+function forceGroupCentre(
+  groupOf: Map<Node, string>,
+  discs: Map<string, { x: number; y: number; r: number }>,
+) {
   return (alpha: number) => {
-    const info = groups.map((g) => {
-      let cx = 0;
-      let cy = 0;
-      for (const n of g) {
-        cx += n.x ?? 0;
-        cy += n.y ?? 0;
-      }
-      cx /= g.length;
-      cy /= g.length;
-      let r = 0;
-      for (const n of g) r = Math.max(r, Math.hypot((n.x ?? 0) - cx, (n.y ?? 0) - cy) + n.r);
-      // The pad the disc is drawn with, so what is kept apart is what is seen.
-      return { g, cx, cy, r: r + DISC_PAD };
-    });
-    for (let i = 0; i < info.length; i++) {
-      for (let j = i + 1; j < info.length; j++) {
-        const a = info[i];
-        const b = info[j];
-        const d = Math.hypot(b.cx - a.cx, b.cy - a.cy) || 1;
-        // The pad the discs are DRAWN with, plus a little clearance: drawn
-        // discs that merely touch read as overlapping, and the force settles a
-        // touch inside its target.
-        const need = a.r + b.r + GROUP_GAP;
-        if (d >= need) continue;
-        const push = ((need - d) / d) * alpha * 0.3;
-        const dx = (b.cx - a.cx) * push;
-        const dy = (b.cy - a.cy) * push;
-        for (const n of a.g) {
-          n.vx = (n.vx ?? 0) - dx;
-          n.vy = (n.vy ?? 0) - dy;
-        }
-        for (const n of b.g) {
-          n.vx = (n.vx ?? 0) + dx;
-          n.vy = (n.vy ?? 0) + dy;
-        }
+    const a = Math.max(alpha, 0.05);
+    for (const [n, key] of groupOf) {
+      const d = discs.get(key);
+      if (!d) continue;
+      n.vx = (n.vx ?? 0) + (d.x - (n.x ?? 0)) * OBSIDIAN.center * a;
+      n.vy = (n.vy ?? 0) + (d.y - (n.y ?? 0)) * OBSIDIAN.center * a;
+    }
+  };
+}
+
+/**
+ * Grouped by category, nudge each conversation back toward the place the
+ * packing gave it, so other conversations' ideas pushing from the rim cannot
+ * drift it off its own system. Ideas are left to the links that hold them to the
+ * conversation they came from; only conversations are read.
+ */
+function forceFamilyAnchor(
+  at: Map<Node, { x: number; y: number }>,
+  familyOf: Map<Node, Node>,
+) {
+  return (alpha: number) => {
+    const a = Math.max(alpha, 0.05);
+    for (const [n, t] of at) {
+      if (familyOf.get(n) !== n) continue;
+      n.vx = (n.vx ?? 0) + (t.x - (n.x ?? 0)) * 0.04 * a;
+      n.vy = (n.vy ?? 0) + (t.y - (n.y ?? 0)) * 0.04 * a;
+    }
+  };
+}
+
+/**
+ * Grouped by category, keep every member inside its disc: a node past the rim
+ * is set back onto it and the outward part of its velocity removed, so the
+ * charge cannot leak a category over the ring drawn around it.
+ */
+function forceDiscBounds(
+  groupOf: Map<Node, string>,
+  discs: Map<string, { x: number; y: number; r: number }>,
+) {
+  return () => {
+    for (const [n, key] of groupOf) {
+      const d = discs.get(key);
+      if (!d) continue;
+      const dx = (n.x ?? 0) - d.x;
+      const dy = (n.y ?? 0) - d.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      const max = d.r - collideOf(n);
+      if (max <= 0 || dist <= max) continue;
+      const ux = dx / dist;
+      const uy = dy / dist;
+      n.x = d.x + ux * max;
+      n.y = d.y + uy * max;
+      // Only the outward part is damped; motion across the rim still slides.
+      const vrad = (n.vx ?? 0) * ux + (n.vy ?? 0) * uy;
+      if (vrad > 0) {
+        n.vx = (n.vx ?? 0) - vrad * ux;
+        n.vy = (n.vy ?? 0) - vrad * uy;
       }
     }
   };
 }
 
-/** What each spacing multiplies the room between ideas by. Gentle, so the
- *  map keeps its shape at every setting. */
-const SPREAD_INNER: Record<MapSpread, number> = {
+/** What each spacing multiplies the view scale by.
+ *
+ *  It is a zoom, not a layout parameter: the layout is the same map at every
+ *  setting, and "Room" simply stands closer to it — nodes and gaps larger,
+ *  titles the size they always are — while "Close" steps back until the whole
+ *  shape is in view. A layout that scaled instead could not show: the force
+ *  system is self-similar under it, and `fitToView` divided the same factor
+ *  back out, so a framed map looked identical at every setting. */
+const SPREAD_ZOOM: Record<MapSpread, number> = {
   loose: 1.25,
   balanced: 1,
   tight: 0.8,
@@ -525,14 +674,26 @@ function Graph({
     toY: number;
     t0: number;
   } | null>(null);
+  /** Where the wheel and zoom buttons are taking the scale, and the screen
+   *  point (from the frame's centre) that stays put on the way. The draw loop
+   *  eases toward it, so a notch of the wheel glides instead of jumping. */
+  const zoomToRef = useRef<{ scale: number; px: number; py: number; at: number } | null>(null);
   const dragNodeRef = useRef<Node | null>(null);
   const panRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
   const frameRef = useRef(0);
+  /** Until when the map keeps painting though nothing in it is moving. */
+  const wakeUntilRef = useRef(0);
+  /** The graph last laid out, to tell a real change from a repeat. */
+  const lastGraphRef = useRef("");
+  const wake = useCallback(() => {
+    wakeUntilRef.current = performance.now() + 300;
+  }, []);
+  // Whatever re-renders the map — a new selection, a highlight, a panel
+  // opening — may have changed what it shows, so it paints again.
+  useEffect(() => {
+    wake();
+  });
 
-  const [hovered, setHovered] = useState<GraphNode | null>(null);
-  const [hoverAt, setHoverAt] = useState<
-    { x: number; y: number; r: number; color: string; below: boolean; disc: boolean; width: number } | null
-  >(null);
   const [empty, setEmpty] = useState(false);
   const [legend, setLegend] = useState<[string, string][]>([]);
   /** Conversations that share a tag gathered side by side. Remembered here. */
@@ -544,27 +705,42 @@ function Graph({
     }
   });
   const byTagRef = useRef(byTag);
-  /** When grouped by tag, the tag of each conversation, so the draw loop can
-   *  ring the ones that share one. Empty when grouping is off. */
-  const tagGroupsRef = useRef<[Node, string][]>([]);
+  /** The discs grouped-by-category packed: one per category, with the centre
+   *  and radius the live group forces hold members inside. Empty when grouping
+   *  is off. */
+  const groupDiscsRef = useRef<Map<string, { x: number; y: number; r: number }>>(new Map());
+  /** Which disc each node belongs to, by category key. Empty when grouping is
+   *  off. Read by the group forces; every node in it is confined to its disc. */
+  const groupKeyRef = useRef<Map<Node, string>>(new Map());
+  /** Which conversation each node came from. Empty when grouping is off. A
+   *  conversation maps to itself; reads as the node's family. */
+  const familyKeyRef = useRef<Map<Node, Node>>(new Map());
+  /** The place the packing gave each node, read by the family anchor. Empty
+   *  when grouping is off. */
+  const groupAtRef = useRef<Map<Node, { x: number; y: number }>>(new Map());
   /** Every conversation's group, by session id. */
   const tagsBySessionRef = useRef<Map<number, string>>(new Map());
   /** Answers and the claims they hang from, applied every frame. */
   const moonsRef = useRef<Moon[]>([]);
   const [, restyle] = useState(0);
   /** Held in a ref because the draw loop and the hit test read it every frame;
-   *  the counter is only to get one render out of a change. `buildRef` because
-   *  rebuilding is what a spacing change means. */
+   *  the counter is only to get one render out of a change. A spacing change is
+   *  a zoom, so it steps the view rather than rebuilding the map. */
   const spreadRef = useRef<MapSpread>("balanced");
   /** Mirror of the spacing setting, so the map's own control can show which is
    *  on. The ref above is what the draw loop reads. */
   const [spread, setSpread] = useState<MapSpread>("balanced");
+  /** How hard ideas of other conversations push apart inside a grouped disc.
+   *  The group forces read this ref; the state only shows the control. */
+  const repulsionRef = useRef(MAP_FAMILY_REPULSIONS.find((r) => r.value === "firm")!);
+  const [repulsion, setRepulsion] = useState<MapFamilyRepulsion>("firm");
   /** Whether nodes may be dragged out of place. The handlers read the ref;
    *  the state is for the toggle that shows what is set. */
   const [locked, setLocked] = useState(false);
   const lockRef = useRef(false);
   const [showArrange, setShowArrange] = useState(false);
-  const buildRef = useRef<() => void>(() => {});
+  /** Steps the view to a new spacing, assigned once the view helpers exist. */
+  const rezoomRef = useRef<(next: MapSpread) => void>(() => {});
   useEffect(() => {
     let alive = true;
     const apply = (sp: MapSpread) => {
@@ -573,27 +749,70 @@ function Graph({
       // already doing.
       setSpread(sp);
       if (sp === spreadRef.current) return;
-      spreadRef.current = sp;
-      restyle((n) => n + 1);
-      buildRef.current();
+      // Nothing to rebuild: the layout is the same map at every setting, and
+      // the setting only stands the view closer or further back. Scaling the
+      // view is what survives framing — a rebuilt layout was self-similar and
+      // refit back to the same size, so it showed nothing.
+      rezoomRef.current(sp);
     };
     const applyLock = (on: boolean | undefined) => {
       if (!alive || on === undefined) return;
       lockRef.current = on;
       setLocked(on);
     };
+    const applyRepulsion = (value: MapFamilyRepulsion | undefined) => {
+      if (!alive) return;
+      const next =
+        MAP_FAMILY_REPULSIONS.find((r) => r.value === (value ?? "firm")) ??
+        repulsionRef.current;
+      setRepulsion(next.value);
+      if (next === repulsionRef.current) return;
+      repulsionRef.current = next;
+      // The forces read this ref every tick, so the map only has to be woken
+      // to settle at the new repulsion rather than rebuilt.
+      if (simRef.current) {
+        simRef.current.alpha(0.4);
+        simEndedRef.current = false;
+      }
+    };
     void getSettings().then((st) => {
       if (!alive) return;
       apply(st.map_spread ?? "balanced");
       applyLock(st.map_lock_nodes);
+      applyRepulsion(st.map_family_repulsion);
     });
     const un = onSettingsChanged((st) => {
       apply(st.map_spread ?? "balanced");
       applyLock(st.map_lock_nodes);
+      applyRepulsion(st.map_family_repulsion);
     });
     return () => {
       alive = false;
       void un.then((f) => f());
+    };
+  }, []);
+
+  // The spacing control is a zoom: step the view by the ratio between the two
+  // settings, pinned on the middle of the frame, and let the next frame draw
+  // it. Assigned here so the settings handler above always reads the live
+  // helpers, and so nothing has to be rebuilt.
+  useEffect(() => {
+    rezoomRef.current = (next: MapSpread) => {
+      const from = SPREAD_ZOOM[spreadRef.current] || 1;
+      spreadRef.current = next;
+      const v = viewRef.current;
+      const wanted = v.scale * ((SPREAD_ZOOM[next] || 1) / from);
+      const scale = Math.min(MAX_ZOOM, Math.max(minZoom(fitScaleRef.current), wanted));
+      if (scale !== v.scale) {
+        const k = scale / v.scale;
+        v.x *= k;
+        v.y *= k;
+        v.scale = scale;
+        fitScaleRef.current *= k;
+      }
+      cancelTravel();
+      dropHover();
+      restyle((n) => n + 1);
     };
   }, []);
 
@@ -615,7 +834,7 @@ function Graph({
   const [panelSide, setPanelSide] = useState<"left" | "right">("right");
   const [panelWidth, setPanelWidth] = useState<number | null>(null);
   const [edgeHover, setEdgeHover] = useState<{
-    kind: "related" | "recall" | "contradicts";
+    kind: "related" | "recall" | "contradicts" | "walkback";
     a: GraphNode;
     b: GraphNode;
     reasoning?: string;
@@ -625,7 +844,7 @@ function Graph({
   /** Mirror of `edgeHover` for the draw loop and the handlers, which read it
    *  every frame; the state is for the popup that renders it. */
   const edgeHoverRef = useRef<{
-    kind: "related" | "recall" | "contradicts";
+    kind: "related" | "recall" | "contradicts" | "walkback";
     a: GraphNode;
     b: GraphNode;
     reasoning?: string;
@@ -705,45 +924,19 @@ function Graph({
     }
 
     // Group discs — they belong to "Grouped by category", the map setting,
-    // not to a button of their own. Each tagged
-    // conversation and the ideas that came out of it sit in one circle washed
-    // in the group's colour, so a group reads as a group before a single line
-    // is drawn over it.
+    // not to a button of their own. Each category's conversations and the
+    // ideas that came out of them sit in one circle washed in the group's
+    // colour, so a group reads as a group before a single line is drawn over
+    // it. The circles are the ones the packing reserved, drawn from the plan
+    // so they cannot drift.
     if (byTagRef.current) {
-      const groups = new Map<string, Node[]>();
-      const tagOf = new Map<Node, string>();
-      for (const n of nodesRef.current) {
-        if (n.data.kind !== "conversation" || n.data.session_id == null) continue;
-        const t = tagsBySessionRef.current.get(n.data.session_id) ?? "";
-        if (!t) continue;
-        tagOf.set(n, t);
-        groups.set(t, [...(groups.get(t) ?? []), n]);
-      }
-      for (const l of linksRef.current) {
-        if (l.kind !== "from") continue;
-        const t = tagOf.get(l.source as Node);
-        if (t) groups.get(t)!.push(l.target as Node);
-      }
-      for (const [t, g] of groups) {
-        if (!g.length) continue;
-        let cx = 0;
-        let cy = 0;
-        const pts = g.map((n) => {
-          const s = toScreen(n, w, h);
-          cx += s.x;
-          cy += s.y;
-          return s;
-        });
-        cx /= g.length;
-        cy /= g.length;
-        // Clear the furthest member plus a fixed pad, as the tag rings do.
-        let R = 0;
-        for (const s of pts) R = Math.max(R, Math.hypot(s.x - cx, s.y - cy));
-        // The pad is a distance on the map, not on the glass: scaled with the
-        // view, the circle drawn is the circle the packing reserved, so two
-        // groups stay clear of each other at every zoom.
-        R = Math.max(28, R + DISC_PAD * viewRef.current.scale);
-        const col = labelColor(t);
+      const v = viewRef.current;
+      for (const [key, d] of groupDiscsRef.current) {
+        if (key === NONE_GROUP) continue;
+        const cx = d.x * v.scale + v.x + w / 2;
+        const cy = d.y * v.scale + v.y + h / 2;
+        const R = Math.max(28, d.r * v.scale);
+        const col = labelColor(key);
         ctx.globalAlpha = 0.16;
         ctx.fillStyle = col;
         ctx.beginPath();
@@ -803,15 +996,20 @@ function Graph({
           ? 1
           : Math.min(fade(a), fade(b)) * (lit ? 1 - glow.t * 0.5 : 1);
       // A contradiction keeps its red, dashed and a little heavier, so it
-      // stands out of the grey hairlines even when nothing is hovered.
+      // stands out of the grey hairlines even when nothing is hovered. A
+      // walk-back is dashed too, but calm and thin: it is a note, not a
+      // question.
       const clash = l.kind === "contradicts";
+      const walked = l.kind === "walkback";
       ctx.strokeStyle = clash
         ? paletteRef.current!.contradicts
-        : touches && glow.t > 0.5
-          ? paletteRef.current!.conversation
-          : O.line;
-      ctx.lineWidth = (touches ? lineW * 1.6 : lineW) * (clash ? 1.8 : 1);
-      ctx.setLineDash(clash ? [5, 4] : []);
+        : walked
+          ? paletteRef.current!.walkback
+          : touches && glow.t > 0.5
+            ? paletteRef.current!.conversation
+            : O.line;
+      ctx.lineWidth = (touches ? lineW * 1.6 : lineW) * (clash ? 1.8 : walked ? 0.9 : 1);
+      ctx.setLineDash(clash ? [5, 4] : walked ? [4, 4] : []);
       ctx.beginPath();
       ctx.moveTo(sa.x, sa.y);
       ctx.lineTo(sb.x, sb.y);
@@ -826,10 +1024,22 @@ function Graph({
       ctx.globalAlpha = alphaOf(n);
       // An idea wears its subject's colour and a conversation the accent, so
       // the two kinds stay apart; the hover mark is a ring, not a recolour.
-      ctx.fillStyle = n.color;
+      // A conversation is hollow with a thick outline — the thing you came
+      // from, not another dot of subject matter. The outline is inset by half
+      // its width so the outer edge stays on the radius hit-testing uses.
+      const rr = Math.max(1, r);
       ctx.beginPath();
-      ctx.arc(s.x, s.y, Math.max(1, r), 0, Math.PI * 2);
-      ctx.fill();
+      if (n.data.kind === "conversation") {
+        const stroke = Math.max(2.5, r * 0.28);
+        ctx.strokeStyle = n.color;
+        ctx.lineWidth = stroke;
+        ctx.arc(s.x, s.y, Math.max(0.5, rr - stroke / 2), 0, Math.PI * 2);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = n.color;
+        ctx.arc(s.x, s.y, rr, 0, Math.PI * 2);
+        ctx.fill();
+      }
       if (n === lit && glow.t > 0.05) {
         ctx.globalAlpha = glow.t;
         ctx.strokeStyle = O.text;
@@ -878,6 +1088,24 @@ function Graph({
     ctx.clearRect(0, 0, w, h);
     // A click on the map travels the view to what was clicked. Retargeted
     // each frame rather than aimed once, because the node is still drifting.
+    const zoomTo = zoomToRef.current;
+    if (zoomTo) {
+      const now = performance.now();
+      const dt = Math.min(0.1, (now - zoomTo.at) / 1000);
+      zoomTo.at = now;
+      const v = viewRef.current;
+      // Eased in log space, so zooming in and out feel the same speed.
+      const step = ease(0.35, dt);
+      let scale = Math.exp(Math.log(v.scale) + (Math.log(zoomTo.scale) - Math.log(v.scale)) * step);
+      if (Math.abs(scale / zoomTo.scale - 1) < 0.001) {
+        scale = zoomTo.scale;
+        zoomToRef.current = null;
+      }
+      const k = scale / v.scale;
+      v.x = zoomTo.px - (zoomTo.px - v.x) * k;
+      v.y = zoomTo.py - (zoomTo.py - v.y) * k;
+      v.scale = scale;
+    }
     const travel = travelRef.current;
     if (travel) {
       const t = Math.min(1, (performance.now() - travel.t0) / 460);
@@ -920,7 +1148,7 @@ function Graph({
       }
     }
 
-    // Whatever moved the map this frame, the moons follow.
+    // Whatever moved the map this frame, the bridges follow.
     settleMoons(moonsRef.current, hoverRef.current);
 
     drawObsidian(ctx, w, h, viewRef.current.scale);
@@ -949,17 +1177,24 @@ function Graph({
       scale = Math.min((w * 0.94) / spanX, (h * 0.94) / spanY, 3.2);
       pad = maxR + 34 / scale;
     }
+    // The spacing setting is a zoom on the framed map, so "Room" shows the
+    // same shape closer and "Close" steps back until it is all in view. It is
+    // applied here, not in the layout: a layout that scaled was self-similar
+    // and this fit divided the same factor straight back out.
+    scale = Math.min(MAX_ZOOM, scale * (SPREAD_ZOOM[spreadRef.current] || 1));
     const midX = (Math.max(...xs) + Math.min(...xs)) / 2;
     const midY = (Math.max(...ys) + Math.min(...ys)) / 2;
     // One node with no position made the whole view NaN, and nothing was
     // drawn again — the next fit read the same NaN.
     if (!Number.isFinite(midX) || !Number.isFinite(midY) || !Number.isFinite(scale)) return;
+    zoomToRef.current = null;
     viewRef.current = { x: -midX * scale, y: -midY * scale, scale };
     fitScaleRef.current = scale;
   }, []);
 
-  const build = useCallback(async () => {
-    const data = await loadGraph(folder);
+  const build = useCallback(async (loaded?: GraphData) => {
+    const data = loaded ?? (await loadGraph(folder));
+    lastGraphRef.current = JSON.stringify(data);
     setEmpty(data.nodes.length === 0);
 
     const colors = labelColors(data.nodes.map((n) => n.tag));
@@ -987,22 +1222,18 @@ function Graph({
     let nodes: Node[] = data.nodes.map((d) => {
       const old = previous.get(d.id);
       const isConversation = d.kind === "conversation";
-      const isMoon = d.kind === "moon" || d.kind === "bridge";
+      const isBridge = d.kind === "bridge";
       const convTag =
         isConversation && d.session_id != null && byTagRef.current ? catMap[d.session_id] : "";
       return {
         data: d,
-        // A moon is visibly smaller than the claim it hangs from. It is the
-        // reply, not a second idea — drawn the same size it would read as one
-        // more thing to be argued with rather than as the argument back.
+        // A bridge is visibly smaller than the claims it stands between — it
+        // is the sentence that settled them, not a second idea.
         r: isConversation
-          ? CONVERSATION_RADIUS + Math.min(12, d.weight * 2)
-          : isMoon
+          ? CONVERSATION_RADIUS
+          : isBridge
             ? MOON_RADIUS
             : IDEA_RADIUS + Math.min(8, (d.weight - 1) * 4),
-        // Its planet's colour: an answer is about the same subject as the
-        // claim it defends, and giving it one of its own would put a stray
-        // colour in the key for something that is not a subject.
         // A bridge is nobody's subject: it is the sentence that let two
         // subjects disagree and both stand, so it takes the colour the
         // contradiction line had rather than either side's.
@@ -1021,27 +1252,6 @@ function Graph({
       };
     });
 
-    // Grouped by tag: conversations sharing one are put next to each other,
-    // and a force layout pulls them together below. Untagged ones come last.
-    const tagOfNode = new Map<Node, string>();
-    if (byTagRef.current) {
-      for (const n of nodes)
-        if (n.data.kind === "conversation" && n.data.session_id != null && catMap[n.data.session_id])
-          tagOfNode.set(n, catMap[n.data.session_id]);
-      const convs = nodes
-        .filter((n) => n.data.kind === "conversation")
-        .map((n, i) => ({ n, i }))
-        .sort((a, b) => {
-          const ta = tagOfNode.get(a.n);
-          const tb = tagOfNode.get(b.n);
-          if (ta && tb && ta !== tb) return ta.localeCompare(tb);
-          if (!!ta !== !!tb) return ta ? -1 : 1;
-          return a.i - b.i;
-        });
-      let k = 0;
-      nodes = nodes.map((n) => (n.data.kind === "conversation" ? convs[k++].n : n));
-    }
-    tagGroupsRef.current = [...tagOfNode.entries()];
     // By session id rather than node, so the discs read live nodes even after
     // a rebuild has replaced the node objects.
     tagsBySessionRef.current = new Map(
@@ -1099,50 +1309,178 @@ function Graph({
       if (tethered(n)) continue;
       n.r = 4 + Math.sqrt(degree.get(n) ?? 0) * 2.2;
     }
+
+    // Grouped by category: pack one disc per category and give every
+    // conversation, and every idea that came out of it, a starting place inside
+    // it. Read after the radii are set, so the packing measures each system by
+    // the disc it will actually draw. `groupOf` maps every node to the disc it
+    // belongs to; the group forces read it to treat each disc as its own map.
+    groupDiscsRef.current = new Map();
+    groupKeyRef.current = new Map();
+    const groupOf = groupKeyRef.current;
+    familyKeyRef.current = new Map();
+    const familyOf = familyKeyRef.current;
+    groupAtRef.current = new Map();
+    // Nothing categorised means nothing to group: leave "Grouped by category"
+    // a no-op rather than gathering the whole map into one undrawn disc.
+    const categorised = nodes.some(
+      (n) =>
+        n.data.kind === "conversation" &&
+        n.data.session_id != null &&
+        !!catMap[n.data.session_id],
+    );
+    if (byTagRef.current && categorised) {
+      const groups = new Map<string, GroupSpot[]>();
+      const spots = new Map<Node, GroupSpot>();
+      for (const n of nodes) {
+        if (n.data.kind !== "conversation" || n.data.session_id == null) continue;
+        const key = catMap[n.data.session_id] || NONE_GROUP;
+        const spot: GroupSpot = { conv: n, ideas: [] };
+        spots.set(n, spot);
+        const list = groups.get(key);
+        if (list) list.push(spot);
+        else groups.set(key, [spot]);
+      }
+      // An idea belongs to the conversation it came from, so it is filed by the
+      // "from" links rather than guessed at. A shared idea can only sit in one
+      // disc: it goes to the first conversation that produced it, and its links
+      // to the others still draw across the edges.
+      const assigned = new Set<Node>();
+      for (const l of links) {
+        if (l.kind !== "from") continue;
+        const src = l.source as Node;
+        const idea = l.target as Node;
+        if (assigned.has(idea)) continue;
+        const spot = spots.get(src);
+        if (!spot) continue;
+        spot.ideas.push(idea);
+        assigned.add(idea);
+      }
+      const plan = packGroupTargets(groups);
+      groupDiscsRef.current = plan.discs;
+      groupAtRef.current = plan.at;
+      // Every conversation, and every idea it was assigned, now knows its disc.
+      for (const [key, members] of groups) {
+        for (const spot of members) {
+          groupOf.set(spot.conv, key);
+          familyOf.set(spot.conv, spot.conv);
+          for (const idea of spot.ideas) {
+            groupOf.set(idea, key);
+            familyOf.set(idea, spot.conv);
+          }
+        }
+      }
+      // Cross-disc links are gone: a shared idea is filed in one disc, so its
+      // links to the others no longer pull or draw. Endpoints are node objects
+      // here, but resolve an id string the way the build above does.
+      const groupNode = (end: Node | string): Node | undefined =>
+        typeof end === "string" ? byId.get(end) : end;
+      links = links.filter((l) => {
+        const a = groupNode(l.source as Node | string);
+        const b = groupNode(l.target as Node | string);
+        return !!a && !!b && groupOf.has(a) && groupOf.has(b) && groupOf.get(a) === groupOf.get(b);
+      });
+      linksRef.current = links;
+      // Turning grouping on with the groups already mixed together used to be
+      // what flung the map apart: seed every conversation and idea at the place
+      // the packing gave it, so the change is a settle rather than a scramble.
+      for (const [n, t] of plan.at) {
+        n.x = t.x;
+        n.y = t.y;
+      }
+    }
+
+    const grouped = groupOf.size > 0;
+
     const sim = forceSimulation<Node, Link>(nodes)
       .force(
         "link",
         forceLink<Node, Link>(links)
           .id((n) => n.data.id)
           .distance((l) => {
-            // The spacing setting widens and narrows the springs as well as
-            // the push: without this it only moved the charge, and "roomy"
-            // mostly fought the link springs instead of spreading the map.
-            const spacing = SPREAD_INNER[spreadRef.current];
-            // A moon is already pinned beside its planet every frame, so this
-            // spring can only pull on the *planet*. At the "related" distance
-            // it would shove the claim 280 units away from its own answer.
-            if (l.kind === "answers" || l.kind === "bridges") return MOON_ORBIT;
-            return OBSIDIAN.link * spacing;
+            // A bridge is already pinned at its midpoint every frame, so this
+            // spring can only pull on the two ideas. At the "related" distance
+            // it would shove them apart along with everything else.
+            if (l.kind === "bridges") return MOON_ORBIT;
+            return OBSIDIAN.link;
           })
-          .strength((l) =>
-            l.kind === "answers" || l.kind === "bridges" ? 0 : OBSIDIAN.linkStrength,
-          ),
+          // Grouped, two ideas from different conversations in the same disc
+          // are held apart more weakly, so the cross-conversation charge can
+          // pull their families into separate piles. "from" links and same-
+          // family links are untouched.
+          .strength((l) => {
+            if (l.kind === "bridges") return 0;
+            const base = OBSIDIAN.linkStrength;
+            if (!grouped) return base;
+            const s =
+              typeof l.source === "string" ? byId.get(l.source) : (l.source as Node);
+            const t =
+              typeof l.target === "string" ? byId.get(l.target) : (l.target as Node);
+            const fs = s ? familyOf.get(s) : undefined;
+            const ft = t ? familyOf.get(t) : undefined;
+            return fs !== undefined && ft !== undefined && fs !== ft
+              ? base * repulsionRef.current.link
+              : base;
+          }),
       )
       // Bigger nodes push harder, so conversations claim their own space.
-      .force("charge", forceManyBody<Node>().strength((n) => chargeOf(n)))
-      .force("tags", tagOfNode.size ? forceTags(tagOfNode) : null)
-      // Grouped by category, the groups have to clear each other as wholes —
-      // the discs the paint pass draws round them are in this same layout's
-      // coordinates, so this is what keeps the rings from overlapping.
-      .force("tagGroups", tagOfNode.size ? forceTagGroups(tagOfNode, links) : null)
+      // Grouped, the push is confined to a node's own disc, so it spreads each
+      // category's members without letting one disc shove another.
+      .force(
+        "charge",
+        grouped
+          ? forceGroupCharge(groupOf, chargeOf, familyKeyRef.current, () => repulsionRef.current.charge)
+          : forceManyBody<Node>().strength(chargeOf),
+      )
       // The label hangs below the node rather than around it, so this is an
       // approximation, not a tight fit — but it is what keeps a node with a
       // long title from being crowded before its label ever gets a chance to
       // draw.
-      .force("collide", forceCollide<Node>().radius((n) => collideOf(n)))
+      .force(
+        "collide",
+        forceCollide<Node>().radius((n) => collideOf(n)),
+      )
       // Strong enough to hold the map around the origin, so the initial framing
       // stays valid as the simulation keeps moving. Too weak and it slowly
       // wanders out of view while you watch it.
-      .force("center", forceCenter(0, 0).strength(0.25))
+      //
+      // Grouped, each node is held to its own disc centre instead, so the
+      // packing is not dragged onto the origin.
+      .force(
+        "center",
+        grouped
+          ? forceGroupCentre(groupOf, groupDiscsRef.current)
+          : forceCenter(0, 0).strength(0.25),
+      )
       // Ideas only link back to the conversations they came from, so anything
       // disconnected from the rest — a conversation whose ideas nobody
       // returned to — feels no pull but the charge's push, and given enough
       // ticks flies off on its own. A gentle spring to the origin per axis
       // holds every component in one map while leaving the local shape to the
       // links; forceCenter alone translates the centroid and cannot do this.
-      .force("x", forceX(0).strength(OBSIDIAN.center))
-      .force("y", forceY(0).strength(OBSIDIAN.center))
+      //
+      // Grouped, `forceGroupCentre` holds every node to its disc, and an origin
+      // spring would drag the far groups inward and collapse the packing — so
+      // the spring stands down there.
+      .force(
+        "x",
+        grouped ? null : forceX(0).strength(OBSIDIAN.center),
+      )
+      .force(
+        "y",
+        grouped ? null : forceY(0).strength(OBSIDIAN.center),
+      )
+      // Grouped, keep every member inside its disc.
+      .force(
+        "bounds",
+        grouped ? forceDiscBounds(groupOf, groupDiscsRef.current) : null,
+      )
+      // Grouped, hold each conversation near the place the packing gave it, so
+      // other conversations' ideas cannot drag it through the disc.
+      .force(
+        "anchor",
+        grouped ? forceFamilyAnchor(groupAtRef.current, familyKeyRef.current) : null,
+      )
       .alphaDecay(0.02)
       // Never freezes completely: a nudge keeps it alive enough to respond to a
       // drag without needing to be woken up.
@@ -1163,7 +1501,7 @@ function Graph({
     // one go froze the app for seconds on a large map, every time the style
     // changed or the map came back on screen.
     settleFor(sim, 60);
-    // Before the frame is measured, or a moon the simulation flung somewhere
+    // Before the frame is measured, or a bridge the simulation flung somewhere
     // is part of what the map is framed around.
     settleMoons(moonsRef.current);
     fitToView();
@@ -1186,10 +1524,6 @@ function Graph({
     // map has to be a different map, not the same one filtered on screen.
   }, [fitToView, folder]);
 
-  useEffect(() => {
-    buildRef.current = () => void build();
-  }, [build]);
-
   // Grouping changed, or a tag did while grouped: lay the map out again.
   useEffect(() => {
     try {
@@ -1205,7 +1539,13 @@ function Graph({
 
   useEffect(() => {
     void build();
-    const sub = onIdeasChanged(() => void build());
+    // Most changes during an extraction touch nothing the map shows. The same
+    // graph again is not laid out again: that reheated the whole simulation.
+    const sub = onIdeasChanged(async () => {
+      const data = await loadGraph(folder);
+      if (JSON.stringify(data) === lastGraphRef.current) return;
+      void build(data);
+    });
     return () => {
       void sub.then((un) => un());
       simRef.current?.stop();
@@ -1259,6 +1599,27 @@ function Graph({
       frameRef.current = requestAnimationFrame(loop);
       const c = canvasRef.current;
       if (!c || c.clientWidth === 0 || document.hidden) return;
+      // A map at rest is not repainted. Redrawing every node and label sixty
+      // times a second while nothing moved kept a core busy for as long as
+      // the map was on screen. Anything that can change the picture either
+      // shows up below or wakes the map for a moment (see `wake`).
+      const glow = glowRef.current;
+      const sim = simRef.current;
+      const busy =
+        !simEndedRef.current ||
+        travelRef.current !== null ||
+        zoomToRef.current !== null ||
+        dragNodeRef.current !== null ||
+        panRef.current !== null ||
+        (framedRef.current !== null && sim !== null && sim.alpha() > sim.alphaMin()) ||
+        Math.abs((hoverRef.current ? 1 : 0) - glow.t) > 0.01 ||
+        c.width !== Math.round(c.clientWidth * (window.devicePixelRatio || 1)) ||
+        performance.now() < wakeUntilRef.current;
+      if (!busy) {
+        simFrameRef.current = null;
+        lastFrameAt = null;
+        return;
+      }
       stepSimulation();
       try {
         draw();
@@ -1296,6 +1657,7 @@ function Graph({
     let lastH = 0;
     let settle: number | undefined;
     const ro = new ResizeObserver(() => {
+      wake();
       const w = canvas.clientWidth;
       const h = canvas.clientHeight;
       if (!w || !h) return;
@@ -1309,6 +1671,7 @@ function Graph({
       // forces read them once when they are set — so nudge the simulation
       // hard enough to settle into the new spacing.
       settle = window.setTimeout(() => {
+        wake();
         // d3 precomputes every force's per-node values once, in `initialize`,
         // so an accessor that reads the rules is only consulted then. Re-seeding
         // the links made the *distance* accessor read the new rules — and left
@@ -1330,14 +1693,14 @@ function Graph({
             | { radius: (f: (n: Node) => number) => unknown }
             | undefined;
           if (collide && typeof collide.radius === "function") {
-            collide.radius((n: Node) => collideOf(n));
+            collide.radius(collideOf);
           }
 
           const charge = sim.force("charge") as
             | { strength: (f: (n: Node) => number) => unknown }
             | undefined;
           if (charge && typeof charge.strength === "function") {
-            charge.strength((n: Node) => chargeOf(n));
+            charge.strength(chargeOf);
           }
 
           sim.alpha(0.8);
@@ -1366,22 +1729,6 @@ function Graph({
       ro.disconnect();
     };
   }, [fitToView]);
-
-  function screenPos(n: Node) {
-    const canvas = canvasRef.current;
-    if (!canvas) return null;
-    const s = toScreen(n, canvas.clientWidth, canvas.clientHeight);
-    const k = viewRef.current.scale;
-    return {
-      x: s.x,
-      y: s.y,
-      r: drawnRadius(n.r, k, canvas.clientWidth),
-      color: n.color,
-      below: s.y > canvas.clientHeight / 2,
-      width: canvas.clientWidth,
-      disc: true,
-    };
-  }
 
   /**
    * Frame a node: travel the view to it, and name it along with everything it
@@ -1432,13 +1779,7 @@ function Graph({
     const canvas = canvasRef.current;
     if (!canvas) return;
     cancelTravel();
-    const v = viewRef.current;
-    const scale = Math.min(MAX_ZOOM, Math.max(minZoom(fitScaleRef.current), v.scale * factor));
-    if (scale === v.scale) return;
-    const k = scale / v.scale;
-    v.x *= k;
-    v.y *= k;
-    v.scale = scale;
+    if (!zoomTowards(factor, 0, 0)) return;
     // Pulling back is a way of saying you are done with what you were looking
     // at, the same as it is on the wheel.
     if (factor < 1 && focusNodeRef.current && !panelRef.current) {
@@ -1448,14 +1789,24 @@ function Graph({
     dropHover();
   }
 
-  /** Let go of whatever was being pointed at. The overlay is anchored to
-   *  where the node was on screen, so any move of the view leaves it sitting
-   *  over empty map. */
+  /** Aim the eased zoom by a factor about a screen point (from the frame's
+   *  centre). Repeated notches stack on the target, not the current scale,
+   *  so a fast spin goes as far as the notches say. False if already at the
+   *  limit. */
+  function zoomTowards(factor: number, px: number, py: number): boolean {
+    const v = viewRef.current;
+    const from = zoomToRef.current?.scale ?? v.scale;
+    const scale = Math.min(MAX_ZOOM, Math.max(minZoom(fitScaleRef.current), from * factor));
+    if (scale === from) return false;
+    zoomToRef.current = { scale, px, py, at: zoomToRef.current?.at ?? performance.now() };
+    return true;
+  }
+
+  /** Let go of whatever was being pointed at. The ring is anchored to where
+   *  the node was on screen, so any move of the view leaves it over empty map. */
   function dropHover() {
     releasePin(hoverRef.current);
     hoverRef.current = null;
-    setHovered(null);
-    setHoverAt(null);
   }
 
   /**
@@ -1477,6 +1828,7 @@ function Graph({
     // while the view is moving toward it, and the whole map appears to shake.
     n.fx = n.x ?? 0;
     n.fy = n.y ?? 0;
+    zoomToRef.current = null;
     travelRef.current = {
       node: n,
       fromX: v.x,
@@ -1548,7 +1900,8 @@ function Graph({
     return (
       link.kind === "related" ||
       link.kind === "recall" ||
-      link.kind === "contradicts"
+      link.kind === "contradicts" ||
+      link.kind === "walkback"
     );
   }
 
@@ -1611,7 +1964,15 @@ function Graph({
   }
 
   return (
-    <div className={`split${panel && panelSide === "left" ? " panel-left" : ""}`}>
+    <div
+      className={`split${panel && panelSide === "left" ? " panel-left" : ""}`}
+      // Any hand on the map may change the picture: it paints until it rests.
+      onPointerMoveCapture={wake}
+      onPointerDownCapture={wake}
+      onPointerUpCapture={wake}
+      onWheelCapture={wake}
+      onKeyDownCapture={wake}
+    >
     <div
       className="split-main graph-wrap"
       // Hover ends when the pointer leaves the map — not when it lands on the
@@ -1630,8 +1991,6 @@ function Graph({
         }
         releasePin(hoverRef.current);
         hoverRef.current = null;
-        setHovered(null);
-        setHoverAt(null);
         edgeHoverRef.current = null;
         setEdgeHover(null);
         setCursor("");
@@ -1663,13 +2022,10 @@ function Graph({
             // The first real movement of the drag wakes it instead.
             hit.fx = hit.x ?? 0;
             hit.fy = hit.y ?? 0;
-            // Drop the hover overlay. It is anchored to where the node was when
-            // you pointed at it, so during a drag the nudges hang in empty space
-            // while the node moves away — and dimming the map is the opposite of
-            // what you want while pushing it around.
+            // Drop the hover ring. It is anchored to where the node was when
+            // you pointed at it, so during a drag it hangs in empty space
+            // while the node moves away.
             hoverRef.current = null;
-            setHovered(null);
-            setHoverAt(null);
           }
           panRef.current = { x: e.clientX, y: e.clientY, moved: false };
         }}
@@ -1727,9 +2083,6 @@ function Graph({
               hit.fx = hit.x ?? 0;
               hit.fy = hit.y ?? 0;
             }
-            setHovered(hit?.data ?? null);
-            const at = hit ? screenPos(hit) : null;
-            setHoverAt(at);
           }
 
           // A correlation or contradiction line names how two ideas connect —
@@ -1750,7 +2103,7 @@ function Graph({
           if (edge) {
             const rect = canvasRef.current?.getBoundingClientRect();
             const next = {
-              kind: edge.kind as "related" | "recall" | "contradicts",
+              kind: edge.kind as "related" | "recall" | "contradicts" | "walkback",
               a: (edge.source as Node).data,
               b: (edge.target as Node).data,
               reasoning: edge.reasoning,
@@ -1831,10 +2184,8 @@ function Graph({
           // already open closes it and stays where it is — flying the map
           // somewhere while taking away what you were reading is the worst of
           // both. Anything else opens and travels together.
-          // A moon opens the file of the idea it hangs from — that is where
-          // its dispute lives, and where the answer can be added to or taken
-          // back. It has no file of its own to open, deliberately: it is a
-          // reply to a claim, not a claim.
+          // A bridge has no file of its own to open, deliberately: it is the
+          // sentence that let two claims both stand, not a claim.
           const isConversation = hit.data.kind === "conversation";
           const id = isConversation ? hit.data.session_id : hit.data.idea_id;
           if (id === null) return;
@@ -1869,26 +2220,19 @@ function Graph({
           const rect = canvas.getBoundingClientRect();
           const px = e.clientX - rect.left - rect.width / 2;
           const py = e.clientY - rect.top - rect.height / 2;
-          const v = viewRef.current;
-          const scale = Math.min(
-            MAX_ZOOM,
-            Math.max(minZoom(fitScaleRef.current), v.scale * Math.exp(-e.deltaY * 0.0015)),
-          );
+          const factor = Math.exp(-e.deltaY * 0.0015);
           // Pulling back is a way of saying you are done with what you were
           // looking at, the same as clicking away from it. Zooming further in
           // is not — that is still looking. Neither is pulling back while a
           // file is open: that is reading one thing and glancing at where it
           // sits, and dropping the focus there would leave the open file with
           // nothing lit on the map.
-          if (scale < v.scale && focusNodeRef.current && !panelRef.current) {
+          if (factor < 1 && focusNodeRef.current && !panelRef.current) {
             focusNodeRef.current = null;
             revealRef.current = new Set();
           }
-          // Whatever is under the cursor stays under it.
-          const k = scale / v.scale;
-          v.x = px - (px - v.x) * k;
-          v.y = py - (py - v.y) * k;
-          v.scale = scale;
+          // Whatever is under the cursor stays under it, all the way there.
+          zoomTowards(factor, px, py);
           // The overlay is anchored to where the node was on screen when it
           // was pointed at. Zooming moves the node and left the highlight
           // behind, sitting over empty map — so it goes, the same way it does
@@ -1995,6 +2339,28 @@ function Graph({
                   Grouped by category
                 </button>
               </div>
+              {byTag && (
+                <>
+                  <p className="graph-arrange-head">Other conversations' ideas</p>
+                  <div className="graph-arrange-row">
+                    {MAP_FAMILY_REPULSIONS.map((m) => (
+                      <button
+                        type="button"
+                        key={m.value}
+                        className={repulsion === m.value ? "on" : undefined}
+                        title={m.blurb}
+                        onClick={() => {
+                          void getSettings().then((st) =>
+                            saveSettings({ ...st, map_family_repulsion: m.value }),
+                          );
+                        }}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
               <p className="graph-arrange-head">Moving the nodes</p>
               <div className="graph-arrange-row">
                 <button
@@ -2029,21 +2395,14 @@ function Graph({
         </p>
       )}
 
-      {hovered &&
-        hoverAt &&
-        // Pulled back far enough, pointing at a speck draws only the ring and
-        // the name on the canvas — the dimming card over a dot nobody can read
-        // the nudges of is the wash that made pointing stop below this zoom
-        // once before.
-        viewRef.current.scale >= READABLE_ZOOM && <Nudges node={hovered} at={hoverAt} />}
-
       {/* The hovered node's name is drawn on the canvas beside it — the card
           that used to pin itself to a corner of the screen said the same
           thing twice, and stayed long after the pointer had moved on. */}
 
       <div className={legendAll ? "graph-key all" : "graph-key"}>
         <span className="conv-key">
-          <i style={{ background: "var(--accent)" }} /> conversation
+          {/* A conversation is drawn hollow, so its key swatch is too. */}
+          <i style={{ background: "transparent", border: "2px solid var(--accent)" }} /> conversation
         </span>
         {/* Every category can be reached, but only the first few are listed
             until asked — a pinned one always stays in view. */}
@@ -2140,7 +2499,11 @@ function Graph({
           }}
         >
           <div className={`relation-kind ${edgeHover.kind}`}>
-            {edgeHover.kind === "contradicts" ? "Contradiction" : "Related"}
+            {edgeHover.kind === "contradicts"
+              ? "Contradiction"
+              : edgeHover.kind === "walkback"
+                ? "Walk-back"
+                : "Related"}
           </div>
           <div className="relation-side">{edgeHover.a.label}</div>
           <div className="relation-side">{edgeHover.b.label}</div>
@@ -2152,6 +2515,9 @@ function Graph({
               this is the moment somebody is looking at it. */}
           {edgeHover.kind === "contradicts" && (
             <div className="relation-do">Click to resolve it</div>
+          )}
+          {edgeHover.kind === "walkback" && (
+            <div className="relation-do">You were unsure — both ideas stay</div>
           )}
         </div>
       )}
@@ -2193,75 +2559,6 @@ function Graph({
           )}
         </FilePanel>
       )}
-    </div>
-  );
-}
-
-/**
- * The hover treatment: the map dims, and the AI's points on this node animate
- * out from behind it — green where the thinking holds, red where it is thin.
- *
- * DOM over the canvas rather than drawn into it, because these need text, hover
- * states, and transitions. Everything animates on transform and opacity only.
- */
-function Nudges({
-  node,
-  at,
-}: {
-  node: GraphNode;
-  at: { x: number; y: number; r: number; color: string; below: boolean; disc: boolean; width: number };
-}) {
-  const points = [
-    ...node.strong.map((text) => ({ text, kind: "strong" as const })),
-    ...node.weak.map((text) => ({ text, kind: "weak" as const })),
-  ];
-  if (points.length === 0) return null;
-
-  // Beside the node and already open. The doubts used to hide behind a ring
-  // of "AI" bubbles round the node, each read only by pointing at it — over
-  // the node, and over its neighbours. Left of it where they fit, because its
-  // name is drawn to its right.
-  const left = at.x - at.r - 18 > 300 || at.x > at.width / 2;
-  return (
-    <div className="nudge-layer">
-      <div className="wash" />
-      {at.disc && (
-      <span
-        className="hover-node"
-        style={
-          {
-            left: at.x,
-            top: at.y,
-            width: at.r * 2,
-            height: at.r * 2,
-            background: at.color,
-            "--halo": at.color,
-          } as React.CSSProperties
-        }
-      />
-      )}
-      <div
-        className={left ? "ai-notes left" : "ai-notes"}
-        style={{
-          left: left ? undefined : at.x + at.r + 18,
-          right: left ? at.width - at.x + at.r + 18 : undefined,
-          top: at.y,
-        }}
-      >
-        {points.map((p, i) => (
-          <div
-            key={i}
-            className={`ai-note ${p.kind}`}
-            style={{ animationDelay: `${i * 45}ms` }}
-          >
-            <span className="ai-note-mark">{p.kind === "strong" ? "AI · holds" : "AI · doubts"}</span>
-            {p.text}
-            {p.kind === "weak" && node.weak_quotes?.[p.text] && (
-              <span className="note-context">“{node.weak_quotes[p.text]}”</span>
-            )}
-          </div>
-        ))}
-      </div>
     </div>
   );
 }

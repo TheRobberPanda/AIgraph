@@ -1,31 +1,21 @@
 import { markWords, repeatedSentences } from "../lib/similarity";
-import { useRememberedText } from "../lib/remembered";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import Markdown from "./Markdown";
 import RecallHighlight from "./RecallHighlight";
 import { recallSentences } from "../lib/recall";
-import SpeakInto from "./SpeakInto";
-import { useUndoable } from "../lib/undo";
 import Sheet from "./Sheet";
 import Resolve from "./Resolve";
 import Addenda from "./Addenda";
-import { IconChevron, IconSend } from "./Icons";
+import { IconChevron } from "./Icons";
 import { dateTime, plainDate } from "../lib/format";
 import { labelColor } from "../lib/labels";
 import { listSessions } from "../lib/chat";
-import { getSettings, onSettingsChanged, type ChatStance } from "../lib/settings";
 import {
-  answerDispute,
-  answerSessionDispute,
   conversationView,
-  digestDisputeAnswer,
-  ideaDeepDive,
   ideaView,
   unresolveRelation,
   type ConversationView,
-  type DisputeAnswer,
   type Segment,
-  type SessionDisputeAnswer,
   type IdeaView,
 } from "../lib/views";
 import { isImportConversation } from "../lib/import";
@@ -95,284 +85,126 @@ function withHit(text: string, from: number, hit: [number, number] | null): Reac
 }
 
 /**
- * One of the AI's notes, and its own small conversation.
+ * One relation shown on a file: a contradiction, or a walk-back.
  *
- * The notes were the end of the conversation: the app said "no measurement is
- * offered" and there was nothing to do about it — an observation you cannot
- * reply to is a verdict. So each one is a chat now: the note, the replies
- * already made under it, and a box that is simply there, waiting — "answer
- * this" greyed out in it, the way a typebox says what it is for.
- *
- * The answer is saved first and read back second. Reading back is a model
- * call; on a local model that is tens of seconds, and an answer lost because
- * the machine was busy would be the worst thing this could do to somebody who
- * had just written one.
+ * `a` is the side the file belongs to, `b` the other, and `label` is how the
+ * row names it. A shared shape because an idea's file and a conversation's
+ * show the same relation from the two sides.
  */
-/**
- * A note's words, and under them in grey the words of the person's it is
- * about — a doubt read away from its conversation otherwise says nothing of
- * what it is a doubt of.
- */
-function NoteText({ text, quote }: { text: string; quote?: string }) {
-  return (
-    <span>
-      {text}
-      {quote && <span className="note-context">“{quote}”</span>}
-    </span>
-  );
-}
-
-function Dispute({
-  ideaId,
-  sessionId,
-  challenge,
-  quote,
-  answers,
-  startOpen,
-  asked,
-  onAnswered,
-}: {
-  ideaId?: number;
-  /** Set when the note is on a whole conversation rather than one idea: the
-   *  reply is filed against the session, and there is no claim to read back. */
-  sessionId?: number;
-  challenge: string;
-  /** The person's words the note presses on, shown under it in grey. */
-  quote?: string;
-  /** Replies already recorded against this exact note. */
-  answers: { id: number; answer: string; claim?: string }[];
-  /** Set when this dispute is the one that was clicked to get here — the
-   *  chat is scrolled to it, since a file several screens long does not show
-   *  the bottom by default. */
-  startOpen?: boolean;
-  /** A question put to the reader rather than a doubt the model raised, so
-   *  it is not dressed as one and carries no "AI" badge. */
-  asked?: boolean;
-  onAnswered: () => void;
-}) {
-  const [draft, setDraft] = useRememberedText(`draft.dispute.${ideaId ?? "s" + sessionId}.${challenge.length}.${challenge.slice(0, 40)}`);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const undo = useUndoable(draft, setDraft);
-  const boxRef = useRef<HTMLTextAreaElement>(null);
-
-  // Arriving from the map, at a dispute several screens down the page. Being
-  // taken to the right page and left at the top of it is the same as not
-  // being taken anywhere.
-  useEffect(() => {
-    if (!startOpen) return;
-    boxRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
-  }, [startOpen]);
-
-  async function save() {
-    const text = draft.trim();
-    if (!text || busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      if (sessionId !== undefined) {
-        await answerSessionDispute(sessionId, challenge, text);
-        setDraft("");
-        onAnswered();
-        return;
-      }
-      if (ideaId === undefined) return;
-      const id = await answerDispute(ideaId, challenge, text);
-      setDraft("");
-      onAnswered();
-      // Reading it back is what makes it a moon. It can fail — no extraction
-      // model, a model that returns nothing usable — and the answer is
-      // already safe by then, so the failure is worth saying and not worth
-      // undoing anything for.
-      try {
-        await digestDisputeAnswer(id);
-      } catch (e) {
-        setError(`Saved, but not read back yet: ${e}`);
-      }
-      onAnswered();
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <div className={`dispute chat${asked ? " asked" : ""}`}>
-      {asked ? (
-        <p className="ask-why">{challenge}</p>
-      ) : (
-        <p className="note weak">
-          <span className="badge">AI</span>
-          <NoteText text={challenge} quote={quote} />
-        </p>
-      )}
-
-      {answers.map((a) => (
-        <p key={a.id} className="dispute-answered">
-          <span className="badge you">You</span>
-          {a.answer}
-          {/* A conversation-level answer is never read back into a claim — it
-              has no idea to hang from — so it is only the idea's answers that
-              can be waiting on that. */}
-          {ideaId !== undefined && !a.claim && <span className="tag">not read back yet</span>}
-        </p>
-      ))}
-
-      {/* The chat's own box, always here. Nothing to open first: a reply
-          that needs a click before it can be typed is a reply that mostly
-          does not happen. */}
-      <div className="dispute-box">
-        <textarea
-          ref={boxRef}
-          className="field dispute-field"
-          rows={2}
-          placeholder={asked ? "answer this" : "answer this dispute"}
-          value={draft}
-          disabled={busy}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => {
-            undo(e);
-            // Enter sends, as it does in the composer. A dispute is
-            // answered in a sentence or two; a paragraph needs shift.
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              void save();
-            }
-          }}
-        />
-        {/* Spoken rather than typed is the point of this box as much as
-            the box is: an argument you make out loud comes out in your
-            own words, and typing it invites editing it into something
-            tidier than you think. */}
-        <SpeakInto
-          disabled={busy}
-          onPhrase={(text) =>
-            setDraft((d) => (d ? `${d.replace(/\s+$/, "")} ${text}` : text))
-          }
-        />
-        <button
-          className="btn btn-send dispute-send"
-          disabled={busy || !draft.trim()}
-          data-tip="Answer it"
-          onClick={() => void save()}
-        >
-          {busy ? <span className="spinner" aria-hidden="true" /> : <IconSend />}
-        </button>
-      </div>
-
-      {error && <p className="error">{error}</p>}
-    </div>
-  );
+interface Clash {
+  relation_id: number;
+  a: { idea_id: number; claim: string };
+  b: { idea_id: number; claim: string };
+  label: string;
+  reasoning: string | null;
+  resolved: boolean;
+  resolution: string | null;
 }
 
 /**
- * Notes taken alongside an idea.
+ * The contradictions involving this file, and the sheet that settles them.
  *
- * Split under two headings rather than run together, and often absent entirely —
- * an idea with nothing left open is finished, and recording that is the right
- * outcome rather than a gap to fill.
- *
- * Which of the two you get follows the stance the conversation is set to,
- * because they are the same choice asked twice. Someone who set the chat to
- * push back is not asking for a summary of what held up; someone who set it
- * to lay things out is not asking to be argued with in the margin either.
- * The default shows both, which is what "default" has to mean.
+ * Unsettled first: a tension you cannot act on is just a complaint. Settled
+ * ones stay below, quieter, so a decision taken in haste can be taken back.
  */
-function Nudges({
-  strong,
-  weak,
-  weakQuotes,
-  ideaId,
-  sessionId,
-  answers,
-  sessionAnswers,
-  onAnswered,
+function Contradictions({
+  clashes,
+  onChanged,
+  onError,
 }: {
-  strong: string[];
-  weak: string[];
-  weakQuotes?: Record<string, string>;
-  /** Set only in an idea's own file. On a conversation's file the notes are
-   *  about the whole session, and there is no single idea to hang a moon
-   *  from — so they are answered against the conversation instead. */
-  ideaId?: number;
-  /** Set only in a conversation's own file. */
-  sessionId?: number;
-  answers?: DisputeAnswer[];
-  sessionAnswers?: SessionDisputeAnswer[];
-  onAnswered?: () => void;
+  clashes: Clash[];
+  onChanged: () => void;
+  onError: (e: unknown) => void;
 }) {
-  const [stance, setStance] = useState<ChatStance>("neutral");
-  useEffect(() => {
-    let alive = true;
-    const take = (s: { ask_why: boolean; chat_stance: ChatStance }) => {
-      if (!alive) return;
-      setStance(s.chat_stance);
-    };
-    void getSettings().then(take);
-    const un = onSettingsChanged(take);
-    return () => {
-      alive = false;
-      void un.then((f) => f());
-    };
-  }, []);
+  const [settling, setSettling] = useState<Clash | null>(null);
+  const [busy, setBusy] = useState<number | null>(null);
+  if (!clashes.length) return null;
 
-  // "Push back" wants the doubts; "lay it out" wants what held up, quietly.
-  const showStrong = stance !== "challenge";
-  const showWeak = stance !== "organize";
-  const strongShown = showStrong ? strong : [];
-  const weakShown = showWeak ? weak : [];
-
-  if (!strongShown.length && !weakShown.length) return null;
   return (
-    <div className="notes-panel">
-      {strongShown.length > 0 && (
-        <section>
-          <h3 className="section">Noted alongside</h3>
-          {/* Greyed back when it is the only thing here. Laying a thought out
-              is not the same as endorsing it, and a lone column of green
-              ticks reads as a verdict rather than as a summary. */}
-          <div className={showWeak ? "notes" : "notes summary-only"}>
-            {strongShown.map((t, i) => (
-              <p key={i} className="note strong">
-                <span className="badge">AI</span>
-                {t}
+    <>
+      {clashes
+        .filter((c) => !c.resolved)
+        .map((c) => (
+          <div key={c.relation_id} className="at-odds">
+            <p className="at-odds-head">This sits badly with</p>
+            <p className="at-odds-claim">{c.label}</p>
+            {c.reasoning && <p className="blurb">{c.reasoning}</p>}
+            <button className="btn subtle" onClick={() => setSettling(c)}>
+              Resolve it
+            </button>
+          </div>
+        ))}
+
+      {clashes
+        .filter((c) => c.resolved)
+        .map((c) => (
+          <div key={c.relation_id} className="at-odds settled">
+            <p className="at-odds-head">Settled with</p>
+            <p className="at-odds-claim">{c.label}</p>
+            {c.resolution && (
+              <p className="at-odds-stand">
+                <span className="muted">Both stand because </span>
+                {c.resolution}
               </p>
-            ))}
+            )}
+            <button
+              className="btn subtle"
+              disabled={busy === c.relation_id}
+              data-tip="Argue it again — the line comes back on the map"
+              onClick={() => {
+                setBusy(c.relation_id);
+                void unresolveRelation(c.relation_id)
+                  .then(onChanged)
+                  .catch(onError)
+                  .finally(() => setBusy(null));
+              }}
+            >
+              Resolve it again
+            </button>
           </div>
-        </section>
+        ))}
+
+      {settling && (
+        <Resolve
+          a={settling.a}
+          b={settling.b}
+          relationId={settling.relation_id}
+          reasoning={settling.reasoning ?? undefined}
+          resolution={settling.resolution ?? undefined}
+          onClose={() => setSettling(null)}
+          onChanged={onChanged}
+        />
       )}
-      {weakShown.length > 0 && (
-        <section>
-          <div className="notes">
-            {weakShown.map((t, i) => {
-              // A doubt you can answer, against the idea it is about or the
-              // conversation it was raised on. A box with a mic, either way —
-              // an argument made out loud comes out in your own words.
-              const recorded = sessionAnswers ?? answers ?? [];
-              return (ideaId !== undefined || sessionId !== undefined) && onAnswered ? (
-                <Dispute
-                  key={i}
-                  ideaId={ideaId}
-                  sessionId={sessionId}
-                  challenge={t}
-                  quote={weakQuotes?.[t]}
-                  answers={recorded.filter((a) => a.challenge === t)}
-                  onAnswered={onAnswered}
-                />
-              ) : (
-                <p key={i} className="note weak">
-                  <span className="badge">AI</span>
-                  <NoteText text={t} quote={weakQuotes?.[t]} />
-                </p>
-              );
-            })}
-          </div>
-        </section>
-      )}
-    </div>
+    </>
   );
 }
+
+/**
+ * Where an idea was softened and both sides were kept.
+ *
+ * Marked apart from a contradiction: nothing here is unsettled, and there is
+ * nothing to resolve. The muted line says why it is not a clash.
+ */
+function Walkbacks({
+  rows,
+}: {
+  rows: { key: number; claims: string; reasoning: string | null }[];
+}) {
+  if (!rows.length) return null;
+  return (
+    <>
+      <h2 className="section">Walk-backs</h2>
+      {rows.map((r) => (
+        <div key={r.key} className="at-odds walkback">
+          <p className="at-odds-claim">{r.claims}</p>
+          {r.reasoning && <p className="blurb">{r.reasoning}</p>}
+          <p className="muted">You were unsure — both ideas are kept.</p>
+        </div>
+      ))}
+    </>
+  );
+}
+
 
 /**
  * A conversation's file.
@@ -690,13 +522,26 @@ export function ConversationFile({
         </ul>
       )}
 
-      <Nudges
-        strong={view.strong}
-        weak={view.weak}
-        weakQuotes={view.weak_quotes}
-        sessionId={sessionId}
-        sessionAnswers={view.answers}
-        onAnswered={() => void load()}
+      {view.contradictions.length > 0 && <h2 className="section">Contradictions</h2>}
+      <Contradictions
+        clashes={view.contradictions.map((c) => ({
+          relation_id: c.relation_id,
+          a: { idea_id: c.idea_id, claim: c.idea_claim },
+          b: { idea_id: c.other_id, claim: c.other_claim },
+          label: `${c.idea_title || c.idea_claim} ⟷ ${c.other_title || c.other_claim}`,
+          reasoning: c.reasoning,
+          resolved: c.resolved,
+          resolution: c.resolution,
+        }))}
+        onChanged={() => void load()}
+        onError={(e) => setError(String(e))}
+      />
+      <Walkbacks
+        rows={view.walkbacks.map((w) => ({
+          key: w.relation_id,
+          claims: `${w.idea_claim} ⟷ ${w.other_claim}`,
+          reasoning: w.reasoning,
+        }))}
       />
     </aside>
   );
@@ -988,21 +833,6 @@ const STANCE_WORD: Record<string, string | undefined> = {
 
 /** An idea's file: everything supporting it, and how it has changed. */
 
-/**
- * Whether a margin note says anything the claim does not.
- *
- * A local model asked to read an idea back will sometimes hand back the idea,
- * and a section headed "In the margin" containing the sentence directly above
- * it is worse than no section at all.
- */
-function worthShowing(dive: string | null, claim: string): boolean {
-  if (!dive || !dive.trim()) return false;
-  const flatten = (t: string) =>
-    t.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, "").replace(/\s+/g, " ").trim();
-  const [d, c] = [flatten(dive), flatten(claim)];
-  return !(d === c || d.startsWith(c) || c.startsWith(d));
-}
-
 export function IdeaFile({
   ideaId,
   onOpenConversation,
@@ -1017,27 +847,9 @@ export function IdeaFile({
 }) {
   const [view, setView] = useState<IdeaView | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [dive, setDive] = useState<string | null>(null);
-  /** A contradiction being settled, opened over this file. */
-  const [settling, setSettling] = useState<{
-    relationId: number;
-    a: { idea_id: number; claim: string };
-    b: { idea_id: number; claim: string };
-    reasoning?: string;
-    resolution?: string;
-  } | null>(null);
-  /** A settled contradiction being taken back, so the button says so once. */
-  const [busyUnsettle, setBusyUnsettle] = useState<number | null>(null);
 
   const load = () => ideaView(ideaId).then(setView).catch((e) => setError(String(e)));
 
-  // The cached copy only. Nothing here asks a model for one: the button that
-  // used to is gone, and an open that quietly spent a model call would be a
-  // worse version of the same thing.
-  useEffect(() => {
-    setDive(null);
-    ideaDeepDive(ideaId, false, true).then(setDive).catch(() => {});
-  }, [ideaId]);
   useEffect(() => {
     setView(null);
     void load();
@@ -1158,111 +970,38 @@ export function IdeaFile({
             </div>
           ))}
 
-          {/* A reading already made for this idea, if there is one. There is
-              no button to make one any more: it sat under every idea offering
-              the model's opinion of a claim whose own words are three lines
-              above, and pressing it was a model call spent on being told what
-              you had just read. What is shown here now is only what was
-              generated before that button went. */}
-          {worthShowing(dive, view.claim) && (
-            <section className="dive">
-              {/* Through the markdown renderer, not raw paragraphs — the model
-                  writes emphasis, lists and occasional headings, and showing
-                  its asterisks verbatim reads as broken. */}
-              <div className="dive-text">
-                <Markdown>{dive!}</Markdown>
-              </div>
-            </section>
-          )}
-
           {/* Reconciliation has recorded these since it started judging pairs,
               and the map has drawn them — but the idea's own file, the one
               place somebody reads the idea properly, never mentioned them.
               Here, and actionable, because a tension you cannot act on is
               just a complaint. Settled ones stay listed below the open ones:
               a decision you cannot see is a decision you cannot take back. */}
-          {view.contradictions
-            .filter((c) => !c.resolved)
-            .map((c) => (
-              <div key={c.relation_id} className="at-odds">
-                <p className="at-odds-head">This sits badly with</p>
-                <p className="at-odds-claim">{c.other_claim}</p>
-                {c.reasoning && <p className="blurb">{c.reasoning}</p>}
-                <button
-                  className="btn subtle"
-                  onClick={() =>
-                    setSettling({
-                      relationId: c.relation_id,
-                      a: { idea_id: view.id, claim: view.claim },
-                      b: { idea_id: c.other_id, claim: c.other_claim },
-                      reasoning: c.reasoning ?? undefined,
-                      resolution: c.resolution ?? undefined,
-                    })
-                  }
-                >
-                  Resolve it
-                </button>
-              </div>
-            ))}
+          <Contradictions
+            clashes={view.contradictions.map((c) => ({
+              relation_id: c.relation_id,
+              a: { idea_id: view.id, claim: view.claim },
+              b: { idea_id: c.other_id, claim: c.other_claim },
+              label: c.other_claim,
+              reasoning: c.reasoning,
+              resolved: c.resolved,
+              resolution: c.resolution,
+            }))}
+            onChanged={load}
+            onError={(e) => setError(String(e))}
+          />
 
-          {/* And the ones already dealt with. Quieter, and the action is
-              undoing: "both can stand" decided in haste, or a reword made in
-              the wrong direction, can be argued with again from here. */}
-          {view.contradictions
-            .filter((c) => c.resolved)
-            .map((c) => (
-              <div key={c.relation_id} className="at-odds settled">
-                <p className="at-odds-head">Settled with</p>
-                <p className="at-odds-claim">{c.other_claim}</p>
-                {c.resolution && (
-                  <p className="at-odds-stand">
-                    <span className="muted">Both stand because </span>
-                    {c.resolution}
-                  </p>
-                )}
-                <button
-                  className="btn subtle"
-                  disabled={busyUnsettle === c.relation_id}
-                  data-tip="Argue it again — the line comes back on the map"
-                  onClick={() => {
-                    setBusyUnsettle(c.relation_id);
-                    void unresolveRelation(c.relation_id)
-                      .then(load)
-                      .catch((e) => setError(String(e)))
-                      .finally(() => setBusyUnsettle(null));
-                  }}
-                >
-                  Resolve it again
-                </button>
-              </div>
-            ))}
-
-          {/* The model's notes on the idea, and the small conversations that
-              answer them — at the foot of the page, where an answer belongs:
-              after the claim, the words it rests on, the reading and the
-              tensions, not crowded in among them. */}
-          <Nudges
-            strong={view.strong}
-            weak={view.weak}
-            weakQuotes={view.weak_quotes}
-            ideaId={view.id}
-            answers={view.answers}
-            onAnswered={load}
+          {/* Where this idea was later softened. The mirror of the
+              contradictions above: kept beside them, but with no action —
+              both sides were kept, so there is nothing to settle. */}
+          <Walkbacks
+            rows={view.walkbacks.map((w) => ({
+              key: w.relation_id,
+              claims: `${view.claim} ⟷ ${w.other_claim}`,
+              reasoning: w.reasoning,
+            }))}
           />
 
         </>
-      )}
-
-      {settling && (
-        <Resolve
-          a={settling.a}
-          b={settling.b}
-          relationId={settling.relationId}
-          reasoning={settling.reasoning}
-          resolution={settling.resolution}
-          onClose={() => setSettling(null)}
-          onChanged={load}
-        />
       )}
     </div>
   );

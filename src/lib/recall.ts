@@ -46,13 +46,24 @@ function dropPartial(text: string): string {
   return partial ? text.slice(0, at) : text;
 }
 
+/** Whether `at` sits inside an emphasis or code run still open at that point. */
+function insideInline(body: string, at: number): boolean {
+  const prefix = body.slice(0, at);
+  const odd = (re: RegExp) => (prefix.match(re) ?? []).length % 2 === 1;
+  return odd(/\*\*/g) || odd(/(?<!\*)\*(?!\*)/g) || odd(/`/g);
+}
+
 /** Where the sentence ending at the end of `body` begins. */
 function sentenceStart(body: string): number {
   // From the character before the closing punctuation, back to the previous
-  // sentence end or line break.
+  // sentence end or line break. A full stop inside an emphasis run is not a
+  // sentence end: an idea's title is set in bold and often holds two sentences
+  // of its own, and cutting at one left an unclosed `**` the wrapper refused.
   for (let j = body.length - 2; j >= 0; j--) {
     if (body[j] === "\n") return j + 1;
-    if (/[.!?…]/.test(body[j]) && /\s/.test(body[j + 1] ?? "")) return j + 1;
+    if (/[.!?…]/.test(body[j]) && /\s/.test(body[j + 1] ?? "") && !insideInline(body, j + 1)) {
+      return j + 1;
+    }
   }
   return 0;
 }
@@ -181,16 +192,24 @@ export function withKeptMarkers(text: string): string {
  * does only the first: the titles showed with nothing highlighted. A sentence
  * that names a known idea's full title in bold, when that idea is not marked
  * anywhere in the reply, gets the mark it should have had.
+ *
+ * The title is matched exactly first. When the model rewords it — the prompt
+ * tells it to copy the title, but it does not always — the bold span is also
+ * scored against the known titles, and marked only when one of them clearly
+ * wins. Under-merge: a wrong highlight ties a sentence to an idea it never
+ * drew on, which is worse than no highlight at all.
  */
 export function markNamedIdeas(text: string, titles: Map<string, number>): string {
   if (titles.size === 0 || !text.includes("**")) return text;
   const marked = new Set<number>();
   for (const m of normalise(text).matchAll(MARKER)) marked.add(Number(m[1]));
+  const known = knownTitles(titles);
   return text.replace(/(?:[^.!?…\n*]|\*(?!\*))*\*\*([^*\n]+)\*\*[^\n]*?(?:[.!?…](?=\s|$)|$)/gm, (sentence, _b, at: number) => {
     const next = text.slice(at + sentence.length);
     if (/\[\[\s*recall/i.test(sentence) || /^\s*(?:\[\[|\[\d)/.test(next)) return sentence;
     for (const b of sentence.matchAll(/\*\*([^*\n]+)\*\*/g)) {
-      const id = titles.get(titleKey(b[1]));
+      const name = titleKey(b[1]);
+      const id = titles.get(name) ?? bestMatch(stems(name), known, marked);
       if (id !== undefined && !marked.has(id)) {
         marked.add(id);
         return `${sentence}[[recall:${id}]]`;
@@ -206,33 +225,26 @@ export function markNamedIdeas(text: string, titles: Map<string, number>): strin
  * Just as often it names the old idea in its own words — "your earlier
  * thought that morality without belief is nothing" — with neither bold nor a
  * mark, and the connection showed as plain text. A sentence that points back
- * ("earlier", "before", "you recorded") and carries most of a known title's
- * words gets that idea's mark.
+ * ("earlier", "before", "you recorded", "this connects to") and carries most
+ * of a known title's words gets that idea's mark.
  */
 export function markEchoedIdeas(text: string, titles: Map<string, number>): string {
   if (titles.size === 0 || !ECHO_CUE.test(text)) return text;
   const marked = new Set<number>();
   for (const m of normalise(text).matchAll(MARKER)) marked.add(Number(m[1]));
-  const known = [...titles].map(([key, id]) => ({ id, words: stems(key) })).filter((t) => t.words.size >= 2);
+  const known = knownTitles(titles);
   return text.replace(/[^.!?…\n]+(?:[.!?…](?=\s|$)|$)/gm, (sentence, at: number) => {
     if (!ECHO_CUE.test(sentence) || /\[\[\s*recall/i.test(sentence)) return sentence;
     if (/^\s*(?:\[\[|\[\d)/.test(text.slice(at + sentence.length))) return sentence;
-    const said = stems(sentence);
-    let best: { id: number; score: number } | null = null;
-    for (const t of known) {
-      if (marked.has(t.id)) continue;
-      let hit = 0;
-      for (const w of t.words) if (said.has(w)) hit++;
-      const score = hit / t.words.size;
-      if (hit >= 2 && score >= 0.6 && (!best || score > best.score)) best = { id: t.id, score };
-    }
-    if (!best) return sentence;
-    marked.add(best.id);
-    return `${sentence}[[recall:${best.id}]]`;
+    const id = bestMatch(stems(sentence), known, marked);
+    if (id === undefined) return sentence;
+    marked.add(id);
+    return `${sentence}[[recall:${id}]]`;
   });
 }
 
-const ECHO_CUE = /\b(?:earlier|before|previously|last time|already (?:said|wrote|recorded)|you recorded|you wrote|you said|your own)\b/i;
+const ECHO_CUE =
+  /\b(?:earlier|before|previously|last time|already (?:said|wrote|recorded)|you recorded|you wrote|you said|your own|connects? to|connects with|extend(?:s|ed)?|echo(?:es|ed)?|aligns? with|relates? to|builds? on|consistent with)\b/i;
 
 const STOP = new Set(
   "a an the of to in is are be it that this and or for on with as by not no your you what their them they its from at was were has have who which but into than".split(" "),
@@ -243,6 +255,44 @@ function stems(s: string): Set<string> {
   const out = new Set<string>();
   for (const w of s.toLowerCase().match(/[a-z]+/g) ?? []) if (w.length > 2 && !STOP.has(w)) out.add(w.slice(0, 5));
   return out;
+}
+
+/** Every known title's stems, once, for the paraphrase match to score against. */
+function knownTitles(titles: Map<string, number>): { id: number; words: Set<string> }[] {
+  return [...titles]
+    .map(([key, id]) => ({ id, words: stems(key) }))
+    .filter((t) => t.words.size >= 2);
+}
+
+/**
+ * The one known idea `said` clearly restates, if any.
+ *
+ * Needs most of a title's content words (60%) and at least two of them, and
+ * only a single winner: a tie means two ideas fit equally, and guessing
+ * between them would over-merge.
+ */
+function bestMatch(
+  said: Set<string>,
+  known: { id: number; words: Set<string> }[],
+  marked: Set<number>,
+): number | undefined {
+  let best: { id: number; score: number } | null = null;
+  let ties = 0;
+  for (const t of known) {
+    if (marked.has(t.id)) continue;
+    let hit = 0;
+    for (const w of t.words) if (said.has(w)) hit++;
+    const score = hit / t.words.size;
+    if (hit >= 2 && score >= 0.6) {
+      if (!best || score > best.score) {
+        best = { id: t.id, score };
+        ties = 1;
+      } else if (score === best.score) {
+        ties++;
+      }
+    }
+  }
+  return best && ties === 1 ? best.id : undefined;
 }
 
 /** A title as matched against bold text: case, quotes and end punctuation aside. */

@@ -174,10 +174,12 @@ function titleOf(messages: HelperMessage[]): string {
  * than added to. Returns what was kept, or what was there before when there
  * was nothing new worth keeping.
  */
-export async function keepTalk(messages: HelperMessage[], previous: Talk | null): Promise<Talk | null> {
+export async function keepTalk(messages: HelperMessage[], previous: Talk | null, force = false): Promise<Talk | null> {
   const text = transcriptOf(messages);
   // One question and one answer is a talk; a greeting on its own is not.
-  if (!messages.some((m) => m.role === "user" && spoken(m)) || text.length < 40) return previous;
+  if (force) {
+    if (!text.trim()) return previous;
+  } else if (!messages.some((m) => m.role === "user" && spoken(m)) || text.length < 40) return previous;
   if (previous && previous.text === text) return previous;
   const before = previous ?? earlierCopy(text) ?? null;
   if (before && before.text === text) return before;
@@ -205,13 +207,14 @@ export function unweighed(): Talk[] {
   return talks().filter((t) => typeof t.rank !== "number");
 }
 
-/** The kept talks in the order they are worth being offered back in. */
-export function byRelevance(): Talk[] {
+/** The kept talks, newest first — the same order the rest of the rail uses.
+ *  A rank is only a tiebreak: judged by rank alone, every unweighed talk sank
+ *  to the bottom and the list read oldest-first. */
+export function byNewest(): Talk[] {
   return talks().sort((a, b) => {
-    const ra = a.rank ?? -1;
-    const rb = b.rank ?? -1;
-    if (ra !== rb) return rb - ra;
-    return b.saved_at.localeCompare(a.saved_at);
+    const byDate = b.saved_at.localeCompare(a.saved_at);
+    if (byDate !== 0) return byDate;
+    return (b.rank ?? -1) - (a.rank ?? -1);
   });
 }
 

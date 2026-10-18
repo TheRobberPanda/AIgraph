@@ -209,6 +209,8 @@ pub struct EmbeddedStatus {
     pub cuda_setup_available: bool,
     /// It is running now and answering.
     pub running: bool,
+    /// The GGUF the running server was started with, when this app started it.
+    pub running_file: Option<String>,
     /// Every GGUF already on disk, so one of several can be chosen.
     pub downloaded: Vec<String>,
     /// Bytes on disk for each of `downloaded`, in the same order.
@@ -222,6 +224,8 @@ pub struct Embedded {
     child: Option<std::process::Child>,
     /// The tail of the server's own output, kept so a failure can say why.
     log: Option<Arc<Mutex<VecDeque<String>>>>,
+    /// Which GGUF `child` is serving.
+    file: Option<String>,
 }
 
 impl Drop for Embedded {
@@ -232,7 +236,7 @@ impl Drop for Embedded {
 
 impl Embedded {
     pub fn new(app_data_dir: &Path) -> Self {
-        Self { root: app_data_dir.join("llm"), child: None, log: None }
+        Self { root: app_data_dir.join("llm"), child: None, log: None, file: None }
     }
 
     pub fn model_path(&self) -> PathBuf {
@@ -559,7 +563,6 @@ impl Embedded {
                 .split('·')
                 .nth(1)
                 .unwrap_or("cpu")
-                .trim()
                 .split_whitespace()
                 .next()
                 .unwrap_or("cpu")
@@ -579,7 +582,7 @@ impl Embedded {
     pub fn current_flavour(&self) -> Option<String> {
         let installed = self.installed_flavours();
         if let Some(pick) = self.preferred_flavour() {
-            if installed.iter().any(|f| *f == pick) {
+            if installed.contains(&pick) {
                 return Some(pick);
             }
         }
@@ -628,6 +631,7 @@ impl Embedded {
             cuda_available: cuda_available(),
             cuda_setup_available: cuda_setup_available(),
             running: self.is_running(),
+            running_file: if self.child.is_some() { self.file.clone() } else { None },
             downloaded_bytes: self
                 .downloaded()
                 .iter()
@@ -855,6 +859,7 @@ impl Embedded {
 
         self.child = Some(child);
         self.log = Some(log);
+        self.file = model.file_name().map(|n| n.to_string_lossy().into_owned());
         Ok(())
     }
 

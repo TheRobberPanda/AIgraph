@@ -1,9 +1,7 @@
 //! Session extraction: transcript in, verified ideas out.
 
-pub mod answer;
 pub mod clash;
 pub mod closing;
-pub mod deepen;
 pub mod paragraphs;
 pub mod prompt;
 pub mod replies;
@@ -58,9 +56,6 @@ pub struct Extraction {
     pub ideas: Vec<VerifiedIdea>,
     pub rejected: Vec<Rejected>,
     pub retried: bool,
-    /// What the model made of the whole conversation. Becomes the nudges on the
-    /// conversation's node.
-    pub conversation: crate::llm::types::ConversationNotes,
     /// A short, glanceable name for the conversation, e.g. "American Economic
     /// Empire". Empty if the model returned nothing usable.
     pub title: String,
@@ -108,13 +103,11 @@ pub async fn run_with_progress(
     // quote, only narrow what the model is tempted to reach for.
     let for_model = for_extraction(turns);
     let extracted = extractor.extract(&for_model, known_tags).await?;
-    let notes = extracted.conversation.clone();
     let title = extracted.title.trim().to_string();
     let definitions = verify_definitions(&extracted.definitions, turns);
 
     on_phase(Phase::Verifying);
     let mut first = sort_out(extracted.ideas, turns);
-    first.conversation = notes;
     first.title = title;
     first.subtags = extracted.subtags;
     first.definitions = definitions;
@@ -153,13 +146,6 @@ pub async fn run_with_progress(
         Ok(extracted) => {
             let mut second = sort_out(extracted.ideas, turns);
             second.retried = true;
-            // Keep the first pass's notes if the retry returned none — the
-            // retry prompt is focused on quotes, not on the whole conversation.
-            second.conversation = if extracted.conversation.notes.is_empty() {
-                first.conversation.clone()
-            } else {
-                extracted.conversation
-            };
             second.title = if extracted.title.trim().is_empty() {
                 first.title.clone()
             } else {
@@ -220,7 +206,6 @@ fn verify_definitions(raws: &[prompt::RawDefinition], turns: &[Turn]) -> Vec<Ver
                 quote: d.quote.clone(),
                 reasoning: String::new(),
                 tag: String::new(),
-                notes: vec![],
             };
             let located = verify::verify(&shell, turns).ok()?;
             seen.insert(d.term.trim().to_lowercase())
@@ -257,7 +242,6 @@ mod tests {
                 title: String::new(),
                 subtags: Vec::new(),
                 ideas: self.passes.get(n).cloned().unwrap_or_default(),
-                conversation: Default::default(),
                 definitions: vec![],
             })
         }
@@ -280,7 +264,6 @@ mod tests {
             quote: quote.into(),
             reasoning: String::new(),
             tag: String::new(),
-            notes: vec![],
         }
     }
 

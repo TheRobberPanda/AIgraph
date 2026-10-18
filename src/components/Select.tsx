@@ -24,6 +24,9 @@ export default function Select({
   placeholder,
   tip,
   icon,
+  className,
+  disabled,
+  label,
 }: {
   value: string;
   options: Option[];
@@ -32,6 +35,10 @@ export default function Select({
   tip?: string;
   /** A leading icon, drawn before the chosen label (e.g. a folder). */
   icon?: ReactNode;
+  className?: string;
+  disabled?: boolean;
+  /** Accessible name for the button. */
+  label?: string;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -52,9 +59,12 @@ export default function Select({
   }, [open]);
 
   return (
-    <div className="pick" ref={ref}>
+    <div className={className ? `pick ${className}` : "pick"} ref={ref}>
       <button
+        type="button"
         className={open ? "pick-head open" : "pick-head"}
+        disabled={disabled}
+        aria-label={label}
         onClick={() => setOpen((o) => !o)}
         data-tip={tip}
         aria-haspopup="listbox"
@@ -77,6 +87,7 @@ export default function Select({
           {options.map((o) => (
             <li key={o.value}>
               <button
+                type="button"
                 className={o.value === value ? "pick-option on" : "pick-option"}
                 role="option"
                 aria-selected={o.value === value}

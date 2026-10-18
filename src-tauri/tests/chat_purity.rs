@@ -5,7 +5,8 @@
 //!
 //! Recall is the one deliberate exception, and it is off unless someone turns
 //! it on. The test below pins that: nothing user-derived reaches the payload
-//! until `set_recall` is called, and when it is, only titles do.
+//! until `set_recall` is called, and when it is, only titles and the claims
+//! that say what those ideas mean.
 //!
 //! If you are here because this test failed, the chat payload gained something
 //! beyond the user's words and that one constant string. That may be
@@ -90,7 +91,7 @@ fn a_fresh_conversation_sends_no_turns() {
 }
 
 /// Recall is opt-in. Switched on, the system prompt gains only fixed
-/// instructions; the titles travel with the latest message alone, and are
+/// instructions; the ideas travel with the latest message alone, and are
 /// never stored as part of it.
 #[test]
 fn recall_adds_nothing_until_it_is_asked_for() {
@@ -102,7 +103,11 @@ fn recall_adds_nothing_until_it_is_asked_for() {
 
     let mut on = Conversation::new("llama3.2");
     on.push_user("ownership is a debt");
-    on.set_recall(Some(vec![(7, "Entitlement as the source of gratitude".into())]));
+    on.set_recall(Some(vec![aigraph_lib::chat::RecallIdea {
+        id: 7,
+        title: "Entitlement as the source of gratitude".into(),
+        claim: "Feeling owed follows from entitlement rather than from what was given.".into(),
+    }]));
     let loud = serde_json::to_value(on.to_request()).unwrap();
     let with = loud["system"].as_str().unwrap();
     let said = loud["messages"][0]["content"].as_str().unwrap();
@@ -114,11 +119,12 @@ fn recall_adds_nothing_until_it_is_asked_for() {
     assert!(with.starts_with(&sys), "recall is appended, never woven in");
     assert!(
         !with.contains("Entitlement"),
-        "the system prompt stays constant; titles ride on the message"
+        "the system prompt stays constant; ideas ride on the message"
     );
     assert!(said.starts_with("ownership is a debt"), "the person's words go first, untouched");
-    // Titles, and only titles. A claim, a quote, or a transcript reaching the
+    // Titles and claims, nothing more. A quote or a transcript reaching the
     // chat would be a different feature with a different cost.
     assert!(said.contains("[7] Entitlement as the source of gratitude"));
+    assert!(said.contains("claim: Feeling owed follows from entitlement"));
     assert_eq!(on.messages()[0].content, "ownership is a debt", "nothing attached is stored");
 }

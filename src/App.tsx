@@ -27,9 +27,11 @@ import {
   IconWarning,
   IconStop,
   IconRemake,
+  IconBranch,
   IconCall,
   IconChevron,
   IconArchive,
+  IconReview,
   IconTrash,
   IconDownload,
   IconUpload,
@@ -39,7 +41,7 @@ import {
 } from "./components/Icons";
 import DropImport from "./components/DropImport";
 import ImportNote from "./components/ImportNote";
-import { isImportConversation } from "./lib/import";
+import { importConversation, isImportConversation } from "./lib/import";
 import { pickAndExport, pickAndImport } from "./lib/intake";
 import ForkMap from "./components/ForkMap";
 import {
@@ -66,35 +68,36 @@ import {
 } from "./lib/making";
 import Confirm from "./components/Confirm";
 import CrashNotice from "./components/CrashNotice";
-import Definitions from "./components/Definitions";
+const Definitions = lazyPanel(() => import("./components/Definitions"));
 import QuickTune, { nextChatNumber } from "./components/QuickTune";
 import Sheet from "./components/Sheet";
-import Call from "./components/Call";
-import Queue from "./components/Queue";
-import Archive from "./components/Archive";
-import Trash from "./components/Trash";
+const Call = lazyPanel(() => import("./components/Call"));
+const Queue = lazyPanel(() => import("./components/Queue"));
+const Archive = lazyPanel(() => import("./components/Archive"));
+const Review = lazyPanel(() => import("./components/Review"));
+const Trash = lazyPanel(() => import("./components/Trash"));
 import Vitals from "./components/Vitals";
 import FolderMark from "./components/FolderMark";
 import ContextMenu from "./components/ContextMenu";
 import Tooltip from "./components/Tooltip";
 import FolderPicker from "./components/FolderPicker";
+import FolderMismatch from "./components/FolderMismatch";
 import Graph from "./components/Graph";
 import ConversationsRail from "./components/ConversationsRail";
 import MoveTo from "./components/MoveTo";
 import { sessionMenuItems } from "./components/SessionMenu";
-import { labelColor } from "./lib/labels";
-import Make from "./components/Make";
+const Make = lazyPanel(() => import("./components/Make"));
 import Ask from "./components/Ask";
 import Ideas from "./components/Ideas";
 import Models, { MODEL_PICKED, picksPending, sideOf } from "./components/Models";
-import WireLog from "./components/WireLog";
+const WireLog = lazyPanel(() => import("./components/WireLog"));
 import Credits, { dollars } from "./components/Credits";
 import ClassicTour from "./components/ClassicTour";
 import FirstRun, { firstRunPending, type Source as ModelSource } from "./components/FirstRun";
 import Helper from "./components/Helper";
 import { chatSuggest, onHelperUi, type HelperUi } from "./lib/helper";
 import Boundary from "./components/Boundary";
-import SettingsPanel from "./components/Settings";
+const SettingsPanel = lazyPanel(() => import("./components/Settings"));
 import {
   applyAccent,
   applyTheme,
@@ -119,13 +122,16 @@ import {
   type ExtractionProgress,
   type LastExtraction,
 } from "./lib/ideas";
+import { listReview, onReviewChanged } from "./lib/review";
 import Mic from "./components/Mic";
 import {
   currentFolder,
   folderColor,
+  foreignRecallFolders,
   listFolders,
   setCurrentFolder,
   ROOT_FOLDER,
+  type ForeignReference,
 } from "./lib/folders";
 import {
   onSpeakingChange,
@@ -137,15 +143,21 @@ import {
   downloadedVoiceReady,
   takeSentences,
   visibleReply,
+  askedToOpen,
+  dropOpeningLine,
 } from "./lib/voice";
 import { autoName, longDate, modelName, timeOnly } from "./lib/format";
+import { labelColor } from "./lib/labels";
 import { activeModels, openrouterCredits, runtimeStatus, type Layout, type RouterCredits } from "./lib/settings";
 import { sessionTurns } from "./lib/sessions";
 import { startDictation, stopDictation } from "./lib/dictation";
 import { OPEN_CONVERSATION_EVENT } from "./components/RecallHighlight";
+import { useStable } from "./lib/stable";
+import { lazyPanel } from "./lib/lazy";
 import {
   continueSession,
   deleteTurn,
+  categoryKinds,
   listSessions,
   markSessionOpened,
   renameSession,
@@ -167,6 +179,13 @@ import {
   type Selected,
   type Turn,
 } from "./lib/chat";
+import {
+  categoryOf,
+  onCategoriesChanged,
+  onOpenCategoryManager,
+  pruneCategories,
+  syncCatalog,
+} from "./lib/categories";
 
 /**
  * Where you can be.
@@ -447,6 +466,9 @@ export default function App() {
   const [showQueue, setShowQueue] = useState(false);
   const [showArchive, setShowArchive] = useState(false);
   const [showTrash, setShowTrash] = useState(false);
+  /** The Review sheet, and how many pairs are waiting — the badge's number. */
+  const [showReview, setShowReview] = useState(false);
+  const [reviewCount, setReviewCount] = useState(0);
   /** What the Make tab is making, so its progress follows you around the app. */
   const [making, setMaking] = useState<Making | null>(getMaking());
   const [showModels, setShowModels] = useState(false);
@@ -477,6 +499,13 @@ export default function App() {
   const [folderId, setFolderId] = useState<number>(ROOT_FOLDER);
   const [folderName, setFolderName] = useState("Root");
   const [pickingFolder, setPickingFolder] = useState(false);
+  /** Filing was asked for, but the conversation points back at ideas in a
+   *  folder other than the one it would go into. Holds what to do once the
+   *  person has chosen: file where it was going, or switch first. */
+  const [fileWarning, setFileWarning] = useState<{
+    folders: ForeignReference[];
+    then: "done" | "new";
+  } | null>(null);
   /** The chat's folder button this picker is attached to, when it should open
    *  upward from there instead of as a window over everything. */
   const [folderAnchor, setFolderAnchor] = useState<{ x: number; y: number; w: number } | null>(null);
@@ -550,10 +579,19 @@ export default function App() {
    *  still settle later, and must not touch the chat when it does. */
   const exchangeRef = useRef(0);
   /**
-   * An answer being asked for again: where it goes, the answers it already
-   * had, and the turns to put back if the new one never arrives.
+   * An answer being asked for again, or a message being said differently
+   * (`user`): where it goes, the variants that turn already had, and the turns
+   * to put back if the new one never arrives.
    */
-  const remakeRef = useRef<{ at: number; variants: Variant[]; before: Turn[] } | null>(null);
+  const remakeRef = useRef<{ at: number; variants: Variant[]; before: Turn[]; user?: boolean } | null>(
+    null,
+  );
+  /**
+   * A fork waiting for its first message: the chat is cut back to turn `at`,
+   * and what followed is already filed as a fork. The next thing sent starts
+   * the new branch; Cancel puts the old one back. See `forkHere`.
+   */
+  const [forking, setForking] = useState<{ at: number } | null>(null);
   /** The forks last sent to the backend, so an unchanged tree is not re-sent. */
   const sentForksRef = useRef("[]");
   /** When anything last came back from the model. */
@@ -671,6 +709,15 @@ export default function App() {
   /** The working name and category of a fresh, not-yet-filed conversation, told
    *  by the model as it is being had. Cleared when one is picked up. */
   const [annotation, setAnnotation] = useState<{ title?: string; category?: string } | null>(null);
+  /** The picked-up conversation's category as the rail shows it — the cache the
+   *  picker writes, so a pick made after opening shows here too. The store's
+   *  copy on `resumed` is only a snapshot from when it was opened. */
+  const [resumedCat, setResumedCat] = useState("");
+  useEffect(() => {
+    const read = () => setResumedCat(resumed ? categoryOf(resumed.id) || resumed.category : "");
+    read();
+    return onCategoriesChanged(read);
+  }, [resumed]);
   /** The head was right-clicked, and where. */
   const [headMenu, setHeadMenu] = useState<{ x: number; y: number; above?: number } | null>(null);
   /** Renaming it from the head, in place. */
@@ -920,6 +967,40 @@ export default function App() {
     void currentFolder().then(setFolderId).catch(() => {});
   }, []);
 
+  // The Review badge follows the engine without the sheet being open, so a pair
+  // it could not settle on its own is visible from wherever you are.
+  useEffect(() => {
+    const read = () =>
+      listReview()
+        .then((r) => setReviewCount(r.length))
+        .catch(() => {});
+    read();
+    const p = onReviewChanged(read);
+    return () => {
+      void p.then((un) => un());
+    };
+  }, []);
+
+  // Categories are cached by conversation, and a deleted one used to leave its
+  // category behind. Clear what earlier deletes stranded: a category stays only
+  // if its conversation is still in the store.
+  useEffect(() => {
+    listSessions(null)
+      .then((all) => pruneCategories(new Set(all.map((s) => s.id))))
+      .catch(() => {});
+  }, []);
+
+  // The picker lists the categories the person added and leaves out the
+  // defaults they hid; both live in the store, mirrored here once at start.
+  useEffect(() => {
+    categoryKinds()
+      .then((k) => syncCatalog({ hidden: k.hidden, custom: k.custom.map((m) => m.name) }))
+      .catch(() => {});
+  }, []);
+
+  // The category picker's New and Edit go to the categories table in Settings.
+  useEffect(() => onOpenCategoryManager(() => setView("settings")), []);
+
   useEffect(() => {
     void listFolders()
       .then((fs) => setFolderName(fs.find((f) => f.id === folderId)?.name ?? "Root"))
@@ -1053,13 +1134,15 @@ export default function App() {
   // Deletes, rewinds and answers slotted in move the tree's turns; the
   // backend's copy of the branches follows once nothing is being written.
   useEffect(() => {
-    if (streaming || answering !== null) return;
+    // A fork waiting for its message already told the backend about the
+    // branch it cut away; the screen alone no longer has it.
+    if (streaming || answering !== null || forking) return;
     const forks = collectForks(turns.filter((t) => !t.queued));
     const json = JSON.stringify(forks);
     if (json === sentForksRef.current) return;
     sentForksRef.current = json;
     void setForks(forks).catch(() => {});
-  }, [turns, streaming, answering]);
+  }, [turns, streaming, answering, forking]);
 
   /**
    * Stop, as pressed. The backend ends the stream and the send settles as
@@ -1258,6 +1341,11 @@ export default function App() {
       // current the moment the conversation is open.
       const marked = markSessionOpened(sessionId).catch(() => {});
       const main = await continueSession(sessionId);
+      // Continuing follows the conversation's own folder on the backend. The
+      // banner has to say the same, or a conversation picked up from another
+      // folder would file by what was on screen instead of where it lives.
+      const home = await currentFolder().catch(() => null);
+      if (home !== null) setFolderId(home);
       const [turns, forks, listed] = await Promise.all([
         sessionTurns(sessionId),
         // Turns past `main` are its filed branches, which come back as branches.
@@ -1488,6 +1576,7 @@ export default function App() {
    */
   function unwindInterrupted(ex: { index: number; text: string }) {
     remakeRef.current = null;
+    setForking(null);
     setTurns((t) => t.slice(0, ex.index));
     void rewindConversation(ex.index).catch(() => {});
     heardRef.current = [ex.text, heardRef.current].filter(Boolean).join(" ").trim();
@@ -1538,11 +1627,44 @@ export default function App() {
     const r = remakeRef.current;
     if (!r) return false;
     remakeRef.current = null;
+    setForking(null);
     setTurns(r.before);
     const forks = collectForks(r.before);
     sentForksRef.current = JSON.stringify(forks);
     void setForks(forks, pathMessages(r.before)).catch(() => {});
     return true;
+  }
+
+  /**
+   * Take the conversation somewhere else after turn `at`, an answer: the chat
+   * is cut back to it, and the next message sent is a variant of the one that
+   * followed — which is kept, with everything after it, as a fork.
+   */
+  async function forkHere(at: number) {
+    const old = turns[at + 1];
+    if (streaming || answering !== null || turns[at]?.role !== "assistant" || old?.role !== "user") return;
+    stopSpeaking();
+    setReadingTurn(null);
+    const variants: Variant[] = old.variants ? [...old.variants] : [];
+    variants[old.variant ?? 0] = { content: old.content, timing: old.timing, tail: turns.slice(at + 2) };
+    // The backend keeps the branch being left from now on, so nothing is lost
+    // if the window closes before the new message is sent.
+    const pending: Turn[] = [
+      ...turns.slice(0, at + 1),
+      { role: "user", content: "", variants: [...variants, { content: "", tail: [] }], variant: variants.length },
+    ];
+    try {
+      const forks = collectForks(pending);
+      await setForks(forks, pathMessages(turns.slice(0, at + 1)));
+      sentForksRef.current = JSON.stringify(forks);
+    } catch (e) {
+      setError(String(e));
+      return;
+    }
+    remakeRef.current = { at: at + 1, variants, before: turns, user: true };
+    setForking({ at });
+    setTurns((t) => [...t.slice(0, at + 1), ...t.filter((x) => x.queued)]);
+    inputRef.current?.focus();
   }
 
   /** Show another of a turn's answers, and everything that followed it. */
@@ -1646,12 +1768,25 @@ export default function App() {
     const ghost = resend && last?.role === "user" && last.content === text;
     const base = from ?? (ghost ? turns.length - 1 : turns.length);
     activeExchangeRef.current = { index: base, text };
-    // An answer asked for again keeps the ones it had; see `remake`.
-    const remade = remakeRef.current?.at === base + 1 ? remakeRef.current : null;
-    if (!remade) remakeRef.current = null;
+    // An answer asked for again keeps the ones it had; see `remake`. A
+    // message sent at a fork point keeps the one it replaces; see `forkHere`.
+    const r = remakeRef.current;
+    const remade = r && !r.user && r.at === base + 1 ? r : null;
+    const forked = r?.user && r.at === base ? r : null;
+    if (!remade && !forked) {
+      remakeRef.current = null;
+      setForking(null);
+    }
     setTurns((t) => [
       ...t.slice(0, base),
-      { role: "user", content: text },
+      forked
+        ? {
+            role: "user",
+            content: text,
+            variants: [...forked.variants, { content: text, tail: [] }],
+            variant: forked.variants.length,
+          }
+        : { role: "user", content: text },
       remade
         ? {
             role: "assistant",
@@ -1661,6 +1796,36 @@ export default function App() {
           }
         : { role: "assistant", content: "" },
     ]);
+
+    // Chunks are painted once a frame, not once each: every setState here
+    // re-rendered the whole app, and a fast model sends far more chunks than
+    // a screen can show.
+    let frame = 0;
+    let thought = 0;
+    const paint = () => {
+      frame = 0;
+      if (interruptedRef.current || exchangeRef.current !== mine) return;
+      const shown = visibleReply(rawReply.current);
+      setTurns((t) => {
+        const last = t[t.length - 1];
+        if (last && last.role === "assistant" && last.content === shown) return t;
+        const next = [...t];
+        next[next.length - 1] = { ...last, role: "assistant", content: shown };
+        return next;
+      });
+      if (thought) {
+        const n = thought;
+        thought = 0;
+        setThoughtChars((c) => c + n);
+      }
+    };
+    const paintSoon = () => {
+      if (!frame) frame = requestAnimationFrame(paint);
+    };
+    const stopPainting = () => {
+      cancelAnimationFrame(frame);
+      frame = 0;
+    };
 
     try {
       const { reply, timing, reasoning_on, title, category } = await sendMessage(
@@ -1681,12 +1846,7 @@ export default function App() {
           // the updater: React may run an updater twice, and appending
           // inside it wrote every chunk twice.
           rawReply.current += chunk;
-          const shown = visibleReply(rawReply.current);
-          setTurns((t) => {
-            const next = [...t];
-            next[next.length - 1] = { ...next[next.length - 1], role: "assistant", content: shown };
-            return next;
-          });
+          paintSoon();
           // Spoken a sentence at a time as it arrives, rather than after the
           // whole answer. At twenty tokens a second, waiting for the end is
           // several seconds of silence at exactly the moment a call feels
@@ -1709,9 +1869,11 @@ export default function App() {
           firstChunkRef.current = true;
           setReceiving(true);
           setThinking(true);
-          setThoughtChars((n) => n + chunk.length);
+          thought += chunk.length;
+          paintSoon();
         },
       );
+      stopPainting();
 
       // Given up on while it was quiet; the chat has already moved on.
       if (exchangeRef.current !== mine) return;
@@ -1726,21 +1888,24 @@ export default function App() {
         // unconditionally, so a reply whose token events never arrived (a
         // backend that does not stream, a listener that lost the race) still
         // shows what was actually said rather than an empty turn.
-        const { open, text: clean } = parseReply(reply);
+        const parsed = parseReply(reply);
+        // A small model sometimes answers an ordinary message with a marker
+        // and "Opening ideas." — only a message that asks to see the place
+        // counts, and otherwise the announcement is dropped, leaving nothing.
+        const open = parsed.open && askedToOpen(text, parsed.open) ? parsed.open : null;
+        const clean = parsed.open && !open ? dropOpeningLine(parsed.text) : parsed.text;
         setTurns((t) => {
           const next = [...t];
           next[next.length - 1] = { ...next[next.length - 1], role: "assistant", content: clean, timing };
           return next;
         });
         remakeRef.current = null;
+        setForking(null);
         // A working name or category may have been settled alongside the reply.
         if (title || category) {
           setAnnotation((old) => ({ ...old, ...(title ? { title } : {}), ...(category ? { category } : {}) }));
         }
-        // A small model sometimes answers an ordinary message with a marker
-        // and "Opening ideas." — only a message that names the place counts.
-        const asked = open !== null && new RegExp(open === "ideas" ? "idea" : open === "map" ? "map|graph" : "conversation|chat", "i").test(text);
-        if (open && follow && asked) {
+        if (open && follow) {
           // In simple mode there is nothing to expand — it is a different
           // page. In advanced, the map and the ideas are popups; a request
           // for the conversations opens the panel that now holds them.
@@ -1755,6 +1920,7 @@ export default function App() {
         }
       }
     } catch (e) {
+      stopPainting();
       if (!interruptedRef.current && exchangeRef.current === mine) {
         // A model that will not answer with reasoning off gets it switched on
         // and is asked again, once — below, after this attempt has settled.
@@ -2014,8 +2180,8 @@ export default function App() {
             version={railVersion}
             openId={opening ?? (turns.length > 0 ? (resumed?.id ?? recoveredId) : null)}
             busy={opening !== null}
-            onContinue={(id) => void resume(id)}
-            onGone={letGo}
+            onContinue={continueTalk}
+            onGone={letGoStable}
           />
         );
       case "map":
@@ -2148,10 +2314,23 @@ export default function App() {
   async function done() {
     stopSpeaking();
     if (streaming || ending) return;
+    if (await warnForeignReferences("done")) return;
+    await finishDone();
+  }
+
+  async function finishDone() {
+    if (streaming || ending) return;
     setError(null);
     // Visible before the await: archiving writes to disk and can stall briefly.
     setEnding(true);
     try {
+      const queued = turns.filter((x) => x.queued);
+      if (!provider && queued.length) {
+        await importConversation(queued.map((q) => 'User: ' + q.content).join('\n\n'), false, 'nomodel');
+        setTurns([]);
+        setRailVersion((v) => v + 1);
+        return;
+      }
       const archived = await endSession("done");
       // A null result means nothing was said — no empty sessions in the archive.
       if (archived) setTurns((t) => t.filter((x) => x.queued));
@@ -2186,9 +2365,22 @@ export default function App() {
   async function startNew() {
     stopSpeaking();
     if (streaming || ending) return;
+    if (await warnForeignReferences("new")) return;
+    await finishStartNew();
+  }
+
+  async function finishStartNew() {
+    if (streaming || ending) return;
     setError(null);
     setEnding(true);
     try {
+      const queued = turns.filter((x) => x.queued);
+      if (!provider && queued.length) {
+        await importConversation(queued.map((q) => 'User: ' + q.content).join('\n\n'), false, 'nomodel');
+        setTurns([]);
+        setRailVersion((v) => v + 1);
+        return;
+      }
       await endSession("done");
       setTurns((t) => t.filter((x) => x.queued));
       setRecoveredId(null);
@@ -2200,6 +2392,51 @@ export default function App() {
       setEnding(false);
     }
     inputRef.current?.focus();
+  }
+
+  /**
+   * Whether filing should pause on a question first.
+   *
+   * A conversation begun in one folder and carried on in another still points
+   * back at the ideas it was shown, and those live in the first folder. Filing
+   * it where it stands would drop those connections, so the folders it reaches
+   * into are asked about. Returns true when the dialog was raised and the
+   * caller should stop.
+   */
+  async function warnForeignReferences(then: "done" | "new"): Promise<boolean> {
+    if (turns.length === 0) return false;
+    try {
+      const elsewhere = (await foreignRecallFolders(folderId)).filter(
+        (f) => f.folder_id !== folderId,
+      );
+      if (elsewhere.length) {
+        setFileWarning({ folders: elsewhere, then });
+        return true;
+      }
+    } catch {
+      // A check that fails must never stop a conversation being filed.
+    }
+    return false;
+  }
+
+  /** File where it was going, warning and all. */
+  function fileHereAnyway() {
+    const then = fileWarning?.then;
+    setFileWarning(null);
+    if (then === "done") void finishDone();
+    else if (then === "new") void finishStartNew();
+  }
+
+  /** Switch to the folder the conversation's ideas live in, then file there. */
+  function fileInto(folderIdPicked: number) {
+    const then = fileWarning?.then;
+    setFileWarning(null);
+    setFolderId(folderIdPicked);
+    void (async () => {
+      await setCurrentFolder(folderIdPicked).catch(() => {});
+      if (then === "done") await finishDone();
+      else if (then === "new") await finishStartNew();
+    })();
   }
 
   /**
@@ -2311,15 +2548,24 @@ export default function App() {
   // Stable identity: `ReadButton` is memoised, and an inline handler here
   // would make it re-render on every App render anyway.
   const openQueue = useCallback(() => setShowQueue(true), []);
-  const readButton = (folderUnread: number) => (
-    <ReadButton
-      folderUnread={folderUnread}
-      pending={pending}
-      busy={digestBusy}
-      running={!!digesting?.running}
-      onOpen={openQueue}
-    />
+  const digestRunning = !!digesting?.running;
+  const readButton = useCallback(
+    (folderUnread: number) => (
+      <ReadButton
+        folderUnread={folderUnread}
+        pending={pending}
+        busy={digestBusy}
+        running={digestRunning}
+        onOpen={openQueue}
+      />
+    ),
+    [pending, digestBusy, digestRunning, openQueue],
   );
+  // Stable, so the memoised rail and fork map sit out a streamed reply.
+  const continueTalk = useStable((id: number) => void resume(id));
+  const letGoStable = useStable(letGo);
+  const showBranchStable = useStable((next: Turn[]) => void showBranch(next));
+  const recheckStable = useStable(() => void recheck());
 
   const transferButtons = (
     <>
@@ -2391,7 +2637,11 @@ export default function App() {
               {annotation?.title ||
                 autoName(turns.find((x) => x.role === "user" && x.content.trim())!.content)}
             </span>
-            {annotation?.category && <span className="chat-file-tag">{annotation.category}</span>}
+            {annotation?.category && (
+              <span className="chat-file-tag" style={{ color: labelColor(annotation.category) }}>
+                {annotation.category}
+              </span>
+            )}
           </span>
           <span className="chat-file-date">
             {longDate(new Date().toISOString())}
@@ -2436,7 +2686,7 @@ export default function App() {
               <span className="chat-file-title-text">
                 {resumed.title || autoName(resumed.opening || "") || `Conversation ${resumed.id}`}
               </span>
-              {resumed.category && <span className="chat-file-tag">{resumed.category}</span>}
+              {resumedCat && <span className="chat-file-tag" style={{ color: labelColor(resumedCat) }}>{resumedCat}</span>}
             </span>
           )}
           {resumed.started_at && (
@@ -2454,26 +2704,8 @@ export default function App() {
               {resumed.subtags.join(" · ")}
             </span>
           )}
-          {/* One tag, like an idea: the tag most of its ideas carry. The rest
-              stay searchable, just not shown. */}
-          {resumed.tags[0] && resumed.tags[0] !== resumed.category && (
-            <span className="chat-tags">
-              <span
-                className="tag"
-                style={{ color: labelColor(resumed.tags[0]), borderColor: "currentColor" }}
-                data-tip={resumed.tags.join(", ")}
-              >
-                {resumed.tags[0]}
-              </span>
-            </span>
-          )}
         </div>
       )}
-      <ForkMap
-        turns={turns}
-        disabled={streaming || answering !== null}
-        onShow={(next) => void showBranch(next)}
-      />
       <div className={resumed && isImportConversation(resumed.model) ? "stream imported" : "stream"}>
         {turns.length === 0 && (
           <div className="empty">
@@ -2562,12 +2794,16 @@ export default function App() {
             </div>
           );
           // Under a reply the read-aloud button sits in the row with "ask again".
+          // A message of the user's said differently at a fork gets the same
+          // stepper, without "try again".
           const showVariants =
-            t.role === "assistant" &&
             !t.queued &&
-            !!(t.variants || (t.content && turns[i - 1]?.role === "user")) &&
-            !(streaming && i === turns.length - 1);
-          const readInline = readable && showVariants;
+            !(streaming && i === turns.length - 1) &&
+            (t.role === "assistant"
+              ? !!(t.variants || (t.content && turns[i - 1]?.role === "user"))
+              : !!t.variants && t.variants.length > 1);
+          const noun = t.role === "assistant" ? "answer" : "version";
+          const readInline = readable && showVariants && t.role === "assistant";
           const readButton = (
               <button
                 className={`turn-read${readInline ? " inline" : ""}${loadingVoice ? " loading" : readingThis ? " on" : ""}`}
@@ -2599,7 +2835,7 @@ export default function App() {
               // A queued message is not in the conversation yet, and one being
               // answered is mid-exchange, so deleting or rewinding either has
               // nothing settled on the backend to act on. Copying still does.
-              const copyOnly = streaming || !!t.queued;
+              const copyOnly = streaming || !!t.queued || !!forking;
               if (copyOnly && !t.content) return;
               e.preventDefault();
               // Opened under the message rather than at the pointer, so it
@@ -2678,9 +2914,9 @@ export default function App() {
                       <button
                         type="button"
                         className="variant-step"
-                        aria-label="Previous answer"
-                        data-tip="Previous answer"
-                        disabled={streaming || answering !== null || (t.variant ?? 0) === 0}
+                        aria-label={`Previous ${noun}`}
+                        data-tip={`Previous ${noun}`}
+                        disabled={streaming || answering !== null || !!forking || (t.variant ?? 0) === 0}
                         onClick={() => void pickVariant(i, (t.variant ?? 0) - 1)}
                       >
                         <IconChevron />
@@ -2691,10 +2927,13 @@ export default function App() {
                       <button
                         type="button"
                         className="variant-step next"
-                        aria-label="Next answer"
-                        data-tip="Next answer"
+                        aria-label={`Next ${noun}`}
+                        data-tip={`Next ${noun}`}
                         disabled={
-                          streaming || answering !== null || (t.variant ?? 0) === t.variants.length - 1
+                          streaming ||
+                          answering !== null ||
+                          !!forking ||
+                          (t.variant ?? 0) === t.variants.length - 1
                         }
                         onClick={() => void pickVariant(i, (t.variant ?? 0) + 1)}
                       >
@@ -2702,16 +2941,17 @@ export default function App() {
                       </button>
                     </>
                   )}
-                  {turns[i - 1]?.role === "user" && !streaming && (
+                  {t.role === "assistant" && turns[i - 1]?.role === "user" && !streaming && (
                     <button
                       type="button"
                       className="remake"
-                      data-tip="Ask again — this answer is kept as a fork"
-                      aria-label="Ask for another answer"
-                      disabled={answering !== null}
+                      data-tip="Try again — this answer is kept as a fork"
+                      aria-label="Try again"
+                      disabled={answering !== null || !!forking}
                       onClick={() => void remake(i - 1)}
                     >
                       <IconRemake />
+                      <span className="remake-label">Try again</span>
                     </button>
                   )}
                   {readInline && readButton}
@@ -2802,6 +3042,21 @@ export default function App() {
                           },
                         ]
                       : []),
+                    // Forking: after an answer, say something else next; at a
+                    // message of the user's, have it answered again.
+                    ...(turns[turnMenu.index]?.role === "assistant" &&
+                    turns[turnMenu.index + 1]?.role === "user"
+                      ? [{ label: "Fork from here", onSelect: () => void forkHere(turnMenu.index) }]
+                      : turns[turnMenu.index]?.role === "user" &&
+                          turns[turnMenu.index + 1]?.role === "assistant" &&
+                          turns[turnMenu.index + 1].content
+                        ? [
+                            {
+                              label: "Fork here — answer again",
+                              onSelect: () => void remake(turnMenu.index),
+                            },
+                          ]
+                        : []),
                     {
                       // Useful for a long answer half-heard in a call, and the
                       // only way to hear one again at all.
@@ -2840,8 +3095,34 @@ export default function App() {
           />
         )}
 
+        {fileWarning && (
+          <FolderMismatch
+            folders={fileWarning.folders}
+            here={folderName}
+            onFileHere={fileHereAnyway}
+            onFileIn={fileInto}
+            onCancel={() => setFileWarning(null)}
+          />
+        )}
+
+        {forking && (
+          <div className="fork-point">
+            <IconBranch />
+            <span>Forking here — what came next is kept as a fork. Say where to go instead.</span>
+            <button className="btn" disabled={streaming} onClick={() => restoreRemade()}>
+              Cancel
+            </button>
+          </div>
+        )}
+
         <div ref={endRef} />
       </div>
+
+      <ForkMap
+        turns={turns}
+        disabled={streaming || answering !== null || !!forking}
+        onShow={showBranchStable}
+      />
 
       <div className="composer">
         {/* The folder stays a decision even as the chat fills: it says which
@@ -2977,8 +3258,8 @@ export default function App() {
                   version={railVersion}
                   openId={opening ?? (turns.length > 0 ? (resumed?.id ?? recoveredId) : null)}
                   busy={opening !== null}
-                  onContinue={(id) => void resume(id)}
-                  onGone={letGo}
+                  onContinue={continueTalk}
+                  onGone={letGoStable}
                 />
       )}
       </div>
@@ -3108,6 +3389,14 @@ export default function App() {
                   Tryptich opens a panel, and only that differs. */}
               <span className="topbar-pair">{transferButtons}</span>
               <span className="topbar-divider" aria-hidden="true" />
+              <button
+                className="icon-btn topbar-quiet place-btn"
+                data-tip="Review — possible repeats and contradictions"
+                onClick={() => setShowReview(true)}
+              >
+                <IconReview />
+                {reviewCount > 0 && <span className="review-badge">{reviewCount}</span>}
+              </button>
               <span className="topbar-pair">
                 {BINS.map((kind) => {
                   const Icon = PLACE_ICONS[kind];
@@ -3206,6 +3495,14 @@ export default function App() {
               keeps only the name, the model and the window. */}
           <span className="ribbon-foot">{transferButtons}</span>
           <span className="ribbon-divider" aria-hidden="true" />
+          <button
+            className="ribbon-btn place-btn"
+            data-tip="Review — possible repeats and contradictions"
+            onClick={() => setShowReview(true)}
+          >
+            <IconReview />
+            {reviewCount > 0 && <span className="review-badge">{reviewCount}</span>}
+          </button>
           {BINS.map((kind) => {
             const Icon = PLACE_ICONS[kind];
             const shown = sides.left === kind || sides.right === kind;
@@ -3430,6 +3727,8 @@ export default function App() {
         />
       )}
 
+      {showReview && <Review onClose={() => setShowReview(false)} />}
+
       {showTrash && (
         <Trash
           onClose={() => setShowTrash(false)}
@@ -3610,7 +3909,7 @@ export default function App() {
         }
         {creditButton("status-icon")}
         {provider && (
-          <Vitals only="run" embedded={provider.kind === "embedded"} onChanged={() => void recheck()} />
+          <Vitals only="run" embedded={provider.kind === "embedded"} onChanged={recheckStable} />
         )}
         {!digesting?.running && digesting?.last && readCost(digesting.last) && (
           <span className="read-cost" data-tip="What the last read cost, as the provider reported it">
@@ -3637,7 +3936,14 @@ export default function App() {
             )}
           </span>
         )}
-        <span className="app-version">v{__APP_VERSION__}</span>
+        <span className="app-version">
+          v{__APP_VERSION__}
+          {import.meta.env.DEV && (
+            <span className="dev-tag" title="Development build — not a release">
+              dev
+            </span>
+          )}
+        </span>
       </div>
     </main>
   );

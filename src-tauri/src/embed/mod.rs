@@ -13,14 +13,22 @@
 
 use std::path::Path;
 
+pub mod nli;
+
 #[cfg(not(target_os = "android"))]
 use fastembed::{EmbeddingModel, TextEmbedding, TextInitOptions};
 
 /// Recorded alongside every vector. If this ever changes, stored vectors are no
 /// longer comparable with new ones and everything must be re-embedded — hence
 /// pinning it here rather than leaving it implicit.
-pub const MODEL_ID: &str = "all-MiniLM-L6-v2";
+pub const MODEL_ID: &str = "multilingual-e5-small";
 pub const DIMS: usize = 384;
+
+/// Local models run on the CPU by default, on half the cores, so a reconcile
+/// never starves the chat or the speech models.
+pub fn cpu_threads() -> usize {
+    std::thread::available_parallelism().map(|n| n.get() / 2).unwrap_or(2).max(1)
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum EmbedError {
@@ -57,11 +65,13 @@ pub struct Embedder {
 
 #[cfg(not(target_os = "android"))]
 impl Embedder {
-    /// Load the model, downloading it (~90MB) on first use.
+    /// Load the model, downloading it (~470MB) on first use.
     pub fn load(cache_dir: &Path) -> Result<Self, EmbedError> {
         let model = TextEmbedding::try_new(
-            TextInitOptions::new(EmbeddingModel::AllMiniLML6V2)
+            TextInitOptions::new(EmbeddingModel::MultilingualE5Small)
                 .with_cache_dir(cache_dir.to_path_buf())
+                .with_execution_providers(vec![ort::ep::CPU::default().build()])
+                .with_intra_threads(cpu_threads())
                 .with_show_download_progress(false),
         )
         .map_err(|e| EmbedError::Model(e.to_string()))?;
@@ -72,7 +82,11 @@ impl Embedder {
         if texts.is_empty() {
             return Ok(Vec::new());
         }
-        self.model.embed(texts, None).map_err(|e| EmbedError::Model(e.to_string()))
+        // e5 models are trained with an asymmetric "query: " / "passage: "
+        // prefix. Without it the vectors land in the wrong place and recall
+        // silently degrades, so every input gets the query prefix here.
+        let prefixed: Vec<String> = texts.iter().map(|t| format!("query: {t}")).collect();
+        self.model.embed(prefixed, None).map_err(|e| EmbedError::Model(e.to_string()))
     }
 
     pub fn embed_one(&mut self, text: &str) -> Result<Vec<f32>, EmbedError> {

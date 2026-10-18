@@ -7,7 +7,7 @@
  * downloaded one sounds better and is synthesised in the backend.
  */
 
-import { speakNeural, voiceStatus, warmVoice } from "./settings";
+import { speakNeural, stopNeural, voiceStatus, warmVoice } from "./settings";
 
 /**
  * Whether the downloaded voice is on disk, so a call can use it — and, if it
@@ -30,33 +30,54 @@ export interface Parsed {
   text: string;
 }
 
-const MARKER = /^\s*\[\[open:(map|ideas|conversations)\]\]\s*/i;
-/** The marker, wherever it sits. The instructions say a marker opens the
- *  reply, but a model that remembered the instruction a paragraph late put it
- *  at the head of the next paragraph instead — and the app's own plumbing
- *  typed itself out in the middle of an answer that had already begun. */
-const ANY_MARKER = /\[\[open:(map|ideas|conversations)\]\]/gi;
+const MARKER = /^\s*(?:\*\*|__|`)?\[\[open:(map|ideas|conversations)\]\](?:\*\*|__|`)?\s*/i;
+/** Any complete marker, with bold or code wrapped round it, for removal. */
+const WRAPPED = /[ \t]*(?:\*\*|__|`)?\[\[open:(?:map|ideas|conversations)\]\](?:\*\*|__|`)?[ \t]*/gi;
 
 /**
  * Pull a navigation marker off the front of a reply.
  *
  * The marker is stripped before anything is displayed or archived, so the
- * transcript keeps what was actually said and not the app's own plumbing. A
- * marker that arrived late — at the start of a following paragraph rather
- * than the start of the reply — still means "open this", so it is acted on
- * and removed too. Only a marker standing at a line's start counts: the
- * brackets in the middle of a sentence are something the model was saying,
- * and saying it is allowed.
+ * transcript keeps what was actually said and not the app's own plumbing.
+ * Only a marker opening the reply opens anything. One anywhere else — a later
+ * line, the end, mid-sentence, wrapped in bold — is a model tacking it on
+ * unasked, so it is removed but not acted on.
  */
 export function parseReply(text: string): Parsed {
   const m = text.match(MARKER);
-  let open: OpenTarget | null = m ? (m[1].toLowerCase() as OpenTarget) : null;
+  const open: OpenTarget | null = m ? (m[1].toLowerCase() as OpenTarget) : null;
   let rest = m ? text.slice(m[0].length) : text;
-  for (const later of rest.matchAll(ANY_MARKER)) {
-    if (open === null) open = later[1].toLowerCase() as OpenTarget;
-  }
-  rest = rest.replace(/^\[\[open:(map|ideas|conversations)\]\]/gim, "");
-  return { open, text: rest };
+  rest = rest.replace(WRAPPED, (m, at: number, all: string) => {
+    const before = all.slice(0, at);
+    const after = all.slice(at + m.length);
+    return /\S$/.test(before) && /^[\p{L}\p{N}]/u.test(after) ? " " : "";
+  });
+  return { open, text: rest.trim() };
+}
+
+const PLACE: Record<OpenTarget, string> = {
+  map: "map|graph",
+  ideas: "ideas?|notes?",
+  conversations: "conversations?|chats?|talks?|history",
+};
+const ASK = "open|show|see|view|go\\s+to|take\\s+me\\s+to|bring\\s+up|pull\\s+up|switch\\s+to|look\\s+at";
+
+/**
+ * Whether the person's own message asked to see `target` — a request word
+ * followed, within a few words, by the place. Naming the place is not enough:
+ * "the map of my life" is a thought, "open the map" is a request. A marker
+ * the model wrote without this is ignored.
+ */
+export function askedToOpen(message: string, target: OpenTarget): boolean {
+  return new RegExp(`(?<!(?:\\bnot|\\bnever|n't|\\bdont)\\s+)\\b(?:${ASK})\\b(?:\\W+\\w+){0,3}?\\W+(?:${PLACE[target]})\\b`, "i").test(message);
+}
+
+/** A reply that only announces a place opening — "Opening the map." — says
+ *  something untrue once its marker is ignored, so that line goes too. */
+export function dropOpeningLine(text: string): string {
+  return text
+    .replace(/^\s*(?:ok(?:ay)?[,.!]?\s*)?opening\b[^.\n!]{0,40}[.!]?\s*$/gim, "")
+    .trim();
 }
 
 const OPENERS = ["[[open:map]]", "[[open:ideas]]", "[[open:conversations]]"];
@@ -77,7 +98,7 @@ const OPENERS = ["[[open:map]]", "[[open:ideas]]", "[[open:conversations]]"];
  * appears whole on the next chunk.
  */
 export function visibleReply(text: string): string {
-  const stripped = text.replace(ANY_MARKER, " ");
+  const stripped = text.replace(WRAPPED, " ");
   const lower = stripped.toLowerCase();
   // The head of the reply first: a marker being typed there is mid-word, and
   // every fragment of it is hidden rather than shown growing.
@@ -331,6 +352,7 @@ export function stopSpeaking(): void {
   generation += 1;
   queue.length = 0;
   window.speechSynthesis?.cancel();
+  void stopNeural().catch(() => {});
   current = null;
   draining = false;
   announce(false);

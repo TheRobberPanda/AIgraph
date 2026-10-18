@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import {
   embeddedStatus,
   startEmbedded,
@@ -65,7 +65,7 @@ function WireStrip() {
   );
 }
 
-export default function Vitals({
+function Vitals({
   onChanged,
   embedded = true,
   only,
@@ -152,3 +152,5 @@ export default function Vitals({
     </>
   );
 }
+
+export default memo(Vitals);

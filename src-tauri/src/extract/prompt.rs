@@ -1,10 +1,9 @@
 //! The extraction prompt and its output contract.
 //!
 //! Kept in one place because prompt quality *is* the product quality here, and
-//! two things in the plan depend on being able to change this file and re-measure:
-//! the drop rate, and whether nudges are insightful or generic filler.
+//! the drop rate is the number it exists to move.
 
-use crate::llm::types::{ConversationNotes, Note, RawIdea};
+use crate::llm::types::RawIdea;
 use crate::llm::LlmError;
 
 /// Structured-output schema. Providers that support it get the shape enforced;
@@ -13,20 +12,6 @@ pub fn json_schema() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
         "required": ["language", "ideas", "title"],
-        "$defs": {
-            "notes": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "required": ["text", "kind"],
-                    "properties": {
-                        "text": { "type": "string" },
-                        "kind": { "type": "string", "enum": ["supports", "questions"] },
-                        "quote": { "type": "string" }
-                    }
-                }
-            }
-        },
         "properties": {
             // First, and written before anything else is.
             //
@@ -37,10 +22,6 @@ pub fn json_schema() -> serde_json::Value {
             // it has to decide, and having decided it keeps to it.
             "language": { "type": "string" },
             "title": { "type": "string" },
-            "conversation": {
-                "type": "object",
-                "properties": { "notes": { "$ref": "#/$defs/notes" } }
-            },
             // What the person said their own words mean. Most conversations
             // have none, and a reply without the field still parses.
             "definitions": {
@@ -66,14 +47,13 @@ pub fn json_schema() -> serde_json::Value {
                 "maxItems": 14,
                 "items": {
                     "type": "object",
-                    "required": ["title", "claim", "quote", "tag", "reasoning", "notes"],
+                    "required": ["title", "claim", "quote", "tag", "reasoning"],
                     "properties": {
                         "title": { "type": "string" },
                         "claim": { "type": "string" },
                         "quote": { "type": "string" },
                         "tag": { "type": "string" },
-                        "reasoning": { "type": "string" },
-                        "notes": { "$ref": "#/$defs/notes" }
+                        "reasoning": { "type": "string" }
                     }
                 }
             }
@@ -214,42 +194,6 @@ For each idea return:
   do, not who did it: not "The user characterizes this as a dilemma" but
   "Frames it as a choice between two bad outcomes." Drop the subject entirely
   rather than name one.
-- "notes": questions or observations, ONLY where there is a real one. See below.
-
-## Notes are optional, and usually absent
-
-A note is a marginal question, raised because something is genuinely unclear or
-genuinely load-bearing. It is not a critique quota.
-
-- **Most ideas should have no notes at all.** An idea that is clear and
-  self-contained is finished; recording that is the correct outcome.
-- Never produce a note to fill a slot. There is no expected number. Zero, one, or
-  two is normal; more than three means the transcript was unusually rich.
-- A note must be specific to this idea and say something that could not be said
-  about any other idea. "This could be more specific" is not a note.
-- **A note is about the thinking, never about the person or the conversation.**
-  How someone writes, how often they repeat themselves, how long they took to
-  get to the question, what they seem to want — none of that is a note. It is
-  not an observation about an idea, it is an observation about a person, and it
-  is not what this is for. Engage with the claim or write nothing.
-- Mark each note "supports" where it strengthens the idea, or "questions" where
-  a specific part of the argument does not hold.
-- **A "questions" note names the flawed step, not the general topic.** Point at
-  the exact claim, assumption, or link in the reasoning that breaks, and say
-  what breaks it — "assumes the reader already agrees this is unfair" is a
-  note; "this needs more thought" is not.
-- **A "questions" note follows the consequence shape.** Name what is claimed,
-  what it would rule out, and what that breaks: "If X is true, then it means
-  Y is wrong, which would affect Z." X is the idea as stated, Y is the
-  specific thing it contradicts, Z is what that conflict costs. A note that
-  cannot be phrased that way is not a questions note.
-- One plain sentence, ten to twenty words. No hedging ("might", "could
-  perhaps"), no academic throat-clearing ("one could argue that"). Say the
-  problem directly.
-- Same rule as above: no "the user", no "the speaker", in a note's text either.
-- Give a "questions" note a "quote": the few words from a USER line it presses
-  on, copied exactly, never paraphrased or translated. A note is read away from
-  the conversation, and the quote is what says which words it is about.
 
 ## Other rules
 
@@ -275,7 +219,7 @@ genuinely load-bearing. It is not a critique quota.
 
 First return "language": the language the USER lines are written in, named in
 English — "Polish", "Spanish", "English". Everything else you write is in that
-language: the titles, the claims, the tags, the reasoning, the notes.
+language: the titles, the claims, the tags, the reasoning.
 Quotes are copied, never translated.
 
 Also return "title": a short name for this conversation, two to five words,
@@ -284,16 +228,6 @@ said in it. Name the subject, not the format: "American Economic Empire", not
 "Discussion About the Economy" or "Conversation Summary". This is what
 identifies the conversation at a glance, so it must be specific to what was
 actually said, never generic.
-
-Also return "conversation": at most one or two notes on the whole stretch of
-thinking, under the same rules as a note above — never about the person or how
-the conversation was conducted. Build a short account of the argument the way
-the person themselves would state its conclusion, then press on it: the
-assumption doing more work than the case made for it, the step the conclusion
-doesn't actually follow from, the alternative explanation the argument never
-rules out. Name the actual weak point, not "this could be examined further."
-A note that only restates or summarizes what was said, with nothing pressed
-on, is not a note — leave "conversation" empty rather than write one.
 
 Also return "definitions": every place a USER line says what the person means
 by a word or phrase — "by freedom I mean…", "when I say discipline, I mean…",
@@ -315,7 +249,7 @@ conversation holds, not labels a person scans. "central bank policy" is right
 where a display tag would say only "economics".
 
 Return JSON: {{"language": "...", "title": "...", "subtags": [...], "ideas": [...],
-"definitions": [...], "conversation": {{"notes": [...]}}}}.
+"definitions": [...]}}.
 Return {{"language": "...", "title": "...", "subtags": [], "ideas": []}} if nothing substantive
 was said.
 {known_block}
@@ -333,8 +267,6 @@ struct Envelope {
     subtags: Vec<String>,
     #[serde(default)]
     ideas: Vec<RawIdea>,
-    #[serde(default)]
-    conversation: ConversationNotes,
     #[serde(default)]
     definitions: Vec<RawDefinition>,
 }
@@ -357,7 +289,6 @@ pub struct Extracted {
     /// Retrieval keys for what is in the conversation, at most two words each.
     pub subtags: Vec<String>,
     pub ideas: Vec<RawIdea>,
-    pub conversation: ConversationNotes,
     pub definitions: Vec<RawDefinition>,
 }
 
@@ -406,7 +337,6 @@ pub fn parse(raw: &str) -> Result<Extracted, LlmError> {
             title: env.title,
             subtags: env.subtags,
             ideas: env.ideas,
-            conversation: env.conversation,
             definitions: env.definitions,
         });
     }
@@ -420,7 +350,6 @@ pub fn parse(raw: &str) -> Result<Extracted, LlmError> {
                     title: env.title,
                     subtags: env.subtags,
                     ideas: env.ideas,
-                    conversation: env.conversation,
                     definitions: env.definitions,
                 });
             }
@@ -439,7 +368,6 @@ pub fn parse(raw: &str) -> Result<Extracted, LlmError> {
                 title: env.title,
                 subtags: env.subtags,
                 ideas: env.ideas,
-                conversation: env.conversation,
                 definitions: env.definitions,
             });
         }
@@ -447,10 +375,9 @@ pub fn parse(raw: &str) -> Result<Extracted, LlmError> {
 
     // Valid JSON in a shape of its own. A model whose provider takes no
     // schema — ling-3.0-flash-vl:free on OpenRouter — writes the JSON from the
-    // prompt's description alone, and a note as a bare string instead of
-    // `{"text": …}`, or a null where a string belongs, failed the whole
-    // session over one field. Read field by field instead, keeping every idea
-    // that has a claim and a quote; the verifier still checks each quote.
+    // prompt's description alone, and a null where a string belongs, failed the
+    // whole session over one field. Read field by field instead, keeping every
+    // idea that has a claim and a quote; the verifier still checks each quote.
     let outer = match (start, end) {
         (Some(s), Some(e)) if e > s => Some(&text[s..=e]),
         _ => None,
@@ -497,7 +424,6 @@ fn lenient(v: &serde_json::Value) -> Option<Extracted> {
                 title: text(o.get("title")),
                 reasoning: text(o.get("reasoning")),
                 tag: text(o.get("tag")),
-                notes: notes_from(o.get("notes")),
             })
         })
         .collect();
@@ -523,40 +449,8 @@ fn lenient(v: &serde_json::Value) -> Option<Extracted> {
             })
             .unwrap_or_default(),
         ideas,
-        conversation: ConversationNotes { notes: notes_from(obj.get("conversation")) },
         definitions,
     })
-}
-
-/// Notes however they came: a list of objects or of strings, a `{"notes": …}`
-/// wrapper, or one bare string. A kind the app does not know is a question.
-fn notes_from(v: Option<&serde_json::Value>) -> Vec<Note> {
-    use serde_json::Value;
-    let one = |n: &Value| -> Option<Note> {
-        let (text, kind, quote) = match n {
-            Value::String(s) => (s.trim().to_string(), None, None),
-            Value::Object(o) => (
-                o.get("text").and_then(|t| t.as_str()).unwrap_or("").trim().to_string(),
-                o.get("kind").cloned(),
-                o.get("quote")
-                    .and_then(|q| q.as_str())
-                    .map(|q| q.trim().to_string())
-                    .filter(|q| !q.is_empty()),
-            ),
-            _ => return None,
-        };
-        if text.is_empty() {
-            return None;
-        }
-        let kind = kind.and_then(|k| serde_json::from_value(k).ok()).unwrap_or_default();
-        Some(Note { text, kind, quote })
-    };
-    match v {
-        Some(Value::Array(a)) => a.iter().filter_map(one).collect(),
-        Some(Value::Object(o)) => notes_from(o.get("notes")),
-        Some(s @ Value::String(_)) => one(s).into_iter().collect(),
-        _ => Vec::new(),
-    }
 }
 
 /// Close a JSON object that was cut off part-way through.
@@ -647,33 +541,24 @@ mod tests {
         let ideas = &out["properties"]["ideas"]["items"];
         assert_eq!(ideas["additionalProperties"], serde_json::json!(false));
         let required = ideas["required"].as_array().unwrap();
-        for field in ["title", "claim", "quote", "tag", "reasoning", "notes"] {
+        for field in ["title", "claim", "quote", "tag", "reasoning"] {
             assert!(
                 required.iter().any(|r| r == field),
                 "{field} must be required under a strict schema"
             );
         }
-        // The top level gains `conversation`, which the base schema leaves optional.
         let top = out["required"].as_array().unwrap();
-        assert!(top.iter().any(|r| r == "conversation"));
+        assert!(top.iter().any(|r| r == "language"));
         assert!(top.iter().any(|r| r == "ideas"));
         assert!(top.iter().any(|r| r == "title"));
-        // No cap and no floor on notes — the model must be free to return none.
-        assert!(out["$defs"]["notes"].get("maxItems").is_none());
-        assert!(out["$defs"]["notes"].get("minItems").is_none());
     }
 
     #[test]
     fn parses_clean_json() {
-        let out = parse(
-            r#"{"ideas":[{"claim":"c","quote":"q","reasoning":"why","notes":[]}],
-                "conversation":{"notes":[{"text":"s","kind":"supports"}]}}"#,
-        )
-        .unwrap();
+        let out = parse(r#"{"ideas":[{"claim":"c","quote":"q","reasoning":"why"}]}"#).unwrap();
         assert_eq!(out.ideas.len(), 1);
         assert_eq!(out.ideas[0].claim, "c");
         assert_eq!(out.ideas[0].reasoning, "why");
-        assert_eq!(out.conversation.notes.len(), 1);
     }
 
     #[test]
@@ -681,7 +566,7 @@ mod tests {
         let raw = "Sure! Here are the ideas:\n```json\n{\"ideas\":[{\"claim\":\"c\",\"quote\":\"q\"}]}\n```\nHope that helps!";
         let out = parse(raw).unwrap();
         assert_eq!(out.ideas.len(), 1);
-        assert!(out.ideas[0].notes.is_empty(), "an idea with nothing to add is finished");
+        assert_eq!(out.title, "");
     }
 
     #[test]
@@ -693,8 +578,8 @@ mod tests {
     #[test]
     fn truncated_output_keeps_what_completed() {
         let raw = r#"{"title":"Teaching and Income","ideas":[
-            {"title":"Education as time","claim":"a","quote":"q","tag":"work","reasoning":"r","notes":[]},
-            {"title":"Local ceilings","claim":"b","quote":"w","tag":"work","reasoning":"r","notes":[]},
+            {"title":"Education as time","claim":"a","quote":"q","tag":"work","reasoning":"r"},
+            {"title":"Local ceilings","claim":"b","quote":"w","tag":"work","reasoning":"r"},
             {"title":"Half an idea","claim":"c","quote":"e","ta"#;
         let out = parse(raw).unwrap();
         assert_eq!(out.title, "Teaching and Income");
@@ -707,7 +592,7 @@ mod tests {
     /// Non-ASCII must not be cut mid-character while repairing.
     #[test]
     fn truncation_repair_is_safe_on_accented_text() {
-        let raw = r#"{"ideas":[{"claim":"Edukacja to usługa oparta na moim czasie","quote":"q","notes":[]},
+        let raw = r#"{"ideas":[{"claim":"Edukacja to usługa oparta na moim czasie","quote":"q"},
             {"claim":"myślenie o tym, że lokalny biznes zapewni duży przychód"#;
         let out = parse(raw).unwrap();
         assert_eq!(out.ideas.len(), 1);
@@ -719,9 +604,9 @@ mod tests {
         assert!(matches!(parse("I'm sorry, I can't."), Err(LlmError::BadOutput(_))));
     }
 
-    /// JSON written without a schema: notes as strings, nulls where strings
-    /// belong, an unknown note kind, conversation as a bare list. Every one of
-    /// these failed the whole session before.
+    /// JSON written without a schema: nulls where strings belong, and — from an
+    /// older model or prompt — `notes` and `conversation`, both of which the
+    /// app no longer asks for and must quietly ignore rather than fail on.
     #[test]
     fn schemaless_shapes_are_read_field_by_field() {
         let raw = r#"{"language":"English","title":"Political Compass","ideas":[
@@ -734,8 +619,6 @@ mod tests {
         assert_eq!(out.title, "Political Compass");
         assert_eq!(out.ideas.len(), 1, "an idea without a quote is dropped");
         assert_eq!(out.ideas[0].tag, "");
-        assert_eq!(out.ideas[0].notes.len(), 2);
-        assert_eq!(out.conversation.notes.len(), 1);
         assert_eq!(out.definitions.len(), 1);
     }
 

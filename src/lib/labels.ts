@@ -15,7 +15,7 @@
  */
 // None of these is one of the accents Settings offers (coral, gold, verdant,
 // haze, rose, iris, or a theme's own blue): those belong to conversations.
-const LABEL_COLORS = [
+export const LABEL_COLORS = [
   "#cf93d6", // orchid
   "#a393d1", // violet
   "#7f9fd0", // slate blue
@@ -29,9 +29,34 @@ const LABEL_COLORS = [
 /** The colour for an unlabelled idea — deliberately unremarkable. */
 export const UNLABELLED = "#a8a094";
 
-/** The colour for one label, from its name alone. */
+const PICKED_KEY = "aigraph.label-colors";
+let picked: Record<string, string> = {};
+try {
+  picked = JSON.parse(localStorage.getItem(PICKED_KEY) ?? "{}") ?? {};
+} catch {
+  picked = {};
+}
+
+/** Give a label a colour of the person's choosing, over the hashed one. */
+export function setLabelColor(label: string, color: string): void {
+  picked = { ...picked, [label]: color };
+  try {
+    localStorage.setItem(PICKED_KEY, JSON.stringify(picked));
+  } catch {
+    // Kept for this session only.
+  }
+  window.dispatchEvent(new Event(PICKED_KEY));
+}
+
+export function onLabelColors(cb: () => void): () => void {
+  window.addEventListener(PICKED_KEY, cb);
+  return () => window.removeEventListener(PICKED_KEY, cb);
+}
+
+/** The colour for one label: the person's pick, else from its name alone. */
 export function labelColor(label: string): string {
   if (!label) return UNLABELLED;
+  if (picked[label]) return picked[label];
   // djb2. Any stable string hash would do; this one is short and spreads
   // short lowercase words well enough across the buckets.
   let h = 5381;

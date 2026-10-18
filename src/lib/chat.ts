@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { forgetCategory } from "./categories";
 
 export type Role = "user" | "assistant";
 export type LocalKind =
@@ -312,6 +313,57 @@ export function setSessionCategory(sessionId: number, category: string): Promise
   return sessionsChanged(invoke("set_session_category", { sessionId, category }));
 }
 
+export type CategoryMeta = { name: string; kind: string; hint: string };
+
+export type CategoryKinds = {
+  kinds: [string, string][];
+  custom: CategoryMeta[];
+  /** The defaults, with their fixed kind and line. */
+  defaults: CategoryMeta[];
+  /** Defaults the person hid. */
+  hidden: string[];
+  /** How many conversations wear each category. */
+  usage: [string, number][];
+};
+
+/** The kinds a category can sit under (name, line), the categories the person
+ *  added with theirs, the defaults, which of those are hidden, and how many
+ *  conversations wear each. */
+export function categoryKinds(): Promise<CategoryKinds> {
+  return invoke("category_kinds");
+}
+
+/** Rename a category the person added, on every conversation wearing it. */
+export function renameCategory(from: string, to: string): Promise<number> {
+  return sessionsChanged(invoke("rename_category", { from, to }));
+}
+
+/** Delete a category from every conversation; a default is hidden instead. */
+export function deleteCategory(name: string): Promise<number> {
+  return sessionsChanged(invoke("delete_category", { name }));
+}
+
+/** Bring every hidden default back. */
+export function resetDefaultCategories(): Promise<void> {
+  return invoke("reset_default_categories");
+}
+
+/** Say which kind a category the person added sits under, and what it holds. */
+export function setCategoryMeta(name: string, kind: string, hint: string): Promise<void> {
+  return invoke("set_category_meta", { name, kind, hint });
+}
+
+/** The model's read of a category about to be added: its kind, a line for it,
+ *  whether it is really a subject, and an existing one it copies. */
+export function suggestCategoryMeta(name: string): Promise<{
+  kind: string | null;
+  hint: string | null;
+  topic: boolean;
+  close: string | null;
+}> {
+  return invoke("suggest_category_meta", { name });
+}
+
 /** Remember that a conversation was picked back up, so the store knows when it
  *  was last opened. Fired alongside the local recents list, so either way the
  *  rail shows recency has data behind it. */
@@ -320,7 +372,12 @@ export function markSessionOpened(sessionId: number): Promise<void> {
 }
 
 export function deleteSession(sessionId: number): Promise<void> {
-  return sessionsChanged(invoke("delete_session", { sessionId }));
+  return sessionsChanged(invoke("delete_session", { sessionId })).then(() => {
+    // The conversation leaves the store, so its category leaves the cache with
+    // it. The store keeps the category in the bin snapshot, so a restore is
+    // re-seeded by `seedFrom`.
+    forgetCategory(sessionId);
+  });
 }
 
 /** Fires when a session is archived — including by idle timeout, with no user action. */

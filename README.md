@@ -121,8 +121,8 @@ The app opens on the chat with no model connected. Click the model pill at the
 top and pick one:
 
 - **Local.** The app downloads a model (about 4 GB) and a llama.cpp engine and
-  runs them itself. On Linux, install the GPU build under **Settings → The
-  engine**; the CPU build works everywhere but reads prompts about twenty times
+  runs them itself. On Linux, install the GPU build under **Settings →
+  Engine**; the CPU build works everywhere but reads prompts about twenty times
   slower.
 - **LM Studio or Ollama.** If one is running, the app finds it and uses the
   loaded model.
@@ -152,7 +152,8 @@ telemetry, analytics, crash reporting or update check.
   idea links to your exact words and untraceable ideas are dropped.
 - The model you chat with receives your conversation and one fixed
   instruction that is the same for everyone. Nothing extracted from your
-  thinking is added, except idea titles if you turn on recall. A test
+  thinking is added, except idea titles and the claims that say what they
+  mean, if you turn on recall. A test
   (`src-tauri/tests/chat_purity.rs`) enforces this.
 - A reasoning model's chain of thought is shown while it works, but it is
   never stored and never read for ideas.

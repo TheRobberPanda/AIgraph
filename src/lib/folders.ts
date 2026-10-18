@@ -84,6 +84,21 @@ export function currentFolder(): Promise<number> {
   return invoke<number>("current_folder");
 }
 
+/** A folder holding ideas the live conversation recalled that `folder` does
+ *  not, and how many of them. */
+export interface ForeignReference {
+  folder_id: number;
+  name: string;
+  count: number;
+}
+
+/** Folders the live conversation points back at beyond the one it is about to
+ *  be filed into, most-referenced first. Empty when there is nothing to warn
+ *  about, or no conversation under way. */
+export function foreignRecallFolders(folder: number): Promise<ForeignReference[]> {
+  return invoke<ForeignReference[]>("foreign_recall_folders", { folder });
+}
+
 export function setCurrentFolder(folderId: number): Promise<void> {
   return invoke("set_current_folder", { folderId });
 }

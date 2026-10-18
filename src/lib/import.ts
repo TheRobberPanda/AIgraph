@@ -45,7 +45,12 @@ export function learnDocument(path: string): Promise<number> {
  * opening one previews the document instead of a transcript.
  */
 export function isImportConversation(model: string | null | undefined): boolean {
+  if (model === "imported/nomodel") return false;
   return !!model && (model.startsWith("imported") || model.startsWith("learned"));
+}
+
+export function isNoModelConversation(model: string | null | undefined): boolean {
+  return model === "imported/nomodel";
 }
 
 /** One markdown note in an Obsidian vault, as an import. */

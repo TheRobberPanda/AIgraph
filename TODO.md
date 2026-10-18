@@ -130,6 +130,234 @@ already does for regions.
 
 ---
 
+## 7. Your own theme, by hand or from Bubik
+
+Asked for on 2026-09-28. Two ways to change how the app looks: design a theme
+yourself (colours, fonts, maybe the map's palette), or describe what you want
+and have Bubik make one for you.
+
+Both come down to the same thing: a theme as data — a set of the CSS variables
+`styles.css` already runs on — that can be saved, switched and shared. Bubik
+writes that same data from a sentence; the hand-made editor edits it directly.
+Where the decision sits: which variables are open to change, and how a theme
+Bubik made stays readable (contrast checked before it applies, one click back
+to the default).
+
+---
+
+## 8. Shareable, and connected to other people
+
+Asked for on 2026-10-01. Today the app is one person, one machine, one SQLite
+file. Goal: share a map (or a conversation, or a folder) and let several people
+work in it together.
+
+Two steps, easiest first:
+
+1. **Share a copy.** Export a map or folder as a bundle (the markdown the user
+   already owns, plus the quote links) another install can import. No server,
+   no accounts.
+2. **Work together.** Several people on one map, changes merged live or on
+   sync. Needs a sync layer, identity, and permissions.
+
+Decisions to make before building:
+
+- Where the data lives: peer-to-peer, a relay the user hosts, or a hosted
+  service. Local-first and "never leaves the machine" are the app's promise, so
+  sharing has to be opt-in per map.
+- What gets shared: ideas and quotes only, or the full conversations too.
+  Conversations are private by default.
+- Embeddings are local, so each person recomputes their own; the bundle
+  carries text, not vectors.
+- Merging: two people edit the same idea. Keep `reconcile/`'s rule (under-merge,
+  never over-merge) and show both versions rather than picking one.
+- Whose voice: tag each idea with who said it.
+
+---
+
+## 9. Plugins
+
+Asked for on 2026-10-01. Let people extend the app without forking it: add a
+view, a way to export, a new kind of idea, a hook into the pipeline.
+
+Decisions to make before building:
+
+- What a plugin can touch. Start narrow: read ideas and quotes, add a panel or
+  command, export. Writing to the store, or anything in `chat/`, comes later if
+  at all. `chat/` has to stay provably unsteered, so no plugin may add to the
+  prompt or alter the conversation.
+- Where it runs. A sandbox (webview iframe or WASM) so a plugin cannot read the
+  disk or network unless the user allows it. Nothing leaves the machine without
+  the user saying so.
+- How it is packaged and installed: a folder with a manifest (name, version,
+  permissions), dropped into the app's data directory. No store at first.
+- Trust. Show the permissions a plugin asks for before it loads, and let the
+  user switch it off or remove it.
+- Overlap with item 7: a theme is already data, so it could be the first thing
+  that ships as a plugin.
+
+---
+
+## 10. Link your map to other people's ideas and conversations
+
+Asked for on 2026-10-01. Builds on item 8. Not only sharing a map, but letting
+your own ideas connect to what other people have said: an idea of yours sits
+next to a related idea from a friend's map, and you can jump to the sentence
+and conversation it came from.
+
+Decisions to make before building:
+
+- Needs item 8 first: something has to carry other people's ideas to your
+  machine, and only the ones they chose to share.
+- How a link is found. Embeddings are local, so a match is computed on your
+  machine against the ideas you were given. Nothing of yours is sent out to
+  look for matches.
+- How it looks: other people's ideas as a separate, marked layer on the map, so
+  they are never mistaken for your own and can be hidden in one click.
+- Quotes. Each idea links to its source sentence; a shared idea should still
+  open to the quote and, if the owner shared it, the conversation around it.
+  If the conversation is not shared, show the quote only.
+- `reconcile/`: never merge someone else's idea into yours. Link, don't merge.
+- Taking one in: copy a foreign idea into your own map as a new idea that
+  remembers who it came from.
+
+---
+
+## 11. Let the assistant write the plugin for you
+
+Asked for on 2026-10-01. Builds on item 9. Describe what you want ("a view that
+groups ideas by week", "export to my notes folder") and Bubik writes the
+plugin, the same way item 7 has it write a theme from a sentence.
+
+It only works as well as what the model is given to read, so this needs docs
+written for the AI, not just for people:
+
+- A plugin guide for the model: the manifest format, every API a plugin may
+  call with its signature, the permissions, and what is off limits (nothing in
+  `chat/`). Kept short and exact, with a few small working examples, because the
+  model copies examples.
+- Kept in the repo and loaded into the helper's context only when the user asks
+  for a plugin, so it costs nothing the rest of the time. One source for the
+  human docs and the model docs, so they cannot drift apart.
+
+Decisions to make before building:
+
+- Review before it runs. Show the code and the permissions it asks for, and
+  require a yes. A plugin the model wrote is untrusted like any other, and it
+  runs in the same sandbox.
+- Check it first: validate the manifest, load it in the sandbox, and show any
+  error back to the model so it can fix its own mistake before the user sees it.
+- Fixing and changing: "make it blue", "also show the date" edits the same
+  plugin instead of starting over, and the user can see what changed.
+- Works with small local models? A short guide and strict checks matter more
+  here than a long one.
+
+---
+
+## 12. A chat with no sense of itself
+
+Asked for on 2026-10-01. The chat model should not talk about itself: no "as an
+AI", no "I'm a language model", no "I think" or "in my opinion" put on as if it
+were a person with views, no commentary on being in a note-taking app. It
+should read as a mirror for the user's thinking, not a character in the room.
+
+This fits what `chat/` already promises (no persona, provably unsteered, see
+`tests/chat_purity.rs`), but the model's own habits still leak through, and the
+fix has to stay inside that rule. Steering it with a long list of "never say"
+instructions would break the purity the stage exists to keep.
+
+Decisions to make before building:
+
+- What "no self" means exactly. No talk about being an AI or about its own
+  nature or feelings. Does it still say "I" at all, or only answer in terms of
+  what the user said?
+- Where to fix it. Not in the chat prompt. Options: a post-filter that checks a
+  reply for self-reference, or a check in the live-model tests that flags it,
+  so a model that does it gets caught instead of coached.
+- Which models do it most. Test the ones people run locally, since small models
+  tend to over-introduce themselves.
+- Keep out of the helper. Bubik is a named helper on purpose and can have a
+  voice. This only concerns the chat.
+
+---
+
+## 13. Bug: contradictions and repeated ideas are not being caught
+
+Reported on 2026-10-01. In use, a contradicting idea is not marked as one, and
+a repeated idea shows up as a second node instead of attaching to the first.
+Both come out of `reconcile/` (`mod.rs`, `prompt.rs`), so look there first. Find
+out which stage drops them before changing any threshold.
+
+Where it can fail, in the order the idea travels:
+
+1. **Shortlist.** `SHORTLIST_FLOOR` (0.55) drops anything not close in embedding
+   space, so the model never sees it. Reworded repeats and contradictions that
+   use different words are the likely victims. Check the scores on a real pair
+   that was missed.
+2. **Embeddings.** Are the vectors actually computed and stored for every idea
+   (older ones, ones from before a model change)? A missing or stale vector
+   means the idea can never be shortlisted.
+3. **The model's verdict.** Log the raw judgements for a missed pair. A small
+   local model may answer `distinct` for everything, because the prompt tells it
+   to be conservative.
+4. **Confidence gate.** `MERGE_CONFIDENCE` (0.75) turns a correct `duplicate` or
+   `refines` into a new node if the model reports a lower confidence. Small
+   models often do.
+5. **Contradiction only checks the new idea against each one.** Nothing looks
+   across ideas already recorded, and the conflict is "recorded, drawn later",
+   so a user may see nothing even when it was caught. Confirm whether it is
+   stored and not shown, or not caught at all.
+
+The rule stays: under-merge, never over-merge. Fix it by finding what is
+actually wrong, not by lowering every threshold. Add a fixture to
+`tests/reconcile_fixtures.rs` for each missed pair so it stays caught, and
+check against the live-model tests (`IDEA_GRAPH_MODEL=<model>`), not only the
+scripted ones.
+
+### Status 2026-10-01
+
+Root causes found on the real DB: e5/MiniLM shortlist floor 0.55 dropped today's
+repeats at cosine 0.30-0.49; a confident `distinct` outranked real hits in
+`decide()`; one outcome per idea; edited/reverted ideas lost their vector
+forever; old DBs' relations CHECK lacked `related` so links were silently
+dropped; no re-check of saved ideas.
+
+Built: the two-judge engine, review queue + undo merges, a sweep, vector
+backfill, relations rebuild migration, Review sheet.
+
+Measured on 25 labeled pairs with Bonsai-27B: 0 wrong merges, 14 good, 3 to
+review, 5 missed. Known gaps: vague repeats the language model calls distinct
+and NLI agrees (`companies will pay` vs `hopefully companies help me`);
+contradictions only the NLI sees are dropped on purpose (the NLI flags ~1 in 6
+random pairs); `ENGINE_VERSION` bump re-checks everything; team/author field not
+started.
+
+---
+
+## 14. A minimum context length for local models
+
+Asked for on 2026-10-01. A local model run with too small a context fails
+quietly: the chat loses the start of the conversation, and extraction or
+reconciliation gets a cut-off transcript or prompt and returns junk. That may
+be part of item 13.
+
+Today `context_length` (`settings.rs`) defaults to 32,768 and the user can set
+it to anything. Nothing stops them going too low.
+
+Decisions to make before building:
+
+- The floor itself. Work it out from what the app really sends: the biggest
+  extraction transcript, the reconcile prompt with 10 candidates, and the
+  recall list of up to 200 idea titles (item 2). Measure it, don't guess.
+- Where it applies. The settings field, a model's own limit (some models carry
+  less than the floor, see `context_length` in `llm/embedded.rs`), and LM Studio
+  or Ollama, where the app doesn't set the size and can only read it back.
+- What happens below it. Refuse to save, or clamp up with a visible note. A
+  warning on a model that can't reach the floor, rather than silently running.
+- Long conversations. If one outgrows the context, say so, and don't drop the
+  start without telling the user (`session/` promises nothing is lost).
+
+---
+
 ## T1. Deductive mode: one node everything hangs from
 
 Right now the map is flat: every idea is a peer, and structure comes from
@@ -313,3 +541,18 @@ Classic.
   grows its grid column, which keeps the simulation and the positions intact.
   Rebuilding it as an overlay would throw both away and cover what you are
   typing, to arrive somewhere no better.
+
+## 15. Walk-backs as first-class
+
+Decided 2026-10-01: a walk-back — a claim softened or partly retracted later —
+means the person was unsure. It is stored, not merged and not a contradiction:
+both ideas stay as nodes, linked and marked. Today it is a `related` relation
+whose reasoning starts with `Walk-back: ` (`WALKBACK_MARK`).
+
+To do:
+- a real relation kind (needs the relations CHECK rebuild again, plus
+  `review_queue`);
+- draw it on the map distinctly;
+- show it in the idea's file as "You were unsure";
+- let the person settle it;
+- use it later — unsure ideas rank lower in recall and are flagged in Make.

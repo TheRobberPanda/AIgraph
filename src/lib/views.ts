@@ -28,26 +28,29 @@ export interface ConversationView {
   title: string;
   model: string;
   turns: ViewTurn[];
-  strong: string[];
-  weak: string[];
-  /** The words each doubt presses on, by the doubt's text. */
-  weak_quotes?: Record<string, string>;
-  /** Replies to the AI's notes on this whole conversation. */
-  answers: SessionDisputeAnswer[];
+  /** Contradictions touching an idea this conversation produced. */
+  contradictions: SessionClash[];
+  /** Walk-backs touching an idea this conversation produced. */
+  walkbacks: SessionClash[];
   /** The AI settings this conversation ran under. An open map on purpose:
    *  what the model is told will grow, and the screen can show whatever is
    *  in here without another change to the schema. */
   ai_profile: Record<string, string | undefined>;
 }
 
-/** A reply to one of the AI's notes on a whole conversation. */
-export interface SessionDisputeAnswer {
-  id: number;
-  /** The note being answered, verbatim. */
-  challenge: string;
-  /** What was written or spoken. */
-  answer: string;
-  created_at: string;
+/** A relation between two ideas where one side came from this conversation. */
+export interface SessionClash {
+  relation_id: number;
+  /** The side that belongs here. When both do, the lower id. */
+  idea_id: number;
+  idea_claim: string;
+  idea_title: string;
+  other_id: number;
+  other_claim: string;
+  other_title: string;
+  reasoning: string | null;
+  resolved: boolean;
+  resolution: string | null;
 }
 
 export interface IdeaEvidence {
@@ -69,20 +72,6 @@ export interface IdeaEvidence {
   after: string;
 }
 
-/** A reply to one of the AI's notes on an idea. */
-export interface DisputeAnswer {
-  id: number;
-  /** The note being answered, verbatim. */
-  challenge: string;
-  /** What was written or spoken. */
-  answer: string;
-  /** The answer read back as one claim. Empty until it has been — which is
-   *  also what "not yet a moon on the map" means. */
-  claim: string;
-  title: string;
-  created_at: string;
-}
-
 export interface IdeaRevision {
   id: number;
   prev_claim: string;
@@ -97,16 +86,12 @@ export interface IdeaView {
   claim: string;
   title: string;
   revision: number;
-  strong: string[];
-  weak: string[];
-  /** The words each doubt presses on, by the doubt's text. */
-  weak_quotes?: Record<string, string>;
   evidence: IdeaEvidence[];
   revisions: IdeaRevision[];
-  /** Replies to the AI's notes on this idea — the moons it has grown. */
-  answers: DisputeAnswer[];
   /** What this idea is recorded as contradicting, and has not been settled. */
   contradictions: Contradiction[];
+  /** Where this idea was later softened or walked back. */
+  walkbacks: Contradiction[];
   /** What settling a contradiction added beside the claim. */
   addenda: Addendum[];
 }
@@ -134,54 +119,6 @@ export function ideaView(ideaId: number): Promise<IdeaView> {
 
 export function revertRevision(revisionId: number): Promise<void> {
   return invoke("revert_revision", { revisionId });
-}
-
-/**
- * The long-form argument about an idea.
- *
- * Generated on first open and cached — it costs a model call, so it is not
- * produced for every idea at extraction time.
- */
-export function ideaDeepDive(
-  ideaId: number,
-  regenerate = false,
-  cachedOnly = false,
-): Promise<string> {
-  return invoke<string>("idea_deep_dive", { ideaId, regenerate, cachedOnly });
-}
-
-/**
- * Record a reply to one of the AI's notes. Returns the new answer's id.
- *
- * Two calls rather than one, deliberately: this saves, `digestDisputeAnswer`
- * reads back. Reading back costs a model call — tens of seconds on a local
- * model — and an answer lost because the machine was busy would be the worst
- * thing this could do to somebody who had just written one.
- */
-export function answerDispute(
-  ideaId: number,
-  challenge: string,
-  answer: string,
-): Promise<number> {
-  return invoke<number>("answer_dispute", { ideaId, challenge, answer });
-}
-
-/** Read a saved answer back as one claim, which is what puts it on the map. */
-export function digestDisputeAnswer(answerId: number): Promise<string> {
-  return invoke<string>("digest_dispute_answer", { answerId });
-}
-
-/** Record a reply to one of the AI's notes on a whole conversation. */
-export function answerSessionDispute(
-  sessionId: number,
-  challenge: string,
-  answer: string,
-): Promise<number> {
-  return invoke<number>("answer_session_dispute", { sessionId, challenge, answer });
-}
-
-export function deleteDisputeAnswer(answerId: number): Promise<void> {
-  return invoke("delete_dispute_answer", { answerId });
 }
 
 /** Take a settled contradiction back, so it can be settled differently. */

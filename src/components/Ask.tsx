@@ -1,5 +1,5 @@
 import { useRememberedText } from "../lib/remembered";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { askClear, askLoad, askSend, onAskReasoning, onAskToken } from "../lib/ask";
 import { STALL_MS } from "../lib/waiting";
 import { stopGeneration, type Packed } from "../lib/compose";
@@ -136,7 +136,7 @@ function suggestPresetName(question: string): string {
  * The folder is chosen on the page rather than taken from the one being
  * worked in, because the question is often about somewhere else.
  */
-export default function Ask({ initialFolder, local }: { initialFolder: number; local: boolean }) {
+function Ask({ initialFolder, local }: { initialFolder: number; local: boolean }) {
   const [folder, setFolder] = useKept<number | null>("folder", () => initialFolder);
   const [folders, setFolders] = useState<Folder[]>([]);
   const [packed, setPacked] = useKept<Packed | null>("packed", () => null);
@@ -667,3 +667,5 @@ export default function Ask({ initialFolder, local }: { initialFolder: number; l
     </div>
   );
 }
+
+export default memo(Ask);

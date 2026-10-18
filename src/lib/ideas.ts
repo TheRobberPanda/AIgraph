@@ -23,8 +23,6 @@ export interface Idea {
    *  several words. */
   tag: string;
   evidence: Evidence[];
-  strong: string[];
-  weak: string[];
   /** What settling a contradiction added beside this claim. */
   addenda: Addendum[];
 }
@@ -69,8 +67,28 @@ export function extractSession(sessionId: number): Promise<number> {
 }
 
 /** Fires when extraction finishes and the idea set has changed. */
+/** Called at once for a lone change, then at most every `IDEAS_CHANGED_GAP_MS`
+ *  while more keep coming. Extraction fires this many times a second, and
+ *  every panel listening reloads everything it shows each time. */
+const IDEAS_CHANGED_GAP_MS = 250;
+
 export function onIdeasChanged(cb: () => void): Promise<UnlistenFn> {
-  return listen("ideas:changed", () => cb());
+  let last = 0;
+  let timer: number | undefined;
+  const run = () => {
+    timer = undefined;
+    last = performance.now();
+    cb();
+  };
+  return listen("ideas:changed", () => {
+    if (timer !== undefined) return;
+    const wait = last + IDEAS_CHANGED_GAP_MS - performance.now();
+    if (wait <= 0) run();
+    else timer = window.setTimeout(run, wait);
+  }).then((off) => () => {
+    window.clearTimeout(timer);
+    off();
+  });
 }
 
 export type Phase = "asking" | "verifying" | "retrying" | "saving";

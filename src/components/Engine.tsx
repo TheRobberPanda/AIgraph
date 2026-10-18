@@ -146,9 +146,7 @@ export default function Engine({ onChanged }: { onChanged?: () => void }) {
       )}
       </>
     ) : (
-      <p className="blurb">
-        Nothing to run a model with yet.
-      </p>
+      <p className="blurb">No engine installed.</p>
     )}
 
     <div className="row wrap">
@@ -158,7 +156,7 @@ export default function Engine({ onChanged }: { onChanged?: () => void }) {
         onClick={() => install("cpu")}
       >
         {busy === "cpu" && <span className="spinner" aria-hidden="true" />}
-        {status?.server_ready ? "Reinstall · CPU" : "Install · CPU"}
+        {status?.server_ready ? "Reinstall CPU" : "Install CPU"}
       </button>
       {status?.vulkan_available && (
         <button
@@ -167,25 +165,25 @@ export default function Engine({ onChanged }: { onChanged?: () => void }) {
         onClick={() => install("vulkan")}
         >
         {busy === "vulkan" && <span className="spinner" aria-hidden="true" />}
-        {status?.server_ready ? "Reinstall · GPU" : "Install · GPU (Vulkan)"}
+        {status?.server_ready ? "Reinstall Vulkan" : "Install Vulkan"}
         </button>
       )}
       {status?.cuda_available && (
         <button
           className={busy === "cuda" ? "btn busy" : "btn"}
           disabled={busy !== null}
-          data-tip="Fastest on an Nvidia card. On Linux this compiles llama.cpp with CUDA here; on Windows it fetches the ready build."
+          data-tip="Fastest on Nvidia. Builds here on Linux, downloads on Windows."
           onClick={() => install("cuda")}
         >
           {busy === "cuda" && <span className="spinner" aria-hidden="true" />}
-          {status?.server_ready ? "Reinstall · CUDA" : "Install · GPU (CUDA)"}
+          {status?.server_ready ? "Reinstall CUDA" : "Install CUDA"}
         </button>
       )}
       {status?.cuda_setup_available && (
         <button
           className={busy === "cuda" ? "btn busy" : "btn"}
           disabled={busy !== null}
-          data-tip="Installs the CUDA toolkit and cmake with your package manager (asks for your password), then compiles llama.cpp with CUDA for this card."
+          data-tip="Installs the CUDA toolkit and cmake (asks for your password), then builds for this card."
           onClick={setup}
         >
           {busy === "cuda" && <span className="spinner" aria-hidden="true" />}
@@ -195,15 +193,12 @@ export default function Engine({ onChanged }: { onChanged?: () => void }) {
     </div>
     {!status?.cuda_available && !status?.cuda_setup_available && status?.vulkan_available && (
       <p className="blurb">
-        Vulkan works on AMD, Nvidia and Intel alike. CUDA is faster on Nvidia —
-        install the CUDA toolkit and cmake and the button to build it here
-        appears. A self-built <code>llama-server</code> on your PATH is used
-        ahead of this one either way.
+        Vulkan runs on any GPU. CUDA is faster on Nvidia: install the CUDA
+        toolkit and cmake to build it here. A <code>llama-server</code> on your
+        PATH wins over both.
       </p>
     )}
-    <p className="blurb">
-      Always the current build, resolved when you press it.
-    </p>
+    <p className="blurb">Installs the latest llama.cpp build.</p>
 
     </>
   );

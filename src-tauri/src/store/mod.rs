@@ -12,7 +12,7 @@ use crate::embed;
 use crate::extract::verify::{Rejection, Turn};
 use crate::extract::{Extraction, VerifiedIdea};
 use crate::llm::types::Role;
-use crate::reconcile::Decision;
+use crate::reconcile::{Decision, WALKBACK_MARK};
 use crate::session::transcript::Rendered;
 
 #[derive(Debug, thiserror::Error)]
@@ -138,8 +138,6 @@ pub struct StoredIdea {
     /// the map does.
     pub tag: String,
     pub evidence: Vec<StoredEvidence>,
-    pub strong: Vec<String>,
-    pub weak: Vec<String>,
     /// What settling a contradiction added beside the claim.
     pub addenda: Vec<Addendum>,
 }
@@ -154,6 +152,47 @@ pub struct Addendum {
     pub kind: String,
     /// The other side of the contradiction this came from, when it still exists.
     pub other_claim: Option<String>,
+}
+
+/// One live idea and its current vector, for the engine's shortlist.
+#[derive(Debug, Clone)]
+pub struct PoolIdea {
+    pub id: i64,
+    pub claim: String,
+    pub title: String,
+    pub created_at: String,
+    pub vec: Vec<f32>,
+}
+
+/// One pair waiting on a person, both claims and names resolved for display.
+#[derive(Debug, Clone, Serialize)]
+pub struct ReviewItem {
+    pub id: i64,
+    pub idea_a: i64,
+    pub idea_b: i64,
+    pub claim_a: String,
+    pub claim_b: String,
+    pub title_a: String,
+    pub title_b: String,
+    pub kind: String,
+    pub confidence: f32,
+    pub reason: Option<String>,
+    pub merged_claim: Option<String>,
+    pub votes: String,
+    pub created_at: String,
+}
+
+/// One merge that can still be undone, with the claim kept and the one folded in.
+#[derive(Debug, Clone, Serialize)]
+pub struct MergeItem {
+    pub id: i64,
+    pub kept_id: i64,
+    pub kept_claim: String,
+    pub absorbed_id: Option<i64>,
+    pub claim: String,
+    pub verdict: String,
+    pub confidence: f32,
+    pub created_at: String,
 }
 
 /// An idea a re-read left without evidence. Kept, not shown as a live idea.
@@ -267,18 +306,36 @@ pub struct ConversationView {
     pub title: String,
     pub model: String,
     pub turns: Vec<ViewTurn>,
-    pub strong: Vec<String>,
-    pub weak: Vec<String>,
-    /// The words each doubt presses on, by the doubt's text. Missing for
-    /// notes made before quotes were asked for.
-    pub weak_quotes: NoteQuotes,
-    /// Replies to the AI's notes on this whole conversation.
-    pub answers: Vec<SessionDisputeAnswer>,
+    /// Contradictions that touch an idea this conversation produced, so a
+    /// clash is visible where the person is reading rather than only on the
+    /// map. One row per relation, with the side that belongs here named first.
+    pub contradictions: Vec<SessionClash>,
+    /// Walk-backs that touch an idea this conversation produced. Same shape as
+    /// a contradiction; the reason has its marker stripped.
+    pub walkbacks: Vec<SessionClash>,
     /// The AI settings this conversation ran under, where they were recorded.
     /// An open map rather than a named field per setting: what the model was
     /// told is going to grow, and the screen can show whatever is in here
     /// without another round trip through the schema.
     pub ai_profile: std::collections::BTreeMap<String, String>,
+}
+
+/// A relation between two ideas where one side came from this conversation:
+/// a contradiction, or a walk-back, shown on the conversation's own file.
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionClash {
+    pub relation_id: i64,
+    /// The side that belongs to this conversation. When both do, the lower id.
+    pub idea_id: i64,
+    pub idea_claim: String,
+    pub idea_title: String,
+    pub other_id: i64,
+    pub other_claim: String,
+    pub other_title: String,
+    /// Why the model read them this way. For a walk-back the marker is gone.
+    pub reasoning: Option<String>,
+    pub resolved: bool,
+    pub resolution: Option<String>,
 }
 
 /// One turn, split around the spans that produced ideas.
@@ -338,49 +395,18 @@ pub struct IdeaView {
     pub claim: String,
     pub title: String,
     pub revision: i64,
-    pub strong: Vec<String>,
-    pub weak: Vec<String>,
-    /// The words each doubt presses on, by the doubt's text. Missing for
-    /// notes made before quotes were asked for.
-    pub weak_quotes: NoteQuotes,
     pub evidence: Vec<IdeaEvidence>,
     pub revisions: Vec<IdeaRevision>,
-    /// Replies to the AI's notes on this idea — the moons it has grown.
-    pub answers: Vec<DisputeAnswer>,
     /// What this idea is recorded as contradicting, and has not been settled.
     /// The map has drawn these since reconciliation started recording them;
     /// the idea's own file has never mentioned them, which is the one place
     /// somebody reading the idea would want to know.
     pub contradictions: Vec<Contradiction>,
+    /// Where this idea was later softened or walked back. The mirror of
+    /// `contradictions`: the map has drawn these since reconciliation started
+    /// recording them, and the idea's own file is where a person would look.
+    pub walkbacks: Vec<Contradiction>,
     pub addenda: Vec<Addendum>,
-}
-
-/// An answer to one of the AI's notes, and what it was read back as.
-#[derive(Debug, Clone, Serialize)]
-pub struct DisputeAnswer {
-    pub id: i64,
-    /// The note this replies to, verbatim, so it stays attached to its
-    /// challenge even after the conversation is re-read and the notes change.
-    pub challenge: String,
-    /// What was actually written or spoken.
-    pub answer: String,
-    /// The answer in one line, once it has been read back. Empty until then,
-    /// which is also what "not yet a moon on the map" means.
-    pub claim: String,
-    pub title: String,
-    pub created_at: String,
-}
-
-/// An answer to one of the AI's notes on a whole conversation.
-///
-/// There is no idea here for the answer to hang from, so it has no claim and
-/// no moon on the map — it is kept with the conversation, where the note was.
-#[derive(Debug, Clone, Serialize)]
-pub struct SessionDisputeAnswer {
-    pub id: i64,
-    pub challenge: String,
-    pub answer: String,
-    pub created_at: String,
 }
 
 /// Another idea that cannot be true at the same time as this one.
@@ -534,8 +560,8 @@ pub struct GraphNode {
     pub weight: i64,
     pub session_id: Option<i64>,
     pub idea_id: Option<i64>,
-    /// Moons only: the answer this node is. The idea it hangs from is in
-    /// `idea_id`, so opening a moon opens the file that holds its dispute.
+    /// Whether this node is the answer to a note. Retained in the node shape;
+    /// the app no longer draws answers, so it is always null.
     pub answer_id: Option<i64>,
     /// Bridges only: the two ideas whose contradiction it settled. It sits
     /// between them and belongs to no conversation.
@@ -551,14 +577,6 @@ pub struct GraphNode {
     /// Rewritten in the last few minutes. The map marks these so a claim that
     /// changed while you were away does not change silently.
     pub just_revised: bool,
-    /// Carried on the node rather than fetched on hover: the hover animation has
-    /// to start in the same frame as the mouse arriving, and a round trip would
-    /// make it stutter. At one person's scale this is a few KB of extra JSON.
-    pub strong: Vec<String>,
-    pub weak: Vec<String>,
-    /// The words each doubt presses on, by the doubt's text. Missing for
-    /// notes made before quotes were asked for.
-    pub weak_quotes: NoteQuotes,
     /// Conversations only: brought in from outside — a pasted transcript, a
     /// Claude log, a note, a document read back — rather than lived here.
     pub imported: bool,
@@ -573,7 +591,7 @@ pub struct GraphEdge {
     pub id: Option<i64>,
     pub source: String,
     pub target: String,
-    /// `from` (conversation → idea), `related`, or `contradicts`.
+    /// `from` (conversation → idea), `related`, `contradicts`, or `walkback`.
     pub kind: String,
     pub weight: f32,
     /// Why these two relate, where reconciliation said so. Absent on the
@@ -588,18 +606,11 @@ pub struct Graph {
     pub edges: Vec<GraphEdge>,
 }
 
-/// Everything a deep dive needs about one idea: the claim, what holds up,
-/// what is thin, and the words it came from.
-pub type IdeaForDeepDive = (String, Vec<String>, Vec<String>, Vec<String>);
-
-/// Notes against each id: what holds up, and what is thin.
-pub type NudgesById = std::collections::HashMap<i64, (Vec<String>, Vec<String>)>;
-
-/// A note's text to the quote it presses on.
-pub type NoteQuotes = std::collections::HashMap<String, String>;
-
 /// Title, claim and quotes for a set of ideas, batched.
 pub type IdeaMaterials = std::collections::HashMap<i64, (String, String, Vec<String>)>;
+
+/// The pair an accepted review item hands to the caller to apply.
+pub type AcceptedReview = (i64, i64, String, Option<String>);
 
 /// The honesty metric, as shown in Diagnostics.
 #[derive(Debug, Clone, Serialize, Default)]
@@ -1135,13 +1146,6 @@ impl Store {
                     now,
                 ],
             )?;
-
-            for note in &v.raw.notes {
-                tx.execute(
-                    "INSERT INTO nudges (idea_id, kind, text, quote) VALUES (?1, ?2, ?3, ?4)",
-                    params![idea_id, note.kind.column(), note.text, note.quote],
-                )?;
-            }
         }
 
         for r in &extraction.rejected {
@@ -1165,28 +1169,35 @@ impl Store {
         Ok(ids)
     }
 
-    /// Titles of what has already been thought, newest first.
+    /// Titles and claims of what has already been thought, newest first.
     ///
     /// Scoped to a folder, because a folder is a separate line of thinking and
     /// crossing them is exactly what folders exist to prevent. Titled ideas
-    /// only — an untitled one would be handed over as an empty bullet.
-    pub fn idea_titles(&self, folder: Option<i64>, limit: usize) -> Result<Vec<(i64, String)>> {
+    /// only — an untitled one would be handed over as an empty bullet. The
+    /// claim travels beside the title so the chat can read what the idea
+    /// actually says, not just its name.
+    pub fn recall_ideas(
+        &self,
+        folder: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<(i64, String, String)>> {
         let sql = match folder {
             Some(_) => {
-                "SELECT DISTINCT i.id, i.title FROM ideas i
+                "SELECT DISTINCT i.id, i.title, i.claim FROM ideas i
                    JOIN evidence e ON e.idea_id = i.id
                    JOIN sessions s ON s.id = e.session_id
                   WHERE i.title <> '' AND i.archived = 0 AND COALESCE(s.folder_id, 1) = ?1
                   ORDER BY i.updated_at DESC LIMIT ?2"
             }
             None => {
-                "SELECT id, title FROM ideas
+                "SELECT id, title, claim FROM ideas
                   WHERE title <> '' AND archived = 0 AND ?1 IS NULL
                   ORDER BY updated_at DESC LIMIT ?2"
             }
         };
         let mut stmt = self.conn.prepare(sql)?;
-        let rows = stmt.query_map(params![folder, limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let rows = stmt
+            .query_map(params![folder, limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -1221,7 +1232,6 @@ impl Store {
              WHERE e.idea_id = ?1 AND (?2 IS NULL OR s.folder_id = ?2)
              ORDER BY e.created_at",
         )?;
-        let mut nudge = self.conn.prepare("SELECT kind, text FROM nudges WHERE idea_id = ?1")?;
 
         // Addenda for all of them in one query rather than one per idea.
         let ids: Vec<i64> = rows.iter().map(|r| r.0).collect();
@@ -1244,22 +1254,12 @@ impl Store {
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
 
-            let nudges = nudge
-                .query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-
             out.push(StoredIdea {
                 id,
                 title: if title.is_empty() { claim.clone() } else { title },
                 claim,
                 tag,
                 evidence,
-                strong: nudges
-                    .iter()
-                    .filter(|(k, _)| k == "strong")
-                    .map(|(_, t)| t.clone())
-                    .collect(),
-                weak: nudges.iter().filter(|(k, _)| k == "weak").map(|(_, t)| t.clone()).collect(),
                 addenda: addenda.remove(&id).unwrap_or_default(),
             });
         }
@@ -1275,8 +1275,9 @@ impl Store {
     pub fn archived_ideas(&self) -> Result<Vec<ArchivedIdea>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, title, claim, tag FROM ideas
-              WHERE archived = 1
-                 OR NOT EXISTS (SELECT 1 FROM evidence e WHERE e.idea_id = ideas.id)
+              WHERE merged_into IS NULL
+                AND (archived = 1
+                  OR NOT EXISTS (SELECT 1 FROM evidence e WHERE e.idea_id = ideas.id))
               ORDER BY updated_at DESC, id DESC",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -1547,17 +1548,104 @@ impl Store {
             turns.push(ViewTurn { id: turn.id, role: turn.role, segments, digest });
         }
 
-        let (strong, weak) = self.nudges_for("session_nudges", "session_id", session_id)?;
+        // Contradictions and walk-backs that touch an idea this conversation
+        // produced. One row per relation; the side with evidence here is named
+        // first, with the lower id when both sides are here. Unsettled before
+        // settled, so an open tension reads above one already dealt with.
+        let mut clash = self.conn.prepare(
+            "SELECT r.id, r.idea_a, r.idea_b, r.kind, r.reasoning, r.resolved_at, r.resolution,
+                    ia.claim, ia.title, ib.claim, ib.title,
+                    EXISTS(SELECT 1 FROM evidence e
+                           WHERE e.idea_id = r.idea_a AND e.session_id = ?1),
+                    EXISTS(SELECT 1 FROM evidence e
+                           WHERE e.idea_id = r.idea_b AND e.session_id = ?1)
+             FROM relations r
+             JOIN ideas ia ON ia.id = r.idea_a
+             JOIN ideas ib ON ib.id = r.idea_b
+             WHERE (r.kind = 'contradicts'
+                    OR (r.kind = 'related' AND r.reasoning LIKE 'Walk-back: %'))
+               AND ia.archived = 0 AND ia.merged_into IS NULL
+               AND ib.archived = 0 AND ib.merged_into IS NULL
+               AND (EXISTS(SELECT 1 FROM evidence e
+                           WHERE e.idea_id = r.idea_a AND e.session_id = ?1)
+                    OR EXISTS(SELECT 1 FROM evidence e
+                               WHERE e.idea_id = r.idea_b AND e.session_id = ?1))
+             ORDER BY r.resolved_at IS NOT NULL, r.created_at",
+        )?;
+        let clashes = clash
+            .query_map([session_id], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, String>(8)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(9)?,
+                    r.get::<_, String>(10)?,
+                    r.get::<_, i64>(11)? != 0,
+                    r.get::<_, i64>(12)? != 0,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut contradictions = Vec::new();
+        let mut walkbacks = Vec::new();
+        for (
+            relation_id,
+            kind,
+            reasoning,
+            resolved_at,
+            resolution,
+            a,
+            a_claim,
+            a_title,
+            b,
+            b_claim,
+            b_title,
+            a_here,
+            b_here,
+        ) in clashes
+        {
+            let (idea_id, idea_claim, idea_title, other_id, other_claim, other_title) =
+                if b_here && (!a_here || b < a) {
+                    (b, b_claim, b_title, a, a_claim, a_title)
+                } else {
+                    (a, a_claim, a_title, b, b_claim, b_title)
+                };
+            let entry = SessionClash {
+                relation_id,
+                idea_id,
+                idea_claim: idea_claim.clone(),
+                idea_title: if idea_title.is_empty() { idea_claim } else { idea_title },
+                other_id,
+                other_claim: other_claim.clone(),
+                other_title: if other_title.is_empty() { other_claim } else { other_title },
+                reasoning: if kind == "related" {
+                    reasoning.map(|why| why.strip_prefix(WALKBACK_MARK).unwrap_or(&why).to_string())
+                } else {
+                    reasoning
+                },
+                resolved: resolved_at.is_some(),
+                resolution,
+            };
+            if kind == "related" {
+                walkbacks.push(entry);
+            } else {
+                contradictions.push(entry);
+            }
+        }
+
         Ok(ConversationView {
             session_id,
             started_at,
             title,
             model,
             turns,
-            strong,
-            weak,
-            weak_quotes: self.note_quotes_for("session_nudges", "session_id", session_id)?,
-            answers: self.session_dispute_answers(session_id)?,
+            contradictions,
+            walkbacks,
             ai_profile,
         })
     }
@@ -1653,19 +1741,48 @@ impl Store {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
-        let (strong, weak) = self.nudges_for("nudges", "idea_id", idea_id)?;
+        // Walk-backs live as `related` rows whose reason carries the marker.
+        // Shown beside the contradictions, with the marker stripped so the
+        // person reads the reason and not the plumbing.
+        let mut wb = self.conn.prepare(
+            "SELECT r.id, i.id, i.claim, i.title, r.reasoning
+             FROM relations r
+             JOIN ideas i ON i.id = CASE WHEN r.idea_a = ?1 THEN r.idea_b ELSE r.idea_a END
+             WHERE r.kind = 'related' AND r.reasoning LIKE 'Walk-back: %'
+               AND (r.idea_a = ?1 OR r.idea_b = ?1)
+             ORDER BY r.created_at",
+        )?;
+        let walkbacks = wb
+            .query_map([idea_id], |r| {
+                let other_claim: String = r.get(2)?;
+                let other_title: String = r.get(3)?;
+                let reasoning: Option<String> = r.get(4)?;
+                Ok(Contradiction {
+                    relation_id: r.get(0)?,
+                    other_id: r.get(1)?,
+                    other_title: if other_title.is_empty() {
+                        other_claim.clone()
+                    } else {
+                        other_title
+                    },
+                    other_claim,
+                    reasoning: reasoning
+                        .map(|why| why.strip_prefix(WALKBACK_MARK).unwrap_or(&why).to_string()),
+                    resolved: false,
+                    resolution: None,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
         Ok(IdeaView {
             id: idea_id,
             claim,
             title,
             revision,
-            strong,
-            weak,
-            weak_quotes: self.note_quotes_for("nudges", "idea_id", idea_id)?,
             evidence,
             revisions,
-            answers: self.dispute_answers(idea_id)?,
             contradictions,
+            walkbacks,
             addenda: self.addenda_for(idea_id)?,
         })
     }
@@ -1684,105 +1801,6 @@ impl Store {
                 |r| r.get(0),
             )
             .optional()?)
-    }
-
-    /// Every reply recorded against one idea's notes, oldest first.
-    pub fn dispute_answers(&self, idea_id: i64) -> Result<Vec<DisputeAnswer>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, challenge, answer, claim, title, created_at
-             FROM dispute_answers WHERE idea_id = ?1 ORDER BY created_at, id",
-        )?;
-        let rows = stmt
-            .query_map([idea_id], |r| {
-                Ok(DisputeAnswer {
-                    id: r.get(0)?,
-                    challenge: r.get(1)?,
-                    answer: r.get(2)?,
-                    claim: r.get(3)?,
-                    title: r.get(4)?,
-                    created_at: r.get(5)?,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
-    }
-
-    /// Record a reply to one of the AI's notes. Returns the new row's id.
-    ///
-    /// Saved before anything is asked of a model. Reading it back is a second
-    /// step that can fail, be slow, or be turned off — and an answer that was
-    /// lost because a local model was busy would be the worst thing this
-    /// feature could do.
-    pub fn add_dispute_answer(&self, idea_id: i64, challenge: &str, answer: &str) -> Result<i64> {
-        self.conn.execute(
-            "INSERT INTO dispute_answers (idea_id, challenge, answer, created_at)
-             VALUES (?1, ?2, ?3, ?4)",
-            rusqlite::params![idea_id, challenge, answer, chrono::Utc::now().to_rfc3339()],
-        )?;
-        Ok(self.conn.last_insert_rowid())
-    }
-
-    /// What one answer said, and which idea it hangs from.
-    pub fn dispute_answer(&self, answer_id: i64) -> Result<(i64, String, String)> {
-        Ok(self.conn.query_row(
-            "SELECT idea_id, challenge, answer FROM dispute_answers WHERE id = ?1",
-            [answer_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )?)
-    }
-
-    /// Write back what an answer was read as. This is what turns it into a
-    /// moon: nothing is drawn for an answer with no claim.
-    pub fn digest_dispute_answer(&self, answer_id: i64, claim: &str, title: &str) -> Result<()> {
-        self.conn.execute(
-            "UPDATE dispute_answers SET claim = ?2, title = ?3, digested_at = ?4 WHERE id = ?1",
-            rusqlite::params![answer_id, claim, title, chrono::Utc::now().to_rfc3339()],
-        )?;
-        Ok(())
-    }
-
-    pub fn delete_dispute_answer(&self, answer_id: i64) -> Result<()> {
-        self.conn.execute("DELETE FROM dispute_answers WHERE id = ?1", [answer_id])?;
-        Ok(())
-    }
-
-    /// Record a reply to one of the AI's notes on a whole conversation.
-    pub fn add_session_dispute_answer(
-        &self,
-        session_id: i64,
-        challenge: &str,
-        answer: &str,
-    ) -> Result<i64> {
-        self.conn.execute(
-            "INSERT INTO session_dispute_answers (session_id, challenge, answer, created_at)
-             VALUES (?1, ?2, ?3, ?4)",
-            rusqlite::params![session_id, challenge, answer, chrono::Utc::now().to_rfc3339()],
-        )?;
-        Ok(self.conn.last_insert_rowid())
-    }
-
-    /// Every reply recorded against a conversation's notes, oldest first.
-    pub fn session_dispute_answers(&self, session_id: i64) -> Result<Vec<SessionDisputeAnswer>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, challenge, answer, created_at
-             FROM session_dispute_answers WHERE session_id = ?1 ORDER BY created_at, id",
-        )?;
-        let rows = stmt
-            .query_map([session_id], |r| {
-                Ok(SessionDisputeAnswer {
-                    id: r.get(0)?,
-                    challenge: r.get(1)?,
-                    answer: r.get(2)?,
-                    created_at: r.get(3)?,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
-    }
-
-    pub fn delete_session_dispute_answer(&self, answer_id: i64) -> Result<()> {
-        self.conn.execute("DELETE FROM session_dispute_answers WHERE id = ?1", [answer_id])?;
-        Ok(())
     }
 
     /// Conversations that were read and could not be, with what went wrong.
@@ -2027,69 +2045,6 @@ impl Store {
         rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
     }
 
-    /// Every nudge in one table, grouped by owner.
-    fn grouped_nudges(&self, table: &str, column: &str) -> Result<NudgesById> {
-        let mut stmt = self.conn.prepare(&format!("SELECT {column}, kind, text FROM {table}"))?;
-        let rows: Vec<(i64, String, String)> = stmt
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-
-        let mut out: std::collections::HashMap<i64, (Vec<String>, Vec<String>)> =
-            Default::default();
-        for (id, kind, text) in rows {
-            let entry = out.entry(id).or_default();
-            if kind == "strong" {
-                entry.0.push(text);
-            } else {
-                entry.1.push(text);
-            }
-        }
-        Ok(out)
-    }
-
-    /// Quotes for every note in one table, grouped by owner.
-    fn grouped_note_quotes(
-        &self,
-        table: &str,
-        column: &str,
-    ) -> Result<std::collections::HashMap<i64, NoteQuotes>> {
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT {column}, text, quote FROM {table} WHERE quote IS NOT NULL AND quote != ''"
-        ))?;
-        let rows: Vec<(i64, String, String)> = stmt
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-        let mut out: std::collections::HashMap<i64, NoteQuotes> = Default::default();
-        for (id, text, quote) in rows {
-            out.entry(id).or_default().insert(text, quote);
-        }
-        Ok(out)
-    }
-
-    fn note_quotes_for(&self, table: &str, column: &str, id: i64) -> Result<NoteQuotes> {
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT text, quote FROM {table} WHERE {column} = ?1 AND quote IS NOT NULL AND quote != ''"
-        ))?;
-        let rows = stmt
-            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(rows)
-    }
-
-    fn nudges_for(&self, table: &str, column: &str, id: i64) -> Result<(Vec<String>, Vec<String>)> {
-        // `table` and `column` are compile-time constants at every call site,
-        // never user input.
-        let mut stmt =
-            self.conn.prepare(&format!("SELECT kind, text FROM {table} WHERE {column} = ?1"))?;
-        let rows: Vec<(String, String)> = stmt
-            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok((
-            rows.iter().filter(|(k, _)| k == "strong").map(|(_, t)| t.clone()).collect(),
-            rows.iter().filter(|(k, _)| k == "weak").map(|(_, t)| t.clone()).collect(),
-        ))
-    }
-
     /// The whole map: conversations, ideas, and what links them.
     ///
     /// Small enough to send in one go — a few thousand nodes is a few hundred
@@ -2097,13 +2052,6 @@ impl Store {
     /// benefit at the scale a person's own thinking reaches.
     pub fn graph(&self, folder: Option<i64>) -> Result<Graph> {
         let mut g = Graph::default();
-
-        // Fetched in two queries rather than per node, so a map with hundreds of
-        // nodes is still two round trips to SQLite instead of hundreds.
-        let session_nudges = self.grouped_nudges("session_nudges", "session_id")?;
-        let idea_nudges = self.grouped_nudges("nudges", "idea_id")?;
-        let session_quotes = self.grouped_note_quotes("session_nudges", "session_id")?;
-        let idea_quotes = self.grouped_note_quotes("nudges", "idea_id")?;
 
         let mut sessions = self.conn.prepare(
             "SELECT s.id, s.started_at,
@@ -2124,7 +2072,6 @@ impl Store {
             let opening: String = r.get(2)?;
             let title: String = r.get(4)?;
             let model: String = r.get(5)?;
-            let (strong, weak) = session_nudges.get(&id).cloned().unwrap_or_default();
             Ok(GraphNode {
                 id: format!("s{id}"),
                 kind: "conversation",
@@ -2138,9 +2085,6 @@ impl Store {
                 date: started.get(..10).unwrap_or(&started).to_string(),
                 just_revised: false,
                 shared: false,
-                strong,
-                weak,
-                weak_quotes: session_quotes.get(&id).cloned().unwrap_or_default(),
                 imported: model.starts_with("imported") || model.starts_with("learned"),
             })
         })? {
@@ -2180,7 +2124,6 @@ impl Store {
             let claim: String = r.get(1)?;
             let sessions: i64 = r.get(2)?;
             let title: String = r.get(5)?;
-            let (strong, weak) = idea_nudges.get(&id).cloned().unwrap_or_default();
             Ok(GraphNode {
                 id: format!("i{id}"),
                 kind: "idea",
@@ -2194,74 +2137,16 @@ impl Store {
                 date: String::new(),
                 just_revised: r.get::<_, i64>(4)? != 0,
                 shared: sessions > 1,
-                strong,
-                weak,
-                weak_quotes: idea_quotes.get(&id).cloned().unwrap_or_default(),
                 imported: false,
             })
         })? {
             g.nodes.push(row?);
         }
 
-        // Which ideas actually made this map, so a moon is only drawn where
-        // the thing it orbits is there to orbit.
+        // Which ideas actually made this map, so a bridge is only drawn where
+        // the things it joins are there to join.
         let on_map: std::collections::HashSet<i64> =
             g.nodes.iter().filter_map(|n| n.idea_id).collect();
-
-        // Moons: answers to the AI's notes, hanging from the idea they answer.
-        // Only the ones that have been read back — an answer with no claim has
-        // no name to draw, and an unnamed dot beside a node is furniture.
-        let mut moons = self.conn.prepare(
-            "SELECT id, idea_id, claim, title FROM dispute_answers
-             WHERE claim <> '' ORDER BY id",
-        )?;
-        let mut moon_rows = Vec::new();
-        for row in moons.query_map([], |r| {
-            let (id, idea_id): (i64, i64) = (r.get(0)?, r.get(1)?);
-            let claim: String = r.get(2)?;
-            let title: String = r.get(3)?;
-            Ok((id, idea_id, if title.is_empty() { claim } else { title }))
-        })? {
-            moon_rows.push(row?);
-        }
-        // The tag comes from the idea being answered, so a moon is coloured by
-        // the subject it belongs to rather than becoming a subject of its own
-        // in the key.
-        let tags: std::collections::HashMap<i64, String> =
-            g.nodes.iter().filter_map(|n| n.idea_id.map(|i| (i, n.tag.clone()))).collect();
-        for (id, idea_id, label) in moon_rows {
-            if !on_map.contains(&idea_id) {
-                continue;
-            }
-            g.nodes.push(GraphNode {
-                id: format!("a{id}"),
-                kind: "moon",
-                label,
-                weight: 1,
-                session_id: None,
-                // The idea it hangs from, not a node of its own: clicking a
-                // moon opens the file where its dispute lives.
-                idea_id: Some(idea_id),
-                answer_id: Some(id),
-                between: None,
-                tag: tags.get(&idea_id).cloned().unwrap_or_default(),
-                date: String::new(),
-                just_revised: false,
-                shared: false,
-                strong: Vec::new(),
-                weak: Vec::new(),
-                weak_quotes: NoteQuotes::new(),
-                imported: false,
-            });
-            g.edges.push(GraphEdge {
-                source: format!("i{idea_id}"),
-                target: format!("a{id}"),
-                id: None,
-                kind: "answers".into(),
-                weight: 1.0,
-                reasoning: None,
-            });
-        }
 
         // Bridges: what the person said made two contradicting ideas both
         // stand. It belongs to no conversation, only to the pair, so it is
@@ -2291,9 +2176,6 @@ impl Store {
                 date: String::new(),
                 just_revised: false,
                 shared: false,
-                strong: Vec::new(),
-                weak: Vec::new(),
-                weak_quotes: NoteQuotes::new(),
                 imported: false,
             });
             for side in [a, b] {
@@ -2348,13 +2230,24 @@ impl Store {
         )?;
         for row in rel.query_map([], |r| {
             let (a, b): (i64, i64) = (r.get(1)?, r.get(2)?);
+            let kind: String = r.get(3)?;
+            let reasoning: Option<String> = r.get(5)?;
+            // A walk-back is stored as a `related` row carrying a marker in
+            // its reason. Drawn as its own kind, with the marker stripped, so
+            // the map can tell a softening apart from a plain association.
+            let (kind, reasoning) = match reasoning {
+                Some(why) if kind == "related" && why.starts_with(WALKBACK_MARK) => {
+                    ("walkback".to_string(), Some(why[WALKBACK_MARK.len()..].to_string()))
+                }
+                other => (kind, other),
+            };
             Ok(GraphEdge {
                 id: Some(r.get(0)?),
                 source: format!("i{a}"),
                 target: format!("i{b}"),
-                kind: r.get(3)?,
+                kind,
                 weight: r.get(4)?,
-                reasoning: r.get(5)?,
+                reasoning,
             })
         })? {
             let edge = row?;
@@ -2413,29 +2306,9 @@ impl Store {
     ///
     /// Split from `apply_decision` because reconciliation decides each idea
     /// individually, while rejections are a property of the session as a whole.
-    ///
-    /// `partial` is a read of only the turns added since the last one: the
-    /// notes that read left stay, and these join them.
-    pub fn save_rejections(
-        &mut self,
-        session_id: i64,
-        extraction: &Extraction,
-        partial: bool,
-    ) -> Result<()> {
+    pub fn save_rejections(&mut self, session_id: i64, extraction: &Extraction) -> Result<()> {
         let now = Utc::now().to_rfc3339();
         let tx = self.conn.transaction()?;
-
-        // Re-extraction of the same session should replace its notes, not
-        // accumulate a second set.
-        if !partial {
-            tx.execute("DELETE FROM session_nudges WHERE session_id = ?1", [session_id])?;
-        }
-        for note in &extraction.conversation.notes {
-            tx.execute(
-                "INSERT INTO session_nudges (session_id, kind, text, quote) VALUES (?1, ?2, ?3, ?4)",
-                params![session_id, note.kind.column(), note.text, note.quote],
-            )?;
-        }
 
         for r in &extraction.rejected {
             let reason = match r.reason {
@@ -2530,41 +2403,6 @@ impl Store {
             params![turn_id, content, model, Utc::now().to_rfc3339()],
         )?;
         Ok(())
-    }
-
-    /// The cached long-form argument about an idea, if one has been generated.
-    pub fn deep_dive(&self, idea_id: i64) -> Result<Option<String>> {
-        Ok(self
-            .conn
-            .query_row("SELECT content FROM idea_deep_dives WHERE idea_id = ?1", [idea_id], |r| {
-                r.get(0)
-            })
-            .optional()?)
-    }
-
-    pub fn set_deep_dive(&self, idea_id: i64, content: &str, model: &str) -> Result<()> {
-        self.conn.execute(
-            "INSERT INTO idea_deep_dives (idea_id, content, model, created_at)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(idea_id) DO UPDATE SET content = ?2, model = ?3, created_at = ?4",
-            params![idea_id, content, model, Utc::now().to_rfc3339()],
-        )?;
-        Ok(())
-    }
-
-    /// Everything needed to argue about one idea: the claim, its nudges, and the
-    /// user's own words behind it.
-    pub fn idea_context(&self, idea_id: i64) -> Result<IdeaForDeepDive> {
-        let claim: String =
-            self.conn
-                .query_row("SELECT claim FROM ideas WHERE id = ?1", [idea_id], |r| r.get(0))?;
-        let (strong, weak) = self.nudges_for("nudges", "idea_id", idea_id)?;
-        let mut stmt = self
-            .conn
-            .prepare("SELECT quote FROM evidence WHERE idea_id = ?1 ORDER BY created_at")?;
-        let quotes: Vec<String> =
-            stmt.query_map([idea_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-        Ok((claim, strong, weak, quotes))
     }
 
     /// Idea tags already in use, most-used first.
@@ -2788,16 +2626,6 @@ impl Store {
         // conversation supports it again.
         tx.execute("UPDATE ideas SET archived = 0 WHERE id = ?1", [idea_id])?;
 
-        // Nudges belong to the new phrasing; only add them for a fresh bubble.
-        if matches!(decision, Decision::New { .. } | Decision::Conflict { .. }) {
-            for note in &idea.raw.notes {
-                tx.execute(
-                    "INSERT INTO nudges (idea_id, kind, text, quote) VALUES (?1, ?2, ?3, ?4)",
-                    params![idea_id, note.kind.column(), note.text, note.quote],
-                )?;
-            }
-        }
-
         match decision {
             Decision::New { related } => {
                 for (other, sim, why) in related {
@@ -2812,6 +2640,470 @@ impl Store {
 
         tx.commit()?;
         Ok(idea_id)
+    }
+
+    /// Every live idea with its current vector, for the engine's shortlist.
+    ///
+    /// A folder scopes the pool to ideas with evidence in that folder's
+    /// sessions; `None` is every idea, as before. A folder-scoped sweep only
+    /// compares ideas to each other inside the folder — that is what running
+    /// the engine on one folder means.
+    pub fn engine_pool(&self, folder: Option<i64>) -> Result<Vec<PoolIdea>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT i.id, i.claim, i.title, i.created_at, e.vec
+             FROM ideas i JOIN embeddings e ON e.idea_id = i.id
+             WHERE e.model = ?1 AND i.archived = 0 AND i.merged_into IS NULL
+               AND (?2 IS NULL OR EXISTS (
+                 SELECT 1 FROM evidence ev JOIN sessions s ON s.id = ev.session_id
+                 WHERE ev.idea_id = i.id AND s.archived = 0 AND s.folder_id = ?2
+               ))",
+        )?;
+        let rows = stmt.query_map(params![embed::MODEL_ID, folder], |r| {
+            let blob: Vec<u8> = r.get(4)?;
+            Ok(PoolIdea {
+                id: r.get(0)?,
+                claim: r.get(1)?,
+                title: r.get(2)?,
+                created_at: r.get(3)?,
+                vec: embed::unpack(&blob),
+            })
+        })?;
+        rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
+    }
+
+    /// Record a link the engine is sure of, ignoring one already there.
+    pub fn record_relation(
+        &mut self,
+        a: i64,
+        b: i64,
+        kind: &str,
+        confidence: f32,
+        reasoning: Option<&str>,
+    ) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        let tx = self.conn.transaction()?;
+        relate(&tx, a, b, kind, confidence, reasoning, &now)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Put a pair in front of a person, unless it was already queued or settled.
+    // The shape is set by what the engine has to hand at the call site.
+    #[allow(clippy::too_many_arguments)]
+    pub fn queue_review(
+        &self,
+        a: i64,
+        b: i64,
+        kind: &str,
+        confidence: f32,
+        reason: Option<&str>,
+        merged_claim: Option<&str>,
+        votes_json: &str,
+    ) -> Result<()> {
+        if a == b {
+            return Ok(());
+        }
+        let (lo, hi) = if a < b { (a, b) } else { (b, a) };
+        self.conn.execute(
+            "INSERT OR IGNORE INTO review_queue
+               (idea_a, idea_b, kind, confidence, reason, merged_claim, votes, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                lo,
+                hi,
+                kind,
+                confidence,
+                reason,
+                merged_claim,
+                votes_json,
+                Utc::now().to_rfc3339()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// True when a person has already settled this pair, one way or another.
+    pub fn pair_settled(&self, a: i64, b: i64) -> Result<bool> {
+        let (lo, hi) = if a < b { (a, b) } else { (b, a) };
+        let settled: i64 = self.conn.query_row(
+            "SELECT EXISTS(
+                 SELECT 1 FROM review_queue
+                  WHERE idea_a = ?1 AND idea_b = ?2 AND status IN ('rejected','accepted')
+               ) OR EXISTS(
+                 SELECT 1 FROM relations
+                  WHERE idea_a = ?1 AND idea_b = ?2 AND kind = 'contradicts'
+                    AND resolved_at IS NOT NULL
+               )",
+            params![lo, hi],
+            |r| r.get(0),
+        )?;
+        Ok(settled != 0)
+    }
+
+    /// Open review items, newest first, for the human queue.
+    pub fn list_review(&self) -> Result<Vec<ReviewItem>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT q.id, q.idea_a, q.idea_b, a.claim, b.claim, a.title, b.title,
+                    q.kind, q.confidence, q.reason, q.merged_claim, q.votes, q.created_at
+             FROM review_queue q
+             JOIN ideas a ON a.id = q.idea_a
+             JOIN ideas b ON b.id = q.idea_b
+             WHERE q.status = 'open'
+               AND a.archived = 0 AND a.merged_into IS NULL
+               AND b.archived = 0 AND b.merged_into IS NULL
+             ORDER BY q.created_at DESC, q.id DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(ReviewItem {
+                id: r.get(0)?,
+                idea_a: r.get(1)?,
+                idea_b: r.get(2)?,
+                claim_a: r.get(3)?,
+                claim_b: r.get(4)?,
+                title_a: r.get(5)?,
+                title_b: r.get(6)?,
+                kind: r.get(7)?,
+                confidence: r.get(8)?,
+                reason: r.get(9)?,
+                merged_claim: r.get(10)?,
+                votes: r.get(11)?,
+                created_at: r.get(12)?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
+    }
+
+    /// Settle one open review item; a rejection returns nothing to apply.
+    pub fn decide_review(&mut self, id: i64, accept: bool) -> Result<Option<AcceptedReview>> {
+        let now = Utc::now().to_rfc3339();
+        let status = if accept { "accepted" } else { "rejected" };
+        let tx = self.conn.transaction()?;
+        let changed = tx.execute(
+            "UPDATE review_queue SET status = ?2, decided_at = ?3
+              WHERE id = ?1 AND status = 'open'",
+            params![id, status, now],
+        )?;
+        let out = if accept && changed == 1 {
+            tx.query_row(
+                "SELECT idea_a, idea_b, kind, merged_claim FROM review_queue WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?
+        } else {
+            None
+        };
+        tx.commit()?;
+        Ok(out)
+    }
+
+    /// Fold `absorbed` into `kept`, recording enough to take it apart again.
+    pub fn merge_ideas(
+        &mut self,
+        kept: i64,
+        absorbed: i64,
+        new_claim: Option<&str>,
+        verdict: &str,
+        confidence: f32,
+        votes_json: &str,
+    ) -> Result<i64> {
+        let now = Utc::now().to_rfc3339();
+        let tx = self.conn.transaction()?;
+
+        let (claim, title, tag): (String, String, String) =
+            tx.query_row("SELECT claim, title, tag FROM ideas WHERE id = ?1", [absorbed], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?;
+        let evidence_ids: Vec<i64> = {
+            let mut stmt = tx.prepare("SELECT id FROM evidence WHERE idea_id = ?1")?;
+            let ids = stmt.query_map([absorbed], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+            ids
+        };
+
+        tx.execute("UPDATE evidence SET idea_id = ?2 WHERE idea_id = ?1", params![absorbed, kept])?;
+        tx.execute(
+            "UPDATE ideas SET merged_into = ?2, archived = 1 WHERE id = ?1",
+            params![absorbed, kept],
+        )?;
+
+        // A merge that rewords the surviving claim owes the same recoverable
+        // history a rewrite does — see `apply_decision`.
+        let mut revision_id: Option<i64> = None;
+        if let Some(nc) = new_claim {
+            let prev: String =
+                tx.query_row("SELECT claim FROM ideas WHERE id = ?1", [kept], |r| r.get(0))?;
+            if nc != prev {
+                tx.execute(
+                    "UPDATE ideas SET claim = ?2, revision = revision + 1, updated_at = ?3
+                     WHERE id = ?1",
+                    params![kept, nc, now],
+                )?;
+                tx.execute(
+                    "INSERT INTO idea_revisions
+                       (idea_id, prev_claim, new_claim, verdict, confidence, created_at)
+                     VALUES (?1, ?2, ?3, 'refines', ?4, ?5)",
+                    params![kept, prev, nc, confidence, now],
+                )?;
+                revision_id = Some(tx.last_insert_rowid());
+                // The vector described the claim that just changed.
+                tx.execute("DELETE FROM embeddings WHERE idea_id = ?1", [kept])?;
+            }
+        }
+
+        let evidence_json = serde_json::to_string(&evidence_ids).unwrap_or_else(|_| "[]".into());
+        tx.execute(
+            "INSERT INTO idea_merges
+               (kept_id, absorbed_id, claim, title, tag, evidence_ids, revision_id,
+                verdict, confidence, votes, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                kept,
+                absorbed,
+                claim,
+                title,
+                tag,
+                evidence_json,
+                revision_id,
+                verdict,
+                confidence,
+                votes_json,
+                now
+            ],
+        )?;
+        let merge_id = tx.last_insert_rowid();
+        tx.execute("UPDATE ideas SET updated_at = ?2 WHERE id = ?1", params![kept, now])?;
+        tx.commit()?;
+        Ok(merge_id)
+    }
+
+    /// Record an attach that made no separate node, so it can be undone.
+    // The shape is set by what the engine has to hand at the call site.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_attach(
+        &self,
+        kept: i64,
+        claim: &str,
+        title: &str,
+        tag: &str,
+        evidence_id: i64,
+        revision_id: Option<i64>,
+        verdict: &str,
+        confidence: f32,
+        votes_json: &str,
+    ) -> Result<i64> {
+        let evidence_json = serde_json::to_string(&[evidence_id]).unwrap_or_else(|_| "[]".into());
+        self.conn.execute(
+            "INSERT INTO idea_merges
+               (kept_id, absorbed_id, claim, title, tag, evidence_ids, revision_id,
+                verdict, confidence, votes, created_at)
+             VALUES (?1, NULL, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                kept,
+                claim,
+                title,
+                tag,
+                evidence_json,
+                revision_id,
+                verdict,
+                confidence,
+                votes_json,
+                Utc::now().to_rfc3339()
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// The evidence just written to an idea, for recording an attach or rewrite.
+    pub fn last_evidence_id(&self, idea_id: i64) -> Result<i64> {
+        self.conn
+            .query_row(
+                "SELECT COALESCE(MAX(id), 0) FROM evidence WHERE idea_id = ?1",
+                [idea_id],
+                |r| r.get(0),
+            )
+            .map_err(Into::into)
+    }
+
+    /// The revision just written to an idea, if any.
+    pub fn last_revision_id(&self, idea_id: i64) -> Result<Option<i64>> {
+        self.conn
+            .query_row("SELECT MAX(id) FROM idea_revisions WHERE idea_id = ?1", [idea_id], |r| {
+                r.get(0)
+            })
+            .map_err(Into::into)
+    }
+
+    /// Take a merge apart, returning the idea that comes back.
+    pub fn undo_merge(&mut self, merge_id: i64) -> Result<i64> {
+        let now = Utc::now().to_rfc3339();
+        let tx = self.conn.transaction()?;
+        let (
+            kept_id,
+            absorbed_id,
+            claim,
+            title,
+            tag,
+            evidence_json,
+            revision_id,
+            verdict,
+            confidence,
+        ): (i64, Option<i64>, String, String, String, String, Option<i64>, String, f64) = tx
+            .query_row(
+                "SELECT kept_id, absorbed_id, claim, title, tag, evidence_ids,
+                        revision_id, verdict, confidence
+                 FROM idea_merges WHERE id = ?1 AND undone_at IS NULL",
+                [merge_id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                        r.get(8)?,
+                    ))
+                },
+            )?;
+        let evidence_ids: Vec<i64> = serde_json::from_str(&evidence_json).unwrap_or_default();
+
+        // Undo the reword first, the same way `revert_revision` does.
+        if let Some(rev) = revision_id {
+            let prev: Option<String> = tx
+                .query_row(
+                    "SELECT prev_claim FROM idea_revisions WHERE id = ?1 AND reverted_at IS NULL",
+                    [rev],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(prev) = prev {
+                tx.execute(
+                    "UPDATE ideas SET claim = ?2, updated_at = ?3 WHERE id = ?1",
+                    params![kept_id, prev, now],
+                )?;
+                tx.execute(
+                    "UPDATE idea_revisions SET reverted_at = ?2 WHERE id = ?1",
+                    params![rev, now],
+                )?;
+                tx.execute("DELETE FROM embeddings WHERE idea_id = ?1", [kept_id])?;
+            }
+        }
+
+        let restored_id = match absorbed_id {
+            Some(absorbed) => {
+                tx.execute(
+                    "UPDATE ideas SET merged_into = NULL, archived = 0, updated_at = ?2
+                     WHERE id = ?1",
+                    params![absorbed, now],
+                )?;
+                absorbed
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO ideas (claim, title, tag, revision, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, 0, ?4, ?4)",
+                    params![claim, title, tag, now],
+                )?;
+                tx.last_insert_rowid()
+            }
+        };
+        for id in &evidence_ids {
+            tx.execute("UPDATE evidence SET idea_id = ?2 WHERE id = ?1", params![id, restored_id])?;
+        }
+
+        tx.execute("UPDATE idea_merges SET undone_at = ?2 WHERE id = ?1", params![merge_id, now])?;
+
+        // Settle the pair against the engine, so the same merge is never
+        // proposed again.
+        let kind = if verdict == "duplicate" { "duplicate" } else { "refines" };
+        let (lo, hi) =
+            if kept_id < restored_id { (kept_id, restored_id) } else { (restored_id, kept_id) };
+        tx.execute(
+            "INSERT OR IGNORE INTO review_queue
+               (idea_a, idea_b, kind, confidence, reason, merged_claim, votes,
+                status, created_at, decided_at)
+             VALUES (?1, ?2, ?3, ?4, NULL, NULL, '[]', 'rejected', ?5, ?5)",
+            params![lo, hi, kind, confidence, now],
+        )?;
+
+        tx.commit()?;
+        Ok(restored_id)
+    }
+
+    /// Merges that can still be undone, newest first.
+    pub fn list_merges(&self, limit: i64) -> Result<Vec<MergeItem>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT m.id, m.kept_id, k.claim, m.absorbed_id, m.claim,
+                    m.verdict, m.confidence, m.created_at
+             FROM idea_merges m JOIN ideas k ON k.id = m.kept_id
+             WHERE m.undone_at IS NULL
+             ORDER BY m.created_at DESC, m.id DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit], |r| {
+            Ok(MergeItem {
+                id: r.get(0)?,
+                kept_id: r.get(1)?,
+                kept_claim: r.get(2)?,
+                absorbed_id: r.get(3)?,
+                claim: r.get(4)?,
+                verdict: r.get(5)?,
+                confidence: r.get(6)?,
+                created_at: r.get(7)?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
+    }
+
+    /// Ideas the current engine has not checked and that are new or changed.
+    ///
+    /// `force` (the sweep's `all`) drops the engine-version test, so a folder
+    /// can be re-checked in full no matter what the current engine is. A
+    /// `folder` scopes to ideas with evidence in that folder's sessions.
+    #[allow(clippy::too_many_arguments)]
+    pub fn ideas_for_sweep(
+        &self,
+        engine_version: i64,
+        since: &str,
+        limit: i64,
+        folder: Option<i64>,
+        force: bool,
+    ) -> Result<Vec<i64>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id FROM ideas i
+              WHERE i.archived = 0 AND i.merged_into IS NULL
+                AND (?5 = 1 OR i.engine_version < ?1)
+                AND (i.created_at >= ?2 OR i.updated_at >= ?2)
+                AND (?4 IS NULL OR EXISTS (
+                  SELECT 1 FROM evidence ev JOIN sessions s ON s.id = ev.session_id
+                  WHERE ev.idea_id = i.id AND s.archived = 0 AND s.folder_id = ?4
+                ))
+              ORDER BY i.updated_at DESC, i.id DESC
+              LIMIT ?3",
+        )?;
+        let rows = stmt
+            .query_map(params![engine_version, since, limit, folder, force as i64], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
+    }
+
+    /// Remember that the current engine has checked this idea.
+    pub fn mark_engine_checked(&self, idea_id: i64, engine_version: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE ideas SET engine_version = ?2 WHERE id = ?1",
+            params![idea_id, engine_version],
+        )?;
+        Ok(())
+    }
+
+    /// An idea's claim and title.
+    pub fn idea_claim(&self, idea_id: i64) -> Result<(String, String)> {
+        self.conn
+            .query_row("SELECT claim, title FROM ideas WHERE id = ?1", [idea_id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .map_err(Into::into)
     }
 
     /// Undo a rewrite, restoring the previous claim.
@@ -3100,7 +3392,6 @@ impl Store {
             "DELETE FROM definitions WHERE session_id = ?1 AND archived = 0 AND edited = 0",
             [session_id],
         )?;
-        tx.execute("DELETE FROM session_nudges WHERE session_id = ?1", [session_id])?;
         tx.execute(
             "UPDATE rejected_ideas SET archived = 1
               WHERE session_id = ?1 AND archived = 0",
@@ -3136,9 +3427,8 @@ impl Store {
     /// be taken back sits one twitch away from destruction. The whole record
     /// goes into the bin in one JSON snapshot: the conversation, its turns,
     /// its evidence and rejected ideas, and every idea it was the only
-    /// supporter of, each with its own nudges, positions, deep dives,
-    /// dispute answers, revisions and links. Restore puts the rows back under
-    /// their own ids where those are still free.
+    /// supporter of, each with its own positions, revisions and links. Restore
+    /// puts the rows back under their own ids where those are still free.
     pub fn trash_session(&mut self, session_id: i64) -> Result<()> {
         let Some(session) =
             capture_rows(&self.conn, "SELECT * FROM sessions WHERE id = ?1", [session_id])?
@@ -3162,11 +3452,6 @@ impl Store {
         let rejected = capture_rows(
             &self.conn,
             "SELECT * FROM rejected_ideas WHERE session_id = ?1",
-            [session_id],
-        )?;
-        let nudges = capture_rows(
-            &self.conn,
-            "SELECT * FROM session_nudges WHERE session_id = ?1",
             [session_id],
         )?;
 
@@ -3217,13 +3502,12 @@ impl Store {
             "turns": turns,
             "evidence": evidence,
             "rejected_ideas": rejected,
-            "session_nudges": nudges,
             "md": md_text,
         });
 
         let tx = self.conn.transaction()?;
-        // Turns, evidence and notes go by cascade. The ideas stay behind,
-        // archived, with their own notes and links intact.
+        // Turns, evidence and rejected ideas go by cascade. The ideas stay
+        // behind, archived, with their own links intact.
         tx.execute("DELETE FROM sessions WHERE id = ?1", [session_id])?;
         for id in &orphan_ids {
             tx.execute("UPDATE ideas SET archived = 1 WHERE id = ?1", [id])?;
@@ -3252,20 +3536,8 @@ impl Store {
         else {
             return Ok(());
         };
-        let idea_nudges =
-            capture_rows(&self.conn, "SELECT * FROM nudges WHERE idea_id = ?1", [idea_id])?;
         let idea_positions =
             capture_rows(&self.conn, "SELECT * FROM positions WHERE idea_id = ?1", [idea_id])?;
-        let idea_deep_dives = capture_rows(
-            &self.conn,
-            "SELECT * FROM idea_deep_dives WHERE idea_id = ?1",
-            [idea_id],
-        )?;
-        let dispute_answers = capture_rows(
-            &self.conn,
-            "SELECT * FROM dispute_answers WHERE idea_id = ?1",
-            [idea_id],
-        )?;
         let idea_revisions =
             capture_rows(&self.conn, "SELECT * FROM idea_revisions WHERE idea_id = ?1", [idea_id])?;
         // A link is a pair: when one side is binned the pair goes too, and a
@@ -3288,17 +3560,13 @@ impl Store {
         let payload = serde_json::json!({
             "idea": idea,
             "idea_evidence": idea_evidence,
-            "idea_nudges": idea_nudges,
             "idea_positions": idea_positions,
-            "idea_deep_dives": idea_deep_dives,
-            "dispute_answers": dispute_answers,
             "idea_revisions": idea_revisions,
             "relations": relations,
         });
 
         let tx = self.conn.transaction()?;
-        // Nudges, embeddings, positions, deep dives, answers, revisions and
-        // links go by cascade.
+        // Embeddings, positions, revisions and links go by cascade.
         tx.execute("DELETE FROM ideas WHERE id = ?1", [idea_id])?;
         tx.execute(
             "INSERT INTO trash (kind, label, detail, deleted_at, payload)
@@ -3423,6 +3691,44 @@ impl Store {
         Ok(())
     }
 
+    /// Folders holding ideas the live conversation recalled that `folder` does
+    /// not — one row per folder, most-referenced first.
+    ///
+    /// Scoped to the current stretch of talking: a resumed conversation keeps
+    /// the identity it was born with, so `since` (its `started_at`) keeps an
+    /// earlier stretch's recalls from warning about a folder that this one
+    /// never reached out to. An idea also evidenced in `folder` is left out —
+    /// it is at home here, and switching would gain nothing.
+    pub fn recalls_elsewhere(
+        &self,
+        conversation_uid: &str,
+        since: &str,
+        folder: i64,
+    ) -> Result<Vec<(i64, String, i64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT f.id, f.name, COUNT(DISTINCT rm.idea_id)
+               FROM recall_mentions rm
+               JOIN evidence e ON e.idea_id = rm.idea_id
+               JOIN sessions s ON s.id = e.session_id
+               JOIN folders f ON f.id = COALESCE(s.folder_id, 1)
+              WHERE rm.conversation_uid = ?1
+                AND rm.created_at >= ?2
+                AND f.id <> ?3
+                AND NOT EXISTS (
+                  SELECT 1 FROM evidence e2
+                    JOIN sessions s2 ON s2.id = e2.session_id
+                   WHERE e2.idea_id = rm.idea_id
+                     AND COALESCE(s2.folder_id, 1) = ?3
+                )
+              GROUP BY f.id, f.name
+              ORDER BY COUNT(DISTINCT rm.idea_id) DESC, f.name",
+        )?;
+        let rows = stmt.query_map(params![conversation_uid, since, folder], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?;
+        rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
+    }
+
     /// Lines of thought: ideas that keep coming back, and come back together.
     ///
     /// Every conversation is a set of ideas — the ones read out of it, plus
@@ -3513,7 +3819,8 @@ impl Store {
         {
             let mut stmt = self.conn.prepare(
                 "SELECT idea_a, idea_b, confidence FROM relations
-                  WHERE kind IN ('duplicate','refines','related')",
+                  WHERE kind IN ('duplicate','refines','related')
+                    AND COALESCE(reasoning,'') NOT LIKE 'Walk-back: %'",
             )?;
             let rows = stmt.query_map([], |r| {
                 Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, f64>(2)?))
@@ -3782,9 +4089,6 @@ impl Store {
                 for r in data["rejected_ideas"].as_array().into_iter().flatten() {
                     insert_row(&tx, "rejected_ideas", r, &[("session_id", sid.clone())])?;
                 }
-                for n in data["session_nudges"].as_array().into_iter().flatten() {
-                    insert_row(&tx, "session_nudges", n, &[("session_id", sid.clone())])?;
-                }
                 // The ideas this conversation was the only supporter of come
                 // back out of the archive with it.
                 tx.execute(
@@ -3823,21 +4127,15 @@ impl Store {
             other => return Err(StoreError::Bin(format!("unknown bin entry kind: {other}"))),
         }
 
-        // The ideas' own things, for both kinds that carry ideas.
-        for (table, key) in [
-            ("nudges", "idea_nudges"),
-            ("positions", "idea_positions"),
-            ("idea_deep_dives", "idea_deep_dives"),
-            ("dispute_answers", "dispute_answers"),
-        ] {
-            for row in data[key].as_array().into_iter().flatten() {
-                insert_row(
-                    &tx,
-                    table,
-                    row,
-                    &[("idea_id", remapped(&idea_map, row["idea_id"].as_i64()))],
-                )?;
-            }
+        // The ideas' own things, for both kinds that carry ideas. Nudge and
+        // dispute rows in an old export are ignored rather than restored.
+        for row in data["idea_positions"].as_array().into_iter().flatten() {
+            insert_row(
+                &tx,
+                "positions",
+                row,
+                &[("idea_id", remapped(&idea_map, row["idea_id"].as_i64()))],
+            )?;
         }
         // The quotes of a binned idea come back when the words they quote
         // still stand; a quote whose conversation is gone has nothing to
@@ -4008,6 +4306,101 @@ impl Store {
             params![session_id, category.trim()],
         )?;
         Ok(())
+    }
+
+    /// The categories the person added, with their kind and what they hold.
+    pub fn category_meta(&self) -> Result<Vec<CategoryMeta>> {
+        let mut stmt =
+            self.conn.prepare("SELECT name, kind, hint FROM category_kinds ORDER BY name")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(CategoryMeta { name: r.get(0)?, kind: r.get(1)?, hint: r.get(2)? })
+        })?;
+        rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
+    }
+
+    /// Say which kind a category the person added sits under, and what it holds.
+    pub fn set_category_meta(&mut self, name: &str, kind: &str, hint: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO category_kinds (name, kind, hint) VALUES (?1, ?2, ?3)
+             ON CONFLICT(name) DO UPDATE SET kind = excluded.kind, hint = excluded.hint",
+            params![name.trim(), kind.trim(), hint.trim()],
+        )?;
+        Ok(())
+    }
+
+    /// The defaults the person hid: never offered and never guessed.
+    pub fn hidden_categories(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare("SELECT name FROM hidden_categories ORDER BY name")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
+    }
+
+    /// Bring every hidden default back.
+    pub fn reset_hidden_categories(&mut self) -> Result<()> {
+        self.conn.execute("DELETE FROM hidden_categories", [])?;
+        Ok(())
+    }
+
+    /// How many conversations wear each category, bin included.
+    pub fn category_usage(&self) -> Result<Vec<(String, i64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT category, COUNT(*) FROM sessions WHERE category <> ''
+             GROUP BY category ORDER BY category",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
+    }
+
+    /// Rename a category the person added: every conversation wearing it wears
+    /// the new word, and its kind and hint go with it. Never onto a name
+    /// already there — two categories are not merged by a rename. A default
+    /// keeps its name. Returns how many conversations moved.
+    pub fn rename_category(&mut self, from: &str, to: &str) -> Result<usize> {
+        let (from, to) = (from.trim(), to.trim());
+        if from.is_empty() || to.is_empty() || from == to {
+            return Ok(0);
+        }
+        if DEFAULT_CATEGORIES.iter().any(|(n, _, _)| *n == from) {
+            return Err(StoreError::Other(format!("\"{from}\" is a default and keeps its name")));
+        }
+        let taken: bool = DEFAULT_CATEGORIES.iter().any(|(n, _, _)| *n == to)
+            || self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE category = ?1)
+                     OR EXISTS(SELECT 1 FROM category_kinds WHERE name = ?1)",
+                [to],
+                |r| r.get(0),
+            )?;
+        if taken {
+            return Err(StoreError::Other(format!("\"{to}\" is already a category")));
+        }
+        let tx = self.conn.transaction()?;
+        let n =
+            tx.execute("UPDATE sessions SET category = ?2 WHERE category = ?1", params![from, to])?;
+        tx.execute("UPDATE category_kinds SET name = ?2 WHERE name = ?1", params![from, to])?;
+        tx.commit()?;
+        Ok(n)
+    }
+
+    /// Delete a category: every conversation wearing it wears none, locked so
+    /// the app's guesses do not put it straight back. A category the person
+    /// added loses its kind and hint; a default is hidden instead, so resetting
+    /// the defaults can bring it back. Returns how many conversations it left.
+    pub fn delete_category(&mut self, name: &str) -> Result<usize> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.conn.transaction()?;
+        let n = tx.execute(
+            "UPDATE sessions SET category = '', category_locked = 1 WHERE category = ?1",
+            [name],
+        )?;
+        tx.execute("DELETE FROM category_kinds WHERE name = ?1", [name])?;
+        if DEFAULT_CATEGORIES.iter().any(|(n, _, _)| *n == name) {
+            tx.execute("INSERT OR IGNORE INTO hidden_categories (name) VALUES (?1)", [name])?;
+        }
+        tx.commit()?;
+        Ok(n)
     }
 
     /// File a conversation under a category the app inferred. Never a new one
@@ -4830,26 +5223,18 @@ fn collapse_repeated_ideas(g: &mut Graph) {
         return;
     }
 
-    // What the folded-away nodes carried, handed to the one that stays.
-    /// Revised, weight, strong, weak, quotes.
-    type Carried = (bool, i64, Vec<String>, Vec<String>, NoteQuotes);
+    // What the folded-away nodes carried, handed to the one that stays:
+    // whether it was just revised, and the largest weight among them.
+    type Carried = (bool, i64);
     let mut carried: HashMap<i64, Carried> = HashMap::new();
     for n in g.nodes.iter().filter(|n| n.kind == "idea") {
         if let Some(&canon) = n.idea_id.and_then(|i| merged.get(&i)) {
             let c = carried.entry(canon).or_default();
             c.0 |= n.just_revised;
             c.1 = c.1.max(n.weight);
-            c.2.extend(n.strong.iter().cloned());
-            c.3.extend(n.weak.iter().cloned());
-            c.4.extend(n.weak_quotes.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
     }
     g.nodes.retain(|n| !(n.kind == "idea" && n.idea_id.is_some_and(|i| merged.contains_key(&i))));
-    for n in g.nodes.iter_mut().filter(|n| n.kind == "moon") {
-        if let Some(&canon) = n.idea_id.and_then(|i| merged.get(&i)) {
-            n.idea_id = Some(canon);
-        }
-    }
 
     let moved = |node: &str| match idea_of(node).and_then(|i| merged.get(&i)) {
         Some(canon) => format!("i{canon}"),
@@ -4879,27 +5264,12 @@ fn collapse_repeated_ideas(g: &mut Graph) {
     let reach: HashMap<String, i64> =
         conversations.into_iter().map(|(k, v)| (k.to_string(), v.len() as i64)).collect();
     for n in g.nodes.iter_mut().filter(|n| n.kind == "idea") {
-        let Some((revised, weight, strong, weak, quotes)) =
-            n.idea_id.and_then(|i| carried.remove(&i))
-        else {
+        let Some((revised, weight)) = n.idea_id.and_then(|i| carried.remove(&i)) else {
             continue;
         };
         n.just_revised |= revised;
         n.weight = n.weight.max(weight).max(reach.get(&n.id).copied().unwrap_or(0));
         n.shared = n.weight > 1;
-        for s in strong {
-            if !n.strong.contains(&s) {
-                n.strong.push(s);
-            }
-        }
-        for w in weak {
-            if !n.weak.contains(&w) {
-                n.weak.push(w);
-            }
-        }
-        for (text, quote) in quotes {
-            n.weak_quotes.entry(text).or_insert(quote);
-        }
     }
 }
 
@@ -4916,27 +5286,58 @@ fn normalize_tag(raw: &str) -> String {
         .to_string()
 }
 
-/// The categories every folder starts with.
-///
-/// Named for what a conversation *is*, not what it is about: a project, a
-/// story, a piece of politics. A person may file under any of these, or add
-/// one of their own; the app's own guesses may only ever choose from here or
-/// from the categories already in use, never coin a new one.
 /// A conversation with no category: its id, folder, and its ideas' tags.
 pub type BareSession = (i64, Option<i64>, Vec<String>);
 
-pub const DEFAULT_CATEGORIES: &[&str] = &[
-    "project",
-    "politics",
-    "story",
-    "personal",
-    "work",
-    "study",
-    "philosophy",
-    "dream",
-    "game",
-    "health",
+/// The six kinds every category sits under, each with the line the model is
+/// told. Never shown: they exist so the model first answers the easy, broad
+/// question — what is the person *doing* — and only then picks a category
+/// among that kind's few.
+pub const CATEGORY_KINDS: &[(&str, &str)] = &[
+    ("build", "making something to ship or finish"),
+    ("work", "my job: tasks, colleagues, career, admin"),
+    ("learn", "understanding how something works"),
+    ("think", "weighing ideas, beliefs and sides"),
+    ("create", "imagining: fiction, art, invented worlds, dreams"),
+    ("life", "their own days, feelings, body and relationships"),
 ];
+
+/// The categories every folder starts with: name, kind, and the line the model
+/// is told. The first under each kind is where a talk of that kind goes when no
+/// category under it fits.
+///
+/// Named for what the person is *doing* in the conversation, never its subject:
+/// a subject (health, politics, a game) cuts across kinds and already lives in
+/// the ideas' tags. A person may file under any of these, or add one of their
+/// own; the app's own guesses may only ever choose from here or from the
+/// categories already in use, never coin a new one.
+pub const DEFAULT_CATEGORIES: &[(&str, &str, &str)] = &[
+    ("project", "build", "making something I mean to finish"),
+    ("work", "work", "my job: tasks, colleagues, career"),
+    ("study", "learn", "learning how something works"),
+    ("philosophy", "think", "abstract questions: meaning, mind, ethics in general"),
+    ("opinion", "think", "taking a side on a real-world issue: politics, news, society"),
+    ("story", "create", "fiction, characters, invented worlds"),
+    ("dream", "create", "a dream I had, told or interpreted"),
+    ("personal", "life", "my own feelings, days, relationships, health"),
+];
+
+/// Former defaults that name a subject, not an activity. Kept where a person
+/// chose them by hand, but the app's own guesses no longer use them.
+pub const RETIRED_CATEGORIES: &[&str] = &["politics", "health", "game"];
+
+/// The default categories' names, in order.
+pub fn default_category_names() -> impl Iterator<Item = String> {
+    DEFAULT_CATEGORIES.iter().map(|(name, _, _)| name.to_string())
+}
+
+/// A category the person added, with the kind it sits under and what it holds.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CategoryMeta {
+    pub name: String,
+    pub kind: String,
+    pub hint: String,
+}
 
 /// Subtags as the read returned them: lowercase labels of at most two words,
 /// comma-joined for storage, trimmed of punctuation and duplicates. They are
@@ -5435,7 +5836,6 @@ mod tests {
             quote: "latency is the real problem".into(),
             reasoning: String::new(),
             tag: String::new(),
-            notes: vec![],
         };
         let located = verify::verify(&raw, &turns).expect("quote should verify");
 
@@ -5443,7 +5843,6 @@ mod tests {
             ideas: vec![VerifiedIdea { raw, located }],
             rejected: vec![],
             retried: false,
-            conversation: Default::default(),
             title: String::new(),
             subtags: vec![],
             definitions: vec![],
@@ -5482,7 +5881,6 @@ mod tests {
             quote: "latency".into(),
             reasoning: String::new(),
             tag: String::new(),
-            notes: vec![],
         };
         let located = verify::verify(&raw, &turns).unwrap();
         store
@@ -5492,7 +5890,6 @@ mod tests {
                     ideas: vec![VerifiedIdea { raw, located }],
                     rejected: vec![],
                     retried: false,
-                    conversation: Default::default(),
                     title: String::new(),
                     subtags: vec![],
                     definitions: vec![],
@@ -5520,11 +5917,6 @@ mod tests {
             quote: quote.into(),
             reasoning: "because they said so".into(),
             tag: "testing".into(),
-            notes: vec![crate::llm::types::Note {
-                text: "s".into(),
-                kind: crate::llm::types::NoteKind::Supports,
-                quote: None,
-            }],
         };
         let located = crate::extract::verify::verify(&raw, turns).expect("verify");
         VerifiedIdea { raw, located }
@@ -5609,7 +6001,7 @@ mod tests {
     }
 
     #[test]
-    fn attaching_adds_evidence_without_duplicating_nudges() {
+    fn attaching_adds_evidence_without_duplicating_the_idea() {
         let mut store = Store::open_in_memory().unwrap();
         let (s1, t1) = session_with(&mut store, "latency is the problem");
         let first = verified("Latency is the problem", "latency is the problem", &t1);
@@ -5625,7 +6017,143 @@ mod tests {
         let ideas = store.ideas(None).unwrap();
         assert_eq!(ideas.len(), 1);
         assert_eq!(ideas[0].evidence.len(), 2);
-        assert_eq!(ideas[0].strong.len(), 1, "notes belong to the bubble, not each quote");
+    }
+
+    #[test]
+    fn a_merge_round_trips_through_undo() {
+        let mut store = Store::open_in_memory().unwrap();
+        let (s1, t1) = session_with(&mut store, "alpha one");
+        let a = verified("Alpha one", "alpha one", &t1);
+        let kept =
+            store.apply_decision(s1, &a, &Decision::New { related: vec![] }, "t", "m").unwrap();
+        let (s2, t2) = session_with(&mut store, "alpha too");
+        let b = verified("Alpha too", "alpha too", &t2);
+        let absorbed =
+            store.apply_decision(s2, &b, &Decision::New { related: vec![] }, "t", "m").unwrap();
+        let evidence = store.last_evidence_id(absorbed).unwrap();
+
+        let merge = store.merge_ideas(kept, absorbed, None, "duplicate", 0.9, "[]").unwrap();
+        assert!(
+            !store.ideas(None).unwrap().iter().any(|i| i.id == absorbed),
+            "a merged idea leaves the live map"
+        );
+        assert!(store
+            .ideas(None)
+            .unwrap()
+            .iter()
+            .find(|i| i.id == kept)
+            .unwrap()
+            .evidence
+            .iter()
+            .any(|e| e.id == evidence));
+
+        let restored = store.undo_merge(merge).unwrap();
+        assert_eq!(restored, absorbed);
+        let (merged_into, archived): (Option<i64>, i64) = store
+            .conn
+            .query_row("SELECT merged_into, archived FROM ideas WHERE id = ?1", [absorbed], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!((merged_into, archived), (None, 0));
+        let owner: i64 = store
+            .conn
+            .query_row("SELECT idea_id FROM evidence WHERE id = ?1", [evidence], |r| r.get(0))
+            .unwrap();
+        assert_eq!(owner, absorbed, "the quote goes back to the idea that owned it");
+        assert!(store.pair_settled(kept, absorbed).unwrap());
+    }
+
+    #[test]
+    fn a_merge_that_rewords_is_undone_with_its_old_claim() {
+        let mut store = Store::open_in_memory().unwrap();
+        let (s1, t1) = session_with(&mut store, "alpha one");
+        let a = verified("Alpha one", "alpha one", &t1);
+        let kept =
+            store.apply_decision(s1, &a, &Decision::New { related: vec![] }, "t", "m").unwrap();
+        let (s2, t2) = session_with(&mut store, "alpha too");
+        let b = verified("Alpha too", "alpha too", &t2);
+        let absorbed =
+            store.apply_decision(s2, &b, &Decision::New { related: vec![] }, "t", "m").unwrap();
+
+        let merge = store
+            .merge_ideas(kept, absorbed, Some("Alpha, merged"), "duplicate", 0.9, "[]")
+            .unwrap();
+        assert_eq!(store.idea_claim(kept).unwrap().0, "Alpha, merged");
+        let revision: i64 = store
+            .conn
+            .query_row("SELECT id FROM idea_revisions WHERE idea_id = ?1", [kept], |r| r.get(0))
+            .unwrap();
+
+        store.undo_merge(merge).unwrap();
+        assert_eq!(store.idea_claim(kept).unwrap().0, "Alpha one");
+        let reverted: Option<String> = store
+            .conn
+            .query_row("SELECT reverted_at FROM idea_revisions WHERE id = ?1", [revision], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(reverted.is_some());
+    }
+
+    #[test]
+    fn undoing_an_attach_gives_the_evidence_its_own_idea() {
+        let mut store = Store::open_in_memory().unwrap();
+        let (s1, t1) = session_with(&mut store, "alpha one");
+        let a = verified("Alpha one", "alpha one", &t1);
+        let kept =
+            store.apply_decision(s1, &a, &Decision::New { related: vec![] }, "t", "m").unwrap();
+        let (s2, t2) = session_with(&mut store, "alpha too");
+        let b = verified("Alpha too", "alpha too", &t2);
+        store
+            .apply_decision(s2, &b, &Decision::Attach { idea_id: kept, confidence: 0.9 }, "t", "m")
+            .unwrap();
+        let evidence = store.last_evidence_id(kept).unwrap();
+
+        let merge = store
+            .record_attach(
+                kept,
+                "Alpha too",
+                "Alpha too",
+                "testing",
+                evidence,
+                None,
+                "refines",
+                0.9,
+                "[]",
+            )
+            .unwrap();
+        let restored = store.undo_merge(merge).unwrap();
+        assert_ne!(restored, kept, "the attach gets a node of its own back");
+        assert_eq!(store.idea_claim(restored).unwrap().0, "Alpha too");
+        let owner: i64 = store
+            .conn
+            .query_row("SELECT idea_id FROM evidence WHERE id = ?1", [evidence], |r| r.get(0))
+            .unwrap();
+        assert_eq!(owner, restored);
+    }
+
+    #[test]
+    fn the_review_queue_queues_once_and_settles_once() {
+        let mut store = Store::open_in_memory().unwrap();
+        let (s1, t1) = session_with(&mut store, "alpha one");
+        let a = verified("Alpha one", "alpha one", &t1);
+        let x = store.apply_decision(s1, &a, &Decision::New { related: vec![] }, "t", "m").unwrap();
+        let (s2, t2) = session_with(&mut store, "alpha too");
+        let b = verified("Alpha too", "alpha too", &t2);
+        let y = store.apply_decision(s2, &b, &Decision::New { related: vec![] }, "t", "m").unwrap();
+
+        store
+            .queue_review(x, y, "duplicate", 0.6, Some("looks same"), Some("Alpha"), "[]")
+            .unwrap();
+        store.queue_review(y, x, "duplicate", 0.6, None, None, "[]").unwrap();
+        assert_eq!(store.list_review().unwrap().len(), 1, "the pair is queued once");
+
+        let id = store.list_review().unwrap()[0].id;
+        let decided = store.decide_review(id, true).unwrap().expect("accepted");
+        assert_eq!((decided.0, decided.1), (x.min(y), x.max(y)));
+        assert_eq!(decided.2, "duplicate");
+        assert!(store.list_review().unwrap().is_empty(), "decided items leave the queue");
     }
 
     #[test]
@@ -5820,6 +6348,83 @@ mod tests {
         );
     }
 
+    /// A walk-back is a `related` row with a marker in its reason. The idea's
+    /// file must name it, and the map must draw it as its own kind — a
+    /// softening is not the same claim as a plain association.
+    #[test]
+    fn a_walk_back_is_listed_on_the_idea_and_drawn_as_its_own_kind() {
+        let mut store = Store::open_in_memory().unwrap();
+        let (a, b) = two_ideas(&mut store);
+        store
+            .conn
+            .execute(
+                "INSERT INTO relations (idea_a, idea_b, kind, confidence, reasoning, created_at)
+                 VALUES (?1, ?2, 'related', 0.8, ?3, ?4)",
+                params![
+                    a.min(b),
+                    a.max(b),
+                    format!("{WALKBACK_MARK}said it was only true on weekdays"),
+                    Utc::now().to_rfc3339()
+                ],
+            )
+            .unwrap();
+
+        let listed = store.idea_view(a).unwrap().walkbacks;
+        assert_eq!(listed.len(), 1, "the idea's file names its walk-back");
+        assert_eq!(listed[0].other_id, b, "naming the other side, not itself");
+        assert_eq!(
+            listed[0].reasoning.as_deref(),
+            Some("said it was only true on weekdays"),
+            "the marker is stripped on the way out"
+        );
+        assert!(!listed[0].resolved);
+        assert!(store.idea_view(a).unwrap().contradictions.is_empty());
+
+        let edges = store.graph(None).unwrap().edges;
+        assert_eq!(
+            edges.iter().filter(|e| e.kind == "walkback").count(),
+            1,
+            "a walk-back is drawn as its own kind"
+        );
+        assert_eq!(
+            edges.iter().filter(|e| e.kind == "related").count(),
+            0,
+            "and not also as a plain related link"
+        );
+        let edge = edges.iter().find(|e| e.kind == "walkback").unwrap();
+        assert_eq!(
+            edge.reasoning.as_deref(),
+            Some("said it was only true on weekdays"),
+            "the graph strips the marker too"
+        );
+    }
+
+    /// A conversation's file names the contradictions that touch ideas it
+    /// produced, with the side from this conversation named first.
+    #[test]
+    fn a_conversation_names_the_contradiction_that_touches_its_ideas() {
+        let mut store = Store::open_in_memory().unwrap();
+        let (a, b) = two_ideas(&mut store);
+        let session_id = store.idea_view(a).unwrap().evidence[0].session_id;
+        store
+            .conn
+            .execute(
+                "INSERT INTO relations (idea_a, idea_b, kind, confidence, reasoning, created_at)
+                 VALUES (?1, ?2, 'contradicts', 0.9, 'both cannot hold', ?3)",
+                params![a.min(b), a.max(b), Utc::now().to_rfc3339()],
+            )
+            .unwrap();
+
+        let view = store.conversation_view(session_id).unwrap();
+        assert_eq!(view.contradictions.len(), 1);
+        let c = &view.contradictions[0];
+        assert_eq!(c.idea_id, a.min(b), "both sides are here, so the lower id is first");
+        assert_eq!(c.other_id, a.max(b));
+        assert_eq!(c.reasoning.as_deref(), Some("both cannot hold"));
+        assert!(!c.resolved);
+        assert!(view.walkbacks.is_empty(), "a contradiction is not a walk-back");
+    }
+
     #[test]
     fn conversations_are_labelled_by_their_opening_words() {
         assert_eq!(
@@ -5951,6 +6556,43 @@ mod tests {
         let root = store.ideas(Some(ROOT_FOLDER)).unwrap();
         assert_eq!(root[0].evidence.len(), 1, "only the quote said in Root");
         assert_eq!(root[0].evidence[0].session_id, s1);
+    }
+
+    /// A conversation begun in one folder and carried on in another points back
+    /// at the first. Filing it in the second would leave those connections
+    /// behind, so the folders it reaches into are reported — unless the idea is
+    /// at home in the folder it is about to go into too.
+    #[test]
+    fn a_recall_from_another_folder_is_reported() {
+        let mut store = Store::open_in_memory().unwrap();
+        let (work_session, turns) = session_with(&mut store, "the deadline is the real risk");
+        store
+            .apply_decision(
+                work_session,
+                &verified("The deadline is the real risk", "the deadline is the real risk", &turns),
+                &Decision::New { related: vec![] },
+                "t",
+                "m",
+            )
+            .unwrap();
+        let work = store.create_folder("Work").unwrap();
+        store.set_session_folder(work_session, work).unwrap();
+        let idea = store.ideas(Some(work)).unwrap()[0].id;
+
+        let since = Utc::now().to_rfc3339();
+        store.record_recall(&[idea], Some("c-live"), None).unwrap();
+
+        let out = store.recalls_elsewhere("c-live", &since, ROOT_FOLDER).unwrap();
+        assert_eq!(out.len(), 1, "the folder the idea lives in is named");
+        assert_eq!(out[0].0, work);
+        assert_eq!(out[0].2, 1, "one idea");
+
+        // Filed into Work instead: the idea is already here, nothing to warn.
+        assert!(store.recalls_elsewhere("c-live", &since, work).unwrap().is_empty());
+
+        // A recall recorded before this stretch began is not this stretch's.
+        let later = Utc::now().to_rfc3339();
+        assert!(store.recalls_elsewhere("c-live", &later, ROOT_FOLDER).unwrap().is_empty());
     }
 
     #[test]
@@ -6124,7 +6766,6 @@ mod tests {
             quote: quote.into(),
             reasoning: String::new(),
             tag: "work".into(),
-            notes: vec![],
         };
         let ideas: Vec<VerifiedIdea> = [
             idea("Working late is worth it", "working late is worth it"),
@@ -6144,7 +6785,6 @@ mod tests {
                     ideas,
                     rejected: vec![],
                     retried: false,
-                    conversation: Default::default(),
                     title: String::new(),
                     subtags: Vec::new(),
                     definitions: vec![],
@@ -6309,7 +6949,6 @@ mod tests {
             quote: "latency is the real problem".into(),
             reasoning: String::new(),
             tag: "perf".into(),
-            notes: vec![],
         };
         let located = verify::verify(&raw, &turns).expect("quote should verify");
         store
@@ -6319,7 +6958,6 @@ mod tests {
                     ideas: vec![VerifiedIdea { raw, located }],
                     rejected: vec![],
                     retried: false,
-                    conversation: Default::default(),
                     title: String::new(),
                     subtags: vec![],
                     definitions: vec![],
@@ -6486,6 +7124,38 @@ mod tests {
         store.file_session_category(s, "debt").unwrap();
         let listed = store.list_sessions(-1, None).unwrap();
         assert_eq!(listed[0].category, "personal");
+    }
+
+    #[test]
+    fn a_rename_moves_the_conversations_and_the_kind() {
+        let mut store = Store::open_in_memory().unwrap();
+        let (a, _) = session_with(&mut store, "One");
+        store.set_category_meta("chess", "learn", "openings").unwrap();
+        store.set_session_category(a, "chess").unwrap();
+        assert_eq!(store.rename_category("chess", "games").unwrap(), 1);
+        assert_eq!(store.list_sessions(-1, None).unwrap()[0].category, "games");
+        let meta = store.category_meta().unwrap();
+        assert_eq!(meta.len(), 1);
+        assert_eq!(meta[0].name, "games");
+        assert!(store.rename_category("games", "work").is_err(), "never merged");
+        assert!(store.rename_category("work", "job").is_err(), "a default keeps its name");
+    }
+
+    #[test]
+    fn deleting_a_default_hides_it_until_reset() {
+        let mut store = Store::open_in_memory().unwrap();
+        let (a, _) = session_with(&mut store, "One");
+        store.set_session_category(a, "dream").unwrap();
+        assert_eq!(store.delete_category("dream").unwrap(), 1);
+        assert_eq!(store.list_sessions(-1, None).unwrap()[0].category, "");
+        assert_eq!(store.hidden_categories().unwrap(), ["dream"]);
+        store.reset_hidden_categories().unwrap();
+        assert!(store.hidden_categories().unwrap().is_empty());
+
+        store.set_category_meta("chess", "learn", "").unwrap();
+        store.delete_category("chess").unwrap();
+        assert!(store.category_meta().unwrap().is_empty());
+        assert!(store.hidden_categories().unwrap().is_empty(), "only defaults hide");
     }
 
     /// The list the rail's category picker and the annotation are told to

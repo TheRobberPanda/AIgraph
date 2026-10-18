@@ -14,6 +14,7 @@
 
 use std::path::{Path, PathBuf};
 #[cfg(not(target_os = "android"))]
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[cfg(not(target_os = "android"))]
@@ -168,24 +169,32 @@ impl Voices {
 
     #[cfg(not(target_os = "android"))]
     pub fn speak(&self, text: &str, speed: f32, id: &str) -> Result<(), String> {
+        let asked = STOP.load(Ordering::SeqCst);
+        let (samples, rate) = self.synth(text, speed, id)?;
+        if STOP.load(Ordering::SeqCst) != asked {
+            return Ok(());
+        }
+        play(&samples, rate, asked)
+    }
+
+    /// Mono samples and their rate for `text` in voice `id`, without playing
+    /// them. The lock is held only while synthesising, so playback does not
+    /// keep the next sentence from being prepared.
+    #[cfg(not(target_os = "android"))]
+    pub fn synth(&self, text: &str, speed: f32, id: &str) -> Result<(Vec<f32>, u32), String> {
         let v = voice_def(id);
-        // Held only while synthesising, so playback does not keep the next
-        // sentence from being prepared.
-        let audio = {
-            let mut slot = LOADED.lock().map_err(|e| e.to_string())?;
-            self.load_into(&mut slot, v)?;
-            let tts = slot.1.as_mut().ok_or("the voice did not load")?;
-            let t = std::time::Instant::now();
-            let audio = tts.create(text, 0, speed.clamp(0.5, 2.0)).map_err(|e| e.to_string())?;
-            tracing::info!(
-                synth_ms = t.elapsed().as_millis() as u64,
-                chars = text.chars().count(),
-                audio_ms = audio.samples.len() as u64 * 1000 / audio.sample_rate.max(1) as u64,
-                "voice: synthesised a sentence"
-            );
-            audio
-        };
-        play(&audio.samples, audio.sample_rate)
+        let mut slot = LOADED.lock().map_err(|e| e.to_string())?;
+        self.load_into(&mut slot, v)?;
+        let tts = slot.1.as_mut().ok_or("the voice did not load")?;
+        let t = std::time::Instant::now();
+        let audio = tts.create(text, 0, speed.clamp(0.5, 2.0)).map_err(|e| e.to_string())?;
+        tracing::info!(
+            synth_ms = t.elapsed().as_millis() as u64,
+            chars = text.chars().count(),
+            audio_ms = audio.samples.len() as u64 * 1000 / audio.sample_rate.max(1) as u64,
+            "voice: synthesised a sentence"
+        );
+        Ok((audio.samples, audio.sample_rate))
     }
 
     /// Load the voice now, so the first sentence of a call does not wait on it.
@@ -236,13 +245,22 @@ impl Voices {
 static LOADED: Mutex<(Option<&'static str>, Option<sherpa_rs::tts::VitsTts>)> =
     Mutex::new((None, None));
 
+/// Bumped by [`stop`]; a sentence playing when it changes goes quiet.
+static STOP: AtomicU64 = AtomicU64::new(0);
+
+/// Cut off whatever the downloaded voice is saying, and anything it was about
+/// to say, so "Stop reading" is silence now rather than at the end of the reply.
+pub fn stop() {
+    STOP.fetch_add(1, Ordering::SeqCst);
+}
+
 /// Play mono f32 samples at the rate they were produced.
 ///
 /// Resampled by repetition to whatever the device actually offers. Crude, and
 /// audible only as a very slight roughness — the alternative is a resampling
 /// dependency for one feature that speaks at 22 kHz into a 48 kHz device.
 #[cfg(not(target_os = "android"))]
-fn play(samples: &[f32], sample_rate: u32) -> Result<(), String> {
+fn play(samples: &[f32], sample_rate: u32, asked: u64) -> Result<(), String> {
     let host = cpal::default_host();
     let device = host.default_output_device().ok_or("no audio output device")?;
     let config = device.default_output_config().map_err(|e| e.to_string())?;
@@ -284,7 +302,10 @@ fn play(samples: &[f32], sample_rate: u32) -> Result<(), String> {
     // stops calling back would otherwise hang the task forever.
     let expected = samples.len() as f64 / sample_rate as f64;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs_f64(expected + 2.0);
-    while !*done.lock().unwrap() && std::time::Instant::now() < deadline {
+    while !*done.lock().unwrap()
+        && std::time::Instant::now() < deadline
+        && STOP.load(Ordering::SeqCst) == asked
+    {
         std::thread::sleep(std::time::Duration::from_millis(30));
     }
     Ok(())

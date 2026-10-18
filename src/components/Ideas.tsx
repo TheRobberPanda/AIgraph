@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import ArmedButton from "./ArmedButton";
 import {
   deleteSession,
@@ -77,7 +77,7 @@ function sessionsFor(idea: Idea): number {
  * graph will need to be trustworthy. Getting this right first means the graph
  * is a rendering problem rather than a correctness one.
  */
-export default function Ideas({
+function Ideas({
   folder,
   current = null,
 }: {
@@ -495,7 +495,9 @@ laterRepeats(sessions, dismissed),
                         return (
                           <li key={idea.id} className={isOpen ? "idea open" : "idea"}>
                             <button className="row-btn" onClick={() => openIdea(idea.id)} aria-expanded={isOpen}>
-                              <span className={returned ? "dot returned" : "dot"} style={{ "--dot-color": labelColor(idea.tag) } as React.CSSProperties} aria-hidden="true" />
+                              <span className={`dot${returned ? " returned" : ""}${idea.evidence.length > 1 ? " count" : ""}`} style={{ "--dot-color": labelColor(idea.tag) } as React.CSSProperties} aria-hidden="true">
+                                {idea.evidence.length > 1 ? idea.evidence.length : null}
+                              </span>
                               <span className="row-main">
                                 {idea.title && idea.title !== idea.claim ? idea.title : shortTitle(idea.claim)}
                                 <Addenda addenda={idea.addenda} />
@@ -638,10 +640,13 @@ laterRepeats(sessions, dismissed),
                             {/* Coloured by subject, as on the map. Gold ring
                                 means the same thing there too: returned to. */}
                             <span
-                              className={returned ? "dot returned" : "dot"}
+                              className={`dot${returned ? " returned" : ""}${idea.evidence.length > 1 ? " count" : ""}`}
                               style={{ "--dot-color": labelColor(idea.tag) } as React.CSSProperties}
                               aria-hidden="true"
-                            />
+                            >
+                              {/* How many times it was said, once more than once. */}
+                              {idea.evidence.length > 1 ? idea.evidence.length : null}
+                            </span>
                             <span className="row-main">
                               {idea.title && idea.title !== idea.claim ? idea.title : shortTitle(idea.claim)}
                               {/* What settling a contradiction added to it.
@@ -860,3 +865,5 @@ laterRepeats(sessions, dismissed),
     </div>
   );
 }
+
+export default memo(Ideas);

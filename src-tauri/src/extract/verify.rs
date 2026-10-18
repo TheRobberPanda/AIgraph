@@ -313,7 +313,6 @@ mod tests {
             quote: quote.into(),
             reasoning: String::new(),
             tag: String::new(),
-            notes: vec![],
         }
     }
 

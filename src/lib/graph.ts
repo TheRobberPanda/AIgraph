@@ -3,18 +3,17 @@ import { invoke } from "@tauri-apps/api/core";
 export interface GraphNode {
   id: string;
   /**
-   * A conversation is a sun, an idea a planet, and a moon an answer to one of
-   * the AI's doubts about that planet — the person's own reply, hanging from
-   * the idea it defends.
+   * A conversation is a sun, an idea a planet, and a bridge the statement
+   * that let two ideas disagree and both stand — it sits between them.
    */
-  kind: "conversation" | "idea" | "moon" | "bridge";
+  kind: "conversation" | "idea" | "bridge";
   label: string;
   weight: number;
   session_id: number | null;
-  /** For a moon, the idea it hangs from — clicking one opens that idea's
-   *  file, where its dispute is. */
+  /** An idea's id. Null for conversations and bridges. */
   idea_id: number | null;
-  /** Moons only: which recorded answer this is. */
+  /** Retained in the node shape; the app no longer draws answers, so it is
+   *  always null. */
   answer_id: number | null;
   /** Bridges only: the two ideas whose contradiction this statement settled.
    *  It hangs from neither — it sits between them. */
@@ -27,11 +26,6 @@ export interface GraphNode {
   shared: boolean;
   /** Rewritten in the last few minutes. */
   just_revised: boolean;
-  /** Carried on the node so hover can animate immediately, with no round trip. */
-  strong: string[];
-  weak: string[];
-  /** The words each doubt presses on, by the doubt's text. */
-  weak_quotes?: Record<string, string>;
   /** Conversations only: brought in from outside rather than lived here. */
   imported?: boolean;
 }
@@ -48,8 +42,8 @@ export interface GraphEdge {
     | "related"
     | "recall"
     | "contradicts"
+    | "walkback"
     | "tag"
-    | "answers"
     | "bridges";
   weight: number;
   /** Why the two relate, where reconciliation said so. Absent on structural

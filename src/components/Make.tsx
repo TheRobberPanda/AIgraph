@@ -767,7 +767,7 @@ function Make({ folder, compact = false }: { folder: number | null; /** In the a
             <button className="btn" disabled={!newName.trim() || !newPrompt.trim()} onClick={() => void addPreset()}>
               Keep it
             </button>
-            <span className="row-meta">Editable afterwards in Settings, under Prompts.</span>
+            <span className="row-meta">Editable afterwards in Settings, under Make.</span>
           </div>
         </div>
       )}

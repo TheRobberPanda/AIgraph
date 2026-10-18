@@ -122,6 +122,50 @@
   color-scheme: dark;
 }
 
+:root[data-theme="purpura"] {
+  /* Volcanic glass: black with a smoky violet sheen, edges catching light. */
+  --bg: #0a090c;
+  --surface: #121016;
+  --surface-lift: #1b1820;
+  --user: #16131b;
+  --line: #2c2733;
+  --fg: #ecebf0;
+  --muted: #9d98a8;
+  --faint: #6a6573;
+  --accent: #a99bd6;
+  --gold: #c9aa62;
+  --verdant: #7fa493;
+  --danger: #d4705f;
+  color-scheme: dark;
+}
+
+/* The glass itself: a faint violet gleam up top, a green one low on the far
+   side, the way light slides across a polished flake. Ground only. */
+:root[data-theme="purpura"] body {
+  background:
+    radial-gradient(120% 80% at 15% -10%, rgba(150, 130, 200, 0.10), transparent 55%),
+    radial-gradient(90% 70% at 110% 110%, rgba(90, 140, 130, 0.07), transparent 60%),
+    var(--bg);
+}
+
+:root[data-theme="volcanic"] {
+  /* Volcanic rock: the graphite greys of the Obsidian note app, with its
+     violet accent. Flat, no sheen. */
+  --bg: #1e1e1e;
+  --surface: #262626;
+  --surface-lift: #2e2e2e;
+  --user: #242424;
+  --line: #363636;
+  --fg: #dadada;
+  --muted: #b3b3b3;
+  --faint: #666666;
+  --accent: #a88bfa;
+  --gold: #e0de71;
+  --verdant: #44cf6e;
+  --danger: #fb464c;
+  color-scheme: dark;
+}
+
 :root[data-theme="slate"] {
   /* Blue-grey surfaces; the coldest of the dark set. */
   --bg: #15181d;
@@ -154,6 +198,44 @@
   --verdant: #4a6b3c;
   --danger: #a03c2c;
   color-scheme: light;
+}
+
+:root[data-theme="conifer"] {
+  /* Coniferous forest: the green-black under a pine canopy, needle green,
+     resin gold, reddish bark in the danger tone. */
+  --bg: #111712;
+  --surface: #182019;
+  --surface-lift: #202a21;
+  --user: #1c251d;
+  --line: #2d3a2e;
+  --fg: #e5ebe2;
+  --muted: #9eab9a;
+  --faint: #6a7767;
+  --accent: #8dbd78;
+  --gold: #d6a54a;
+  --verdant: #a3b56c;
+  --danger: #d2705a;
+  color-scheme: dark;
+}
+
+/* Light filtering down through the needles, top left. Ground only. */
+:root[data-theme="conifer"] body {
+  background:
+    radial-gradient(110% 70% at 20% -15%, rgba(140, 190, 120, 0.08), transparent 55%),
+    var(--bg);
+}
+
+/* Pine sprigs reaching in from the top-right and bottom-left corners. */
+:root[data-theme="conifer"] body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  pointer-events: none;
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='420' height='300' viewBox='0 0 420 300'%3E%3Cg transform='translate%28430 -20%29'%3E%3Cpath d='M0 0 L-363.7 210.0' stroke='%236b5038' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M-29.1 16.8 L-65.9 63.9' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-29.1 16.8 L-55.3 70.5' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-29.1 16.8 L-88.3 25.1' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-29.1 16.8 L-88.7 12.6' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-47.3 27.3 L-83.2 73.3' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-47.3 27.3 L-72.9 79.8' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-47.3 27.3 L-105.1 35.4' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-47.3 27.3 L-105.5 23.2' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-65.5 37.8 L-100.6 82.7' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-65.5 37.8 L-90.4 89.0' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-65.5 37.8 L-121.9 45.7' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-65.5 37.8 L-122.3 33.8' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-83.7 48.3 L-117.9 92.1' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-83.7 48.3 L-108.0 98.3' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-83.7 48.3 L-138.7 56.0' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-83.7 48.3 L-139.1 44.4' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-101.8 58.8 L-135.2 101.5' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-101.8 58.8 L-125.6 107.5' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-101.8 58.8 L-155.5 66.3' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-101.8 58.8 L-155.9 55.0' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-120.0 69.3 L-152.5 110.9' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-120.0 69.3 L-143.2 116.8' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-120.0 69.3 L-172.3 76.6' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-120.0 69.3 L-172.7 65.6' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-138.2 79.8 L-169.9 120.3' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-138.2 79.8 L-160.7 126.0' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-138.2 79.8 L-189.1 87.0' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-138.2 79.8 L-189.5 76.2' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-156.4 90.3 L-187.2 129.7' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-156.4 90.3 L-178.3 135.2' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-156.4 90.3 L-205.9 97.3' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-156.4 90.3 L-206.3 86.8' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-174.6 100.8 L-204.5 139.1' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-174.6 100.8 L-195.9 144.5' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-174.6 100.8 L-222.7 107.6' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-174.6 100.8 L-223.1 97.4' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-192.8 111.3 L-221.8 148.5' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-192.8 111.3 L-213.5 153.7' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-192.8 111.3 L-239.5 117.9' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-192.8 111.3 L-239.9 108.0' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-211.0 121.8 L-239.2 157.9' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-211.0 121.8 L-231.0 163.0' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-211.0 121.8 L-256.3 128.2' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-211.0 121.8 L-256.7 118.6' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-229.2 132.3 L-256.5 167.3' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-229.2 132.3 L-248.6 172.2' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-229.2 132.3 L-273.1 138.5' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-229.2 132.3 L-273.5 129.2' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-247.3 142.8 L-273.8 176.7' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-247.3 142.8 L-266.2 181.5' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-247.3 142.8 L-289.9 148.8' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-247.3 142.8 L-290.3 139.8' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-265.5 153.3 L-291.2 186.1' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-265.5 153.3 L-283.8 190.7' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-265.5 153.3 L-306.8 159.1' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-265.5 153.3 L-307.1 150.4' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-283.7 163.8 L-308.5 195.5' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-283.7 163.8 L-301.3 200.0' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-283.7 163.8 L-323.6 169.4' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-283.7 163.8 L-323.8 161.0' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-301.9 174.3 L-325.8 204.9' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-301.9 174.3 L-318.9 209.2' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-301.9 174.3 L-340.4 179.7' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-301.9 174.3 L-340.6 171.6' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-320.1 184.8 L-343.1 214.3' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-320.1 184.8 L-336.5 218.5' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-320.1 184.8 L-357.2 190.0' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-320.1 184.8 L-357.4 182.2' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-338.3 195.3 L-360.5 223.7' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-338.3 195.3 L-354.1 227.7' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-338.3 195.3 L-374.0 200.3' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-338.3 195.3 L-374.2 192.8' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3C/g%3E%3Cg transform='translate%28430 90%29'%3E%3Cpath d='M0 0 L-257.5 36.2' stroke='%236b5038' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M-20.6 2.9 L-72.4 32.8' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-20.6 2.9 L-65.0 42.9' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-20.6 2.9 L-78.6 -11.6' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-20.6 2.9 L-74.3 -23.3' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-41.7 5.9 L-91.4 34.6' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-41.7 5.9 L-84.4 44.3' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-41.7 5.9 L-97.4 -8.1' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-41.7 5.9 L-93.3 -19.3' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-62.7 8.8 L-110.5 36.4' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-62.7 8.8 L-103.8 45.8' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-62.7 8.8 L-116.3 -4.5' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-62.7 8.8 L-112.3 -15.4' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-83.8 11.8 L-129.6 38.2' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-83.8 11.8 L-123.1 47.2' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-83.8 11.8 L-135.1 -1.0' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-83.8 11.8 L-131.4 -11.4' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-104.9 14.7 L-148.7 40.1' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-104.9 14.7 L-142.5 48.6' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-104.9 14.7 L-154.0 2.5' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-104.9 14.7 L-150.4 -7.5' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-125.9 17.7 L-167.8 41.9' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-125.9 17.7 L-161.9 50.1' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-125.9 17.7 L-172.8 6.0' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-125.9 17.7 L-169.4 -3.5' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-147.0 20.7 L-186.9 43.7' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-147.0 20.7 L-181.2 51.5' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-147.0 20.7 L-191.7 9.5' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-147.0 20.7 L-188.4 0.5' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-168.1 23.6 L-206.0 45.5' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-168.1 23.6 L-200.6 52.9' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-168.1 23.6 L-210.5 13.0' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-168.1 23.6 L-207.4 4.4' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-189.1 26.6 L-225.1 47.3' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-189.1 26.6 L-220.0 54.4' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-189.1 26.6 L-229.4 16.5' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-189.1 26.6 L-226.4 8.4' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-210.2 29.5 L-244.2 49.2' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-210.2 29.5 L-239.3 55.8' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-210.2 29.5 L-248.2 20.1' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-210.2 29.5 L-245.4 12.3' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-231.3 32.5 L-263.2 51.0' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-231.3 32.5 L-258.7 57.2' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-231.3 32.5 L-267.1 23.6' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M-231.3 32.5 L-264.5 16.3' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3C/g%3E%3C/svg%3E") right top / 420px 300px no-repeat,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='380' height='260' viewBox='0 0 380 260'%3E%3Cg transform='translate%28-10 280%29'%3E%3Cpath d='M0 0 L335.5 -178.4' stroke='%236b5038' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M26.8 -14.3 L65.3 -60.1' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M26.8 -14.3 L54.9 -67.0' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M26.8 -14.3 L86.3 -20.5' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M26.8 -14.3 L86.3 -8.0' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M45.7 -24.3 L83.1 -68.9' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M45.7 -24.3 L73.0 -75.7' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M45.7 -24.3 L103.6 -30.4' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M45.7 -24.3 L103.6 -18.2' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M64.6 -34.3 L101.0 -77.7' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M64.6 -34.3 L91.2 -84.3' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M64.6 -34.3 L120.9 -40.3' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M64.6 -34.3 L120.9 -28.4' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M83.5 -44.4 L118.9 -86.6' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M83.5 -44.4 L109.3 -93.0' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M83.5 -44.4 L138.2 -50.1' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M83.5 -44.4 L138.2 -38.6' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M102.3 -54.4 L136.7 -95.4' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M102.3 -54.4 L127.4 -101.6' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M102.3 -54.4 L155.5 -60.0' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M102.3 -54.4 L155.5 -48.8' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M121.2 -64.4 L154.6 -104.2' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M121.2 -64.4 L145.6 -110.3' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M121.2 -64.4 L172.8 -69.9' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M121.2 -64.4 L172.8 -59.0' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M140.1 -74.5 L172.4 -113.1' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M140.1 -74.5 L163.7 -118.9' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M140.1 -74.5 L190.2 -79.7' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M140.1 -74.5 L190.2 -69.2' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M159.0 -84.5 L190.3 -121.9' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M159.0 -84.5 L181.9 -127.6' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M159.0 -84.5 L207.5 -89.6' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M159.0 -84.5 L207.5 -79.4' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M177.8 -94.6 L208.2 -130.7' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M177.8 -94.6 L200.0 -136.2' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M177.8 -94.6 L224.8 -99.5' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M177.8 -94.6 L224.8 -89.6' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M196.7 -104.6 L226.0 -139.6' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M196.7 -104.6 L218.1 -144.9' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M196.7 -104.6 L242.1 -109.4' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M196.7 -104.6 L242.1 -99.8' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M215.6 -114.6 L243.9 -148.4' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M215.6 -114.6 L236.3 -153.5' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M215.6 -114.6 L259.4 -119.2' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M215.6 -114.6 L259.4 -110.0' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M234.4 -124.7 L261.8 -157.2' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M234.4 -124.7 L254.4 -162.2' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M234.4 -124.7 L276.7 -129.1' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M234.4 -124.7 L276.7 -120.2' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M253.3 -134.7 L279.6 -166.0' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M253.3 -134.7 L272.5 -170.8' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M253.3 -134.7 L294.0 -139.0' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M253.3 -134.7 L294.0 -130.4' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M272.2 -144.7 L297.5 -174.9' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M272.2 -144.7 L290.7 -179.5' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M272.2 -144.7 L311.3 -148.8' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M272.2 -144.7 L311.3 -140.6' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M291.1 -154.8 L315.4 -183.7' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M291.1 -154.8 L308.8 -188.1' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M291.1 -154.8 L328.7 -158.7' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M291.1 -154.8 L328.7 -150.8' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M309.9 -164.8 L333.2 -192.5' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M309.9 -164.8 L326.9 -196.8' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M309.9 -164.8 L346.0 -168.6' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M309.9 -164.8 L346.0 -161.0' stroke='%238dbd78' stroke-width='1.6' stroke-linecap='round'/%3E%3C/g%3E%3C/svg%3E") left bottom / 380px 260px no-repeat;
+  opacity: 0.12;
 }
 
 /* Accent overrides, keyed off data-accent. Two tints each: the dark-ground
@@ -432,7 +514,7 @@ input, textarea {
 /* Wide enough to use the pane, capped so a line of prose stays readable. Lists
    and settings take the full width; only running text is held back. */
 .pane-inner > * { max-width: 62rem; }
-.blurb, .plain-list, .dive-text, .deep-transcript { max-width: 44rem; }
+.blurb, .plain-list, .deep-transcript { max-width: 44rem; }
 
 .statusbar {
   grid-row: 3;
@@ -452,6 +534,18 @@ input, textarea {
 .statusbar .busy-item { color: var(--accent); }
 .statusbar .read-cost { color: var(--faint); font-variant-numeric: tabular-nums; }
 .statusbar .app-version { color: var(--faint); font-variant-numeric: tabular-nums; }
+/* A dev build says so, beside the version — see scripts/dev.sh. */
+.statusbar .app-version .dev-tag {
+  margin-left: 0.4rem;
+  padding: 0 0.35rem;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  color: var(--accent);
+  font-size: 0.85em;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  vertical-align: 1px;
+}
 /* A read that died in the background says so here, and opens the log when
    clicked — the one place that is on screen wherever you happen to be. */
 .statusbar .status-error {
@@ -1459,8 +1553,8 @@ input, textarea {
 }
 
 /* Browsing Hugging Face for something to run. */
-.hf { display: flex; flex-direction: column; gap: 0.6rem; max-width: 40rem; margin: 0.6rem 0 1rem; }
-.hf-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.2rem; max-height: 22rem; overflow-y: auto; }
+.hf { display: flex; flex-direction: column; gap: 0.6rem; margin: 0.6rem 0 1rem; }
+.hf-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.2rem; max-height: 22rem; overflow-y: auto; overscroll-behavior: contain; }
 .hf-repo {
   display: flex; align-items: baseline; gap: 0.8rem; width: 100%;
   padding: 0.4rem 0.55rem; border: none; border-radius: 6px;
@@ -1779,8 +1873,7 @@ input, textarea {
 .settings-cat.on::before { background: var(--accent); }
 .settings-cat-title { font-weight: 600; letter-spacing: -0.005em; }
 .settings-cat-summary {
-  font-family: var(--mono);
-  font-size: 0.58rem;
+  font-size: 0.68rem;
   color: var(--faint);
 }
 .settings-cat.on .settings-cat-summary { color: var(--muted); }
@@ -1939,6 +2032,7 @@ input, textarea {
 .voice-name { font-size: 0.84rem; font-weight: 550; color: var(--fg); }
 .voice-row.on .voice-name { color: var(--accent); }
 .voice-meta { font-family: var(--mono); font-size: 0.58rem; color: var(--faint); }
+.voice-actions { display: flex; gap: 0.4rem; flex-shrink: 0; }
 
 /* Narrow windows stack the section list above the pane, scrolled sideways. */
 @media (max-width: 760px) {
@@ -2216,6 +2310,14 @@ button { font-family: inherit; }
 /* A question and two buttons needs no more room than that. */
 .modal.confirm { min-width: 0; width: max-content; max-width: min(24rem, 80vw); }
 .modal.confirm p { margin: 0 0 0.9rem; color: var(--fg); font-size: 0.9rem; white-space: nowrap; }
+/* Asked before filing when the conversation points at ideas that live in
+   another folder: a heading, the folders to switch to, and the way to file
+   where it stands after all. */
+.modal.folder-mismatch { min-width: 0; width: min(26rem, 86vw); }
+.modal.folder-mismatch .section { margin: 0 0 0.4rem; }
+.modal.folder-mismatch .blurb { margin: 0 0 0.7rem; }
+.modal.folder-mismatch .folder-list { margin: 0 0 0.8rem; }
+.modal.folder-mismatch .modal-actions { justify-content: space-between; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 0.5rem; }
 /* Said in the window when the last run closed unexpectedly: the same words
    the OS dialog used to carry, with the folder it points at readable and
@@ -2537,6 +2639,12 @@ textarea.field:focus-visible { outline-offset: -3px; }
 .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--dot-color, var(--faint)); transform: translateY(-1px); }
 /* Gold means the same thing here as on the map: a thought returned to. The
    ring says "returned", the fill still says which subject. */
+/* Said more than once: the dot grows into a pill carrying the count. */
+.dot.count {
+  width: auto; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 7px;
+  display: inline-grid; place-items: center;
+  font-size: 9px; font-weight: 700; line-height: 1; color: #1d1d1b; transform: none;
+}
 .dot.returned { box-shadow: 0 0 0 3px color-mix(in srgb, var(--gold) 30%, transparent); }
 
 .diag {
@@ -2585,22 +2693,11 @@ textarea.field:focus-visible { outline-offset: -3px; }
   font-size: 0.85rem;
 }
 .quote-date { font-size: 0.72rem; color: var(--faint); }
-.notes { display: flex; flex-direction: column; gap: 0.25rem; }
-.note {
-  display: flex; align-items: baseline; gap: 0.45rem;
-  margin: 0; font-size: 0.84rem; color: var(--muted);
-}
 .badge {
   flex: none;
   font-family: var(--mono);
   font-size: 0.55rem; font-weight: 600; letter-spacing: 0.06em;
   padding: 0.03rem 0.26rem; border-radius: 3px; border: 1px solid currentColor;
-}
-.note.strong .badge { color: var(--verdant); }
-.note.weak .badge { color: var(--danger); }
-.note-context {
-  display: block; margin-top: 0.15rem;
-  font-size: 0.78rem; font-style: italic; color: var(--faint);
 }
 
 blockquote {
@@ -2707,8 +2804,6 @@ blockquote {
 .extracted.flip .why { left: auto; right: 0; }
 .why strong { display: block; color: var(--fg); margin-bottom: 0.2rem; }
 .why em { color: var(--muted); font-style: normal; }
-.dive-text { font-size: 0.88rem; line-height: 1.6; margin-bottom: 0.6rem; }
-.dive-text p { margin: 0 0 0.6rem; }
 
 /* ---- Recall highlight: a reply drawing on something recorded earlier ---- */
 
@@ -2999,6 +3094,7 @@ blockquote {
 .relation-kind.related,
 .relation-kind.recall { color: var(--verdant); }
 .relation-kind.contradicts { color: var(--danger); }
+.relation-kind.walkback { color: var(--accent); }
 .relation-side { font-size: 0.8rem; color: var(--fg); }
 .relation-why {
   margin-top: 0.35rem;
@@ -3042,6 +3138,7 @@ blockquote {
 .graph-key button.more { color: var(--fg); text-decoration: underline dotted; text-underline-offset: 2px; }
 .graph-key .conv-key { display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.1rem 0.3rem; }
 .graph-key i { width: 7px; height: 7px; border-radius: 50%; }
+.graph-key .conv-key i { width: 10px; height: 10px; box-sizing: border-box; border-radius: 50%; }
 
 /* Picking a subject out of the idea list, the same toggle the map's legend
    uses. Several can be on at once: two subjects that keep coming up together
@@ -3742,41 +3839,6 @@ blockquote {
 .tag-filter .row-meta { font-size: 0.7rem; }
 .tag-filter-clear { color: var(--accent); border-style: dashed; }
 .tag-filter-more { color: var(--accent); border-style: dashed; }
-
-.nudge-layer { position: absolute; inset: 0; pointer-events: none; }
-.wash { position: absolute; inset: 0; background: color-mix(in srgb, var(--bg) 82%, transparent); animation: wash-in 140ms ease forwards; }
-@keyframes wash-in { from { opacity: 0; } to { opacity: 1; } }
-.hover-node {
-  position: absolute; transform: translate(-50%, -50%); border-radius: 50%;
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--halo, var(--accent)) 20%, transparent),
-              0 0 28px color-mix(in srgb, var(--halo, var(--accent)) 45%, transparent);
-}
-/* A node's doubts and strengths, beside it and already open — never over it. */
-.ai-notes {
-  position: absolute; transform: translateY(-50%);
-  display: flex; flex-direction: column; gap: 0.35rem;
-  width: max-content; max-width: min(18rem, 42%);
-}
-.ai-notes.left { align-items: flex-end; }
-.ai-note {
-  padding: 0.4rem 0.6rem; border: 1px solid var(--line); border-left: 2px solid var(--line);
-  border-radius: 8px; background: var(--surface-lift); box-shadow: 0 6px 22px rgba(0,0,0,0.35);
-  color: var(--fg); font-size: 0.78rem; line-height: 1.4;
-  opacity: 0; transform: translateX(-6px);
-  animation: note-in 220ms ease forwards;
-}
-.ai-notes.left .ai-note { border-left: 1px solid var(--line); border-right: 2px solid var(--line); transform: translateX(6px); }
-.ai-note.strong { border-left-color: var(--verdant); }
-.ai-note.weak { border-left-color: var(--danger); }
-.ai-notes.left .ai-note.strong { border-left-color: var(--line); border-right-color: var(--verdant); }
-.ai-notes.left .ai-note.weak { border-left-color: var(--line); border-right-color: var(--danger); }
-.ai-note-mark {
-  display: block; margin-bottom: 0.1rem;
-  font-family: var(--mono); font-size: 0.6rem; font-weight: 600; letter-spacing: 0.02em;
-}
-.ai-note.strong .ai-note-mark { color: var(--verdant); }
-.ai-note.weak .ai-note-mark { color: var(--danger); }
-@keyframes note-in { to { opacity: 1; transform: translateX(0); } }
 
 /* ---- Import ---- */
 
@@ -5232,6 +5294,11 @@ blockquote {
   opacity: 0.75;
 }
 .at-odds.settled .at-odds-head { color: var(--muted); }
+/* A walk-back is not a tension: both sides stay, so it wears the accent
+   rather than the danger red, and carries no action. */
+.at-odds.walkback {
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
+}
 /* Paragraphs inside one turn. The turn is still one block visually — these
    only give the eye somewhere to rest inside it. */
 .turn.user .turn-para { margin: 0 0 0.7rem; }
@@ -5327,27 +5394,6 @@ blockquote {
   color: var(--faint);
 }
 
-/* ---- The AI's notes, and the question that follows them ---- */
-
-.notes-panel {
-  margin: 1rem 0 0; padding: 0.75rem 0.85rem;
-  border: 1px solid var(--line); border-radius: 12px;
-  background: var(--surface);
-  /* Bottom-left of the reading column, out of the way of the claim it is
-     about — notes belong beside the work, not on top of it. */
-  align-self: flex-start; max-width: 34rem;
-}
-.notes-panel .section { margin-top: 0; }
-.ask-why {
-  margin: 0.7rem 0 0; padding-top: 0.6rem;
-  border-top: 1px dashed var(--line);
-  font-size: 0.9rem; line-height: 1.5;
-  /* Deliberately unlike the notes above it: this one is addressed to the
-     reader, and dressing it as another observation would be the app putting
-     a question in its own mouth. */
-  font-style: italic; color: var(--fg);
-}
-
 /* ---- The idea window ---- */
 
 .deep-claim {
@@ -5423,50 +5469,13 @@ blockquote {
 /* A heading carrying a mark has to be able to hold it upright. */
 h3.section { display: flex; align-items: center; }
 
-/* ---- Answering the AI's doubt about an idea ---- */
+/* ---- A box being written in ---- */
 
-/* Each doubt is its own small conversation: the note, the replies under it,
-   and the box that takes the next one. Not a card — the note has to stay one
-   of the notes, or the list of them turns into a stack of boxes. */
-.dispute { display: flex; flex-direction: column; gap: 0.3rem; }
-.dispute + .dispute { margin-top: 0.55rem; }
-
-/* The chat's box, indented under the note it answers, with the greyed
-   "answer this" waiting in it. There is no expand step: the box is the
-   affordance, and its placeholder is the invitation. */
+/* Used by the preset preview's prompt: a field with the mic beside it. */
 .dispute-box { position: relative; display: flex; align-items: flex-start; gap: 0.4rem; margin-left: 1.9rem; }
-.dispute-field { flex: 1; min-width: 0; resize: vertical; font-size: 0.88rem; line-height: 1.55; }
-.dispute-field::placeholder { color: var(--faint); }
 /* Beside the box, at the top, where the first line of the answer will be. */
 .speak-into { margin-top: 0.15rem; }
 .speak-into.live { color: var(--accent); border-color: var(--accent); }
-/* Sending is one press, or Enter. Small, so it answers the box rather than
-   competing with the page's real buttons. */
-.dispute-send { flex: none; width: 2rem; height: 2rem; padding: 0; }
-
-/* An answer already recorded. Marked as yours, in the same shape as the note
-   it replies to, so the pair reads as an exchange. */
-.dispute-answered {
-  display: flex;
-  align-items: baseline;
-  gap: 0.45rem;
-  margin: 0.15rem 0 0 1.9rem;
-  font-size: 0.84rem;
-  line-height: 1.55;
-  color: var(--fg);
-}
-.dispute-answered .badge { color: var(--accent); }
-/* The reader's own question, made answerable. It keeps the ask-why voice
-   rather than being dressed as one of the AI's doubts — it is not one. */
-.dispute.asked { margin-top: 0.7rem; }
-.dispute.asked .dispute-box,
-.dispute.asked .dispute-answered { margin-left: 0; }
-/* What held up, when it is the only thing shown. Laying a thought out is not
-   the same as endorsing it, and a lone column of green ticks reads as a
-   verdict rather than as a summary. */
-.notes.summary-only .note.strong { color: var(--faint); }
-.notes.summary-only .note.strong .badge { color: var(--faint); }
-.dispute-answered .tag { margin-left: 0.35rem; }
 
 /* ---- The models tab: a check that answers, and a catalogue to choose by ---- */
 
@@ -5932,7 +5941,36 @@ textarea.field.book-ch-plan { margin-top: 0.35rem; font-size: 0.8rem; color: var
 
 /* Answers asked for again: step between them, like pages. */
 .turn-variants { display: flex; align-items: center; gap: 0.15rem; margin-top: 0.3rem; }
-.turn-variants .remake { margin-top: 0; width: 1.15rem; height: 1.15rem; padding: 0.15rem; }
+.turn-variants .remake {
+  margin-top: 0;
+  width: auto;
+  height: 1.4rem;
+  padding: 0.15rem 0.35rem 0.15rem 0.2rem;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  border-radius: 0.4rem;
+}
+.turn-variants .remake svg { width: 0.95rem; height: 0.95rem; }
+/* "Try again" in words, once the pointer is on it. */
+.remake-label { font-size: 0.75rem; max-width: 0; overflow: hidden; white-space: nowrap; transition: max-width 0.15s ease; }
+.remake:hover .remake-label, .remake:focus-visible .remake-label { max-width: 6rem; }
+.remake:disabled { opacity: 0.35; cursor: default; }
+
+/* A fork waiting for its first message, under the answer it forks from. */
+.fork-point {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.6rem 0;
+  padding: 0.45rem 0.7rem;
+  border: 1px dashed var(--line);
+  border-radius: 0.6rem;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.fork-point svg { width: 1rem; height: 1rem; flex: none; }
+.fork-point span { flex: 1; }
 /* Read aloud beside "ask again", always shown there rather than on hover. */
 .turn-read.inline { position: static; width: 1.15rem; height: 1.15rem; padding: 0.15rem; opacity: 1; }
 .variant-step {
@@ -5952,11 +5990,11 @@ textarea.field.book-ch-plan { margin-top: 0.35rem; font-size: 0.8rem; color: var
 .variant-step:disabled { opacity: 0.35; cursor: default; }
 .variant-count { font-size: 0.75rem; color: var(--muted); font-variant-numeric: tabular-nums; min-width: 2.4rem; text-align: center; }
 
-/* The fork map: top right of the chat, only once there is a fork. */
+/* The fork map: the branches of a conversation, drawn small (see ForkMinimap),
+   behind the branch button at the top right. */
 .think-main { position: relative; }
-/* Zero-height row under the title bar, so the button hangs at the top right
-   of the conversation itself rather than over the title. */
-.fork-map { position: relative; flex: none; height: 0; align-self: flex-end; margin-right: 1rem; top: 0.6rem; z-index: 5; }
+
+.fork-map { position: absolute; top: 0.6rem; right: 1rem; z-index: 5; }
 .fork-map-btn {
   display: flex;
   align-items: center;
@@ -5975,56 +6013,30 @@ textarea.field.book-ch-plan { margin-top: 0.35rem; font-size: 0.8rem; color: var
   position: absolute;
   top: 2.3rem;
   right: 0;
-  width: min(22rem, calc(100vw - 2rem));
-  max-height: 60vh;
-  overflow-y: auto;
+  max-width: calc(100vw - 2rem);
+  max-height: 70vh;
+  overflow: auto;
   background: var(--surface-lift);
   border: 1px solid var(--line);
   border-radius: 0.6rem;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
-  padding: 0.4rem;
+  padding: 0.5rem 0.6rem;
 }
-.fork-map-head { font-size: 0.72rem; color: var(--faint); padding: 0.2rem 0.5rem 0.4rem; }
-.fork-map-pop ul { list-style: none; margin: 0; padding: 0; }
-.fork-row { display: flex; align-items: center; border-radius: 0.4rem; position: relative; }
-.fork-row:hover { background: var(--surface); }
-.fork-row.current { background: var(--surface); }
-.fork-row-main {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: flex-start;
-  gap: 0.5rem;
-  padding: 0.4rem 0.3rem;
-  border: none;
-  background: none;
-  color: var(--fg);
-  text-align: left;
-  cursor: pointer;
-}
-.fork-row-main:disabled { cursor: default; }
-.fork-dot { flex: none; width: 0.5rem; height: 0.5rem; margin-top: 0.35rem; border-radius: 50%; border: 1.5px solid var(--faint); }
-.fork-row.current .fork-dot { background: var(--accent); border-color: var(--accent); }
-.fork-text { display: flex; flex-direction: column; min-width: 0; }
-.fork-title { font-size: 0.8rem; }
-.fork-meta { color: var(--faint); }
-.fork-snippet { font-size: 0.75rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.fork-delete {
-  flex: none;
-  height: 1.6rem;
-  min-width: 1.6rem;
-  margin-right: 0.2rem;
-  padding: 0 0.3rem;
-  border: none;
-  border-radius: 0.3rem;
-  background: none;
-  color: var(--faint);
-  cursor: pointer;
-  font-size: 0.72rem;
-}
-.fork-delete:hover:not(:disabled) { color: var(--danger); }
-.fork-delete.confirm,
-.fork-delete.confirm:hover:not(:disabled) { color: #fff; background: var(--danger); border-color: var(--danger); }
+
+/* The drawing itself. */
+.fork-minimap { display: block; }
+.fm-edge { fill: none; stroke: var(--line); stroke-width: 1; }
+/* The branch on screen stands out: full accent line, bigger dots. */
+.fm-edge.active { stroke: var(--accent); stroke-width: 1.6; }
+.fm-hit { fill: transparent; }
+.fm-mark { fill: var(--line); transition: fill 0.12s ease; }
+.fm-node.user .fm-mark { fill: var(--faint); }
+.fm-node.active .fm-mark { fill: var(--accent); stroke: color-mix(in srgb, var(--accent) 35%, transparent); stroke-width: 2; }
+.fm-node:not(.active):hover .fm-mark,
+.fm-node:not(.active):focus-visible .fm-mark { fill: var(--fg); }
+.fm-node { cursor: pointer; outline: none; }
+.fm-node.active { cursor: default; }
+.fm-node:focus-visible .fm-hit { fill: color-mix(in srgb, var(--accent) 22%, transparent); }
 
 /* The engine's two actions, as icons at the right. */
 .runtime-actions { justify-content: flex-end; }
@@ -6265,6 +6277,9 @@ textarea.field.book-ch-plan { margin-top: 0.35rem; font-size: 0.8rem; color: var
   0%, 94%, 100% { transform: scaleY(1); }
   96% { transform: scaleY(0.1); }
 }
+.away .helper-tree-svg,
+.away .helper-eyes,
+.away .brand.back { animation-play-state: paused; }
 .helper-mouth.talking { animation: helper-talk 0.34s ease-in-out infinite; transform-box: fill-box; transform-origin: 50% 0; }
 /* Three shapes rather than two: a mouth that only opens and shuts reads as a
    twitch, while an uneven cycle — wide, narrow, wide-ish — reads as syllables. */
@@ -6304,6 +6319,7 @@ textarea.field.book-ch-plan { margin-top: 0.35rem; font-size: 0.8rem; color: var
   text-align: center; font-size: 1.05rem; color: var(--fg);
 }
 .bubik-leaving-note { margin: 0; font-size: 0.78rem; color: var(--faint); }
+.bubik-leaving-stay { margin-top: 0.7rem; }
 .bubik-leaving-bar {
   margin-top: 0.9rem; width: 9rem; height: 2px; border-radius: 2px;
   background: var(--line); overflow: hidden; position: relative;
@@ -6494,6 +6510,9 @@ textarea.field.book-ch-plan { margin-top: 0.35rem; font-size: 0.8rem; color: var
 .helper-dots { display: inline-flex; gap: 3px; }
 .helper-dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--muted); animation: helper-dot 0.9s infinite; }
 .helper-dots i:nth-child(2) { animation-delay: 0.15s; }
+/* His own opening question, while he is still thinking it up: say so, and let it be stopped. */
+.helper-opener p { margin: 0; }
+.helper-opener-do { display: flex; gap: 0.4rem; margin-top: 0.4rem; flex-wrap: wrap; }
 .helper-dots i:nth-child(3) { animation-delay: 0.3s; }
 @keyframes helper-dot { 50% { transform: translateY(-3px); opacity: 0.5; } }
 @media (prefers-reduced-motion: reduce) {
@@ -6645,20 +6664,20 @@ textarea.field.book-ch-plan { margin-top: 0.35rem; font-size: 0.8rem; color: var
 .bubik-hole {
   position: fixed; border-radius: 10px;
   box-shadow: 0 0 0 200vmax rgba(0, 0, 0, 0.74), 0 0 0 2px var(--accent), 0 0 18px 4px color-mix(in srgb, var(--accent) 55%, transparent);
-  transition: left 420ms ease, top 420ms ease, width 420ms ease, height 420ms ease;
+  transition: left 600ms ease, top 600ms ease, width 600ms ease, height 600ms ease;
   animation: bubik-dim 260ms ease-out;
 }
 @keyframes bubik-dim { from { box-shadow: 0 0 0 200vmax rgba(0, 0, 0, 0), 0 0 0 2px transparent; } }
 .bubik-flyer {
   position: fixed; filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.5));
-  transition: left 520ms cubic-bezier(0.3, 1.3, 0.5, 1), top 520ms cubic-bezier(0.3, 1.3, 0.5, 1), transform 520ms cubic-bezier(0.3, 1.3, 0.5, 1);
+  transition: left 750ms cubic-bezier(0.3, 1.15, 0.5, 1), top 750ms cubic-bezier(0.3, 1.15, 0.5, 1), transform 750ms cubic-bezier(0.3, 1.15, 0.5, 1);
 }
-.bubik-flyer .helper-tree-svg { animation: bubik-poke 0.9s ease-in-out 520ms infinite; transform-origin: 50% 4%; }
+.bubik-flyer .helper-tree-svg { animation: bubik-poke 1.7s ease-in-out 800ms infinite; transform-origin: 50% 4%; }
 @keyframes bubik-poke { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-9%); } }
 .bubik-point-say {
   position: fixed; width: 280px; padding: 0.55rem 0.75rem; border-radius: 12px; font-size: 0.85rem;
   background: var(--surface, #222); color: var(--fg); border: 1.5px solid var(--accent);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4); animation: helper-pop 220ms cubic-bezier(0.3, 1.5, 0.5, 1) 300ms both;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4); animation: helper-pop 260ms cubic-bezier(0.3, 1.5, 0.5, 1) 700ms both;
 }
 @media (prefers-reduced-motion: reduce) {
   .bubik-flyer, .bubik-hole { transition: none; }
@@ -6710,7 +6729,16 @@ textarea.field.book-ch-plan { margin-top: 0.35rem; font-size: 0.8rem; color: var
   color: var(--muted);
   white-space: nowrap;
 }
-.chat-file-tag::before { content: "· "; color: var(--faint); }
+.chat-file-tag::before {
+  content: "";
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin: 0 0.6em;
+  border-radius: 50%;
+  vertical-align: middle;
+  background: var(--faint);
+}
 .chat-file .chat-tags { flex: none; }
 /* An import is marked by its tag beside the title, not by the accent rules a
    lived conversation's head and turns carry. */
@@ -6803,8 +6831,8 @@ textarea.field.book-ch-plan { margin-top: 0.35rem; font-size: 0.8rem; color: var
   letter-spacing: 0.02em;
   opacity: 0.9;
 }
-/* A recent row folded into the list, marked where the section head used to
-   carry it. */
+/* A recent row also marked where it sits in another section, saying how long
+   ago it was opened. */
 .rail-name .recent-note {
   flex: none;
   margin-left: 0.15rem;
@@ -6861,8 +6889,6 @@ textarea.field.book-ch-plan { margin-top: 0.35rem; font-size: 0.8rem; color: var
 .tag-menu-check { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 0.9rem; height: 0.9rem; }
 .tag-menu-check svg { width: 0.9rem; height: 0.9rem; }
 .tag-dot { flex: none; width: 0.55rem; height: 0.55rem; border-radius: 50%; border: 1px solid var(--line); }
-.tag-menu-add { display: flex; gap: 0.3rem; padding: 0.15rem; }
-.tag-menu-add .field { flex: 1; min-width: 0; }
 .tag-menu-new {
   display: flex;
   align-items: center;
@@ -6879,25 +6905,50 @@ textarea.field.book-ch-plan { margin-top: 0.35rem; font-size: 0.8rem; color: var
 }
 .tag-menu-new:hover { color: var(--accent); }
 .tag-menu-new svg { width: 0.9rem; height: 0.9rem; }
-/* Foot row: new category on the left, delete-armed trash on the right. */
-.tag-menu-foot { display: flex; align-items: center; justify-content: space-between; }
+/* Foot row: new category, and edit — both open the categories table. */
+.tag-menu-foot { display: flex; align-items: center; border-top: 1px solid var(--line); }
 .tag-menu-foot .tag-menu-new { flex: 1; border-top: none; }
-.tag-menu-trash {
-  display: flex;
+.tag-menu-foot .tag-menu-edit { flex: none; }
+
+/* The categories table in Settings: dot, name, kind, the line the model is
+   told, how many talks wear it, and its way out. */
+.cat-mgr .section .cat-mgr-add-btn { margin-left: auto; letter-spacing: normal; font-weight: 500; }
+.cat-mgr-add-btn { display: inline-flex; align-items: center; gap: 0.35rem; }
+.cat-mgr-add-btn svg { width: 0.85rem; height: 0.85rem; }
+.cat-mgr-list { display: flex; flex-direction: column; }
+.cat-mgr-row {
+  display: grid;
+  grid-template-columns: 0.6rem 8.5rem 6rem minmax(0, 1fr) 4.2rem auto;
   align-items: center;
-  gap: 0.3rem;
-  padding: 0.4rem 0.5rem;
-  border: none;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
+  gap: 0.6rem;
+  padding: 0.4rem 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 45%, transparent);
   font-size: 0.85rem;
-  cursor: pointer;
 }
-.tag-menu-trash svg { width: 0.9rem; height: 0.9rem; }
-.tag-menu-trash:hover, .tag-menu-trash.on { color: var(--danger); }
-/* Armed, the row under the pointer wears the danger it is one click away from. */
-.tag-menu-item-armed:hover { background: color-mix(in srgb, var(--danger) 12%, transparent); }
+.cat-mgr-list .cat-mgr-row:last-child { border-bottom: none; }
+.cat-mgr-row .field { min-width: 0; width: 100%; padding-top: 0.28rem; padding-bottom: 0.28rem; font-size: 0.85rem; }
+.cat-mgr-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cat-mgr-name.bad { border-color: var(--danger); }
+span.cat-mgr-kind { color: var(--muted); }
+span.cat-mgr-hint { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cat-mgr-count { color: var(--faint); font-size: 0.78rem; text-align: right; font-variant-numeric: tabular-nums; }
+.cat-mgr-new {
+  margin: 0.3rem 0 0.6rem;
+  padding: 0.3rem 0.6rem 0.6rem;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
+}
+.cat-mgr-new .cat-mgr-row { grid-template-columns: 0.6rem 8.5rem 6rem minmax(0, 1fr); border-bottom: none; }
+.cat-mgr-new-foot { display: flex; align-items: center; gap: 0.5rem; }
+.cat-mgr-note { flex: 1; margin: 0; font-size: 0.78rem; color: var(--muted); }
+.cat-mgr-note.warn { color: var(--gold); }
+.cat-mgr-empty { margin: 0.3rem 0 0.6rem; }
+.cat-mgr-hidden { justify-content: space-between; gap: 1rem; margin-top: 0.8rem; }
+@media (max-width: 640px) {
+  .cat-mgr-row { grid-template-columns: 0.6rem minmax(0, 1fr) 5.5rem auto; }
+  .cat-mgr-row .cat-mgr-hint, .cat-mgr-row .cat-mgr-count { grid-column: 2 / -1; }
+}
 
 /* A conversation's name in its file's head, level with the Back button, with
    the same marks the rail gives it. */
@@ -6975,6 +7026,9 @@ mark.repeated-part {
 
 /* A talk with Bubik, read back: the chat as it was, frozen and drained of colour. */
 .talk-frozen { display: block; margin: 0; filter: grayscale(1); }
+/* The bubble is taller than the sheet on a long talk, so the body scrolls
+   rather than the talk being clipped at the sheet's edge. */
+.sheet-talk .sheet-body { overflow-y: auto; padding: 0 0.9rem 1.4rem; }
 .talk-frozen .helper-bubble {
   position: static; width: min(26rem, 100%); max-height: none; animation: none; transform: none;
   margin: 1rem auto 0;
@@ -7203,3 +7257,81 @@ mark.repeated-word {
   padding: 0.15rem 0.5rem;
 }
 .tree-group.current > .tree-head.selected:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+
+.cat-dot-pick { position: relative; display: inline-flex; }
+.cat-dot-btn { border: 0; padding: 0; cursor: pointer; }
+.cat-dot-btn:hover { outline: 2px solid var(--line); outline-offset: 2px; }
+.cat-dot-menu {
+  position: absolute; top: 18px; left: -6px; z-index: 30;
+  display: grid; grid-template-columns: repeat(4, 18px); gap: 6px;
+  padding: 8px; background: var(--panel, var(--bg)); border: 1px solid var(--line); border-radius: 8px;
+}
+.cat-dot-swatch { width: 18px; height: 18px; border-radius: 50%; border: 0; padding: 0; cursor: pointer; }
+.cat-dot-swatch.on { outline: 2px solid var(--text, #fff); outline-offset: 2px; }
+
+/* ---- Review ---- */
+
+/* The place button is a badge's anchor, so the count can sit on its corner. */
+.place-btn { position: relative; }
+
+.review-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-bottom: 0.7rem;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-lift);
+}
+
+.review-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.6rem;
+}
+
+.review-side { display: flex; flex-direction: column; gap: 0.15rem; }
+.review-side strong { font-size: 0.82rem; }
+
+.review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.4rem;
+}
+
+.review-badge {
+  position: absolute;
+  top: -0.3rem;
+  right: -0.3rem;
+  min-width: 1rem;
+  padding: 0 0.25rem;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--bg);
+  font-size: 0.6rem;
+  line-height: 1rem;
+  text-align: center;
+  font-weight: 600;
+}
+
+@media (max-width: 640px) {
+  .review-pair { grid-template-columns: 1fr; }
+}
+
+
+/* Rail icon tags: one size, a shape each — circle imported, hexagon short,
+   diamond made without a model — so each reads without its colour. */
+.rail-name > .import-note.compact,
+.rail-name > .import-note.short-note,
+.rail-name > .import-note.nomodel-note {
+  box-sizing: border-box; width: 1.15rem; height: 1.15rem; padding: 0;
+  justify-content: center; border: none;
+  background: color-mix(in srgb, currentColor 18%, transparent);
+}
+.rail-name > .import-note svg { width: 0.7rem; height: 0.7rem; }
+.rail-name > .import-note.compact { border-radius: 50%; }
+.rail-name > .import-note.short-note { border-radius: 0; clip-path: polygon(25% 3%, 75% 3%, 100% 50%, 75% 97%, 25% 97%, 0 50%); }
+.rail-name > .import-note.nomodel-note { color: var(--accent); border-radius: 0; clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }

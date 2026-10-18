@@ -2,6 +2,7 @@ import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   clearProvocation,
+  cancelLeave,
   describeAction,
   findPointable,
   hasPersonalMemories,
@@ -11,6 +12,7 @@ import {
   helperWarm,
   isDangerous,
   isSilent,
+  dropNoops,
   isBulk,
   noteProvocation,
   nudge,
@@ -33,6 +35,7 @@ import { keepTalk, migrateTalks, transcriptOf, unweighed, weighTalk, type Talk }
 import { onEscapeLayer } from "../lib/escape";
 import { extractionProgress, onExtractionProgress } from "../lib/ideas";
 import { getSettings, onSettingsChanged } from "../lib/settings";
+import { stopGeneration } from "../lib/compose";
 import { currentFolder } from "../lib/folders";
 import { listSessions } from "../lib/chat";
 import { categoryOf } from "../lib/categories";
@@ -146,6 +149,13 @@ const OPENER =
   "One or two short sentences, no preamble, no actions.)";
 
 /** Added to his instructions for the reply to the answer of his opening question. */
+/** Keeps the guess in the person's mouth, not Bubik's. */
+const SUGGEST_FRAME = `
+
+Right now you are not Bubik. You are guessing the person's next message to
+Bubik: a plain request or a direct answer to his last question. Never praise,
+thank or flatter Bubik, never speak as him, never comment on the chat.`;
+
 const AFTER_OPENER =
   "# Right now\n\nThe person just answered the one question you opened with. Do not ask about their ideas " +
   "again — no follow-up questions about it. Take in what they said (remember it if it is personal), react " +
@@ -192,6 +202,10 @@ const actionBlock = (a: HelperAction) => "```action\n" + JSON.stringify(a) + "\n
  */
 function Helper() {
   const [enabled, setEnabled] = useState(true);
+  /** Whether he may open with a question of his own. */
+  const [asksFirst, setAsksFirst] = useState(true);
+  /** Set when the person stops his opening question, so its end is dropped quietly. */
+  const stopped = useRef(false);
   /** Seconds of silence before dictation stops itself; kept with the chat's. */
   const [micTimeout, setMicTimeout] = useState(30);
   const [open, setOpen] = useState(false);
@@ -221,6 +235,8 @@ function Helper() {
   const anchor = useRef<HTMLSpanElement>(null);
   /** Whether he already spoke first this session. */
   const opened = useRef(false);
+  /** His opening question, thought up ahead so opening him never waits on it. */
+  const opener = useRef<Promise<string> | null>(null);
   /** The talk as it was last filed, so carrying it on replaces that copy. */
   const kept = useRef<Talk | null>(null);
   /** The messages as they stand, for the paths that file without a render. */
@@ -263,10 +279,10 @@ function Helper() {
    * bubble closing, the window going, a talk standing still for a minute —
    * all fire from effects that must not be rebuilt on every message.
    */
-  const file = useRef(() => {});
-  file.current = () => {
+  const file = useRef<(force?: boolean) => void>(() => {});
+  file.current = (force = false) => {
     if (writing || !latest.current.length) return;
-    void keepTalk(latest.current, kept.current)
+    void keepTalk(latest.current, kept.current, force)
       .then((t) => {
         if (t) kept.current = t;
       })
@@ -352,11 +368,13 @@ function Helper() {
     void getSettings()
       .then((s) => {
         setEnabled(s.helper !== false);
+        setAsksFirst(s.helper_asks_first !== false);
         setMicTimeout(s.mic_timeout_seconds ?? 30);
       })
       .catch(() => {});
     const un = onSettingsChanged((s) => {
       setEnabled(s.helper !== false);
+      setAsksFirst(s.helper_asks_first !== false);
       setMicTimeout(s.mic_timeout_seconds ?? 30);
     });
     return () => void un.then((f) => f());
@@ -416,13 +434,47 @@ function Helper() {
     };
   }, [pointing]);
 
+  // Think up the opening question in the background, once, after start-up settles.
+  // ponytail: one hidden request per app run; its tokens could bleed into a reply asked while it is still running.
+  useEffect(() => {
+    if (!enabled || !asksFirst) return;
+    const t = setTimeout(() => {
+      if (opener.current || opened.current || hasPersonalMemories()) return;
+      const p = prepare(false).then((s) => helperSend(s, [{ role: "user", content: OPENER }]));
+      p.catch(() => { if (opener.current === p) opener.current = null; });
+      opener.current = p;
+    }, 20_000);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabled, asksFirst]);
+
   // Opened knowing nothing about the person: he asks first.
   useEffect(() => {
-    if (!open || opened.current || messages.length || writing || hasPersonalMemories()) return;
+    if (!open || opened.current || !asksFirst || messages.length || writing || hasPersonalMemories()) return;
     opened.current = true;
     // Only half the time, so it stays a surprise and not a routine.
     if (Math.random() < 0.5) return;
-    void reply([{ role: "user", content: OPENER }], { quiet: true });
+    const ready = opener.current;
+    opener.current = null;
+    if (!ready) {
+      void reply([{ role: "user", content: OPENER }], { quiet: true });
+      return;
+    }
+    const asked: HelperMessage[] = [{ role: "user", content: OPENER }];
+    setMessages(asked);
+    setLive("");
+    ready
+      .then((q) => {
+        if (stopped.current) throw new Error("stopped");
+        const next: HelperMessage[] = [...asked, { role: "assistant", content: q }];
+        setMessages(next);
+        void suggest(next);
+      })
+      .catch(() => {
+        stopped.current = false;
+        setMessages([]);
+      })
+      .finally(() => setLive(null));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
@@ -489,7 +541,7 @@ function Helper() {
    */
   function clear() {
     if (writing) return;
-    file.current();
+    file.current(true);
     kept.current = null;
     setMessages([]);
     setCards({});
@@ -499,6 +551,16 @@ function Helper() {
     setError(null);
     clearProvocation();
     setFeeling("flat");
+  }
+
+  /** Stop the question he is thinking up by himself; the plain greeting comes back. */
+  function stopOpener() {
+    stopped.current = true;
+    void stopGeneration().catch(() => {});
+    // Gone at once, not when the model gets round to stopping.
+    setLive(null);
+    setMessages([]);
+    setTalking(false);
   }
 
   // A big read finishing is worth a word.
@@ -545,6 +607,7 @@ function Helper() {
     setLive("");
     stuck.current = true;
     const un = await onHelperToken((t) => {
+      if (stopped.current) return;
       setLive((l) => (l ?? "") + t);
       setTalking(true);
       if (quietStall.current) window.clearTimeout(quietStall.current);
@@ -554,10 +617,11 @@ function Helper() {
       const text = await prepare(false);
       system.current = null; // Whatever happens next may change the state.
       const answer = await helperSend(opts.note ? `${text}\n\n${opts.note}` : text, history);
+      if (stopped.current) throw new Error("stopped");
       next = [...history, { role: "assistant" as const, content: answer }];
       const { actions } = parseReply(answer);
       const at = next.length - 1;
-      const shown = actions.filter((a) => !isSilent(a));
+      const shown = await dropNoops(actions.filter((a) => !isSilent(a)));
       if (shown.length) {
         setCards((c) => ({ ...c, [at]: shown.map((action) => ({ action, state: "idle" })) }));
       }
@@ -574,6 +638,11 @@ function Helper() {
       if (found.length && (opts.depth ?? 0) < 2) more = found.join("\n\n");
       else void suggest(next);
     } catch (e) {
+      if (stopped.current) {
+        stopped.current = false;
+        setMessages([]);
+        return false;
+      }
       if (opts.quiet) setMessages([]);
       else setError(String(e));
       return false;
@@ -592,7 +661,7 @@ function Helper() {
     setSuggestion("");
     try {
       const text = await prepare(false);
-      const s = (await helperSuggest(text, history)).trim();
+      const s = (await helperSuggest(text + SUGGEST_FRAME, history)).trim();
       if (s.length <= 120) setSuggestion(s);
     } catch {
       // A missing guess is fine.
@@ -684,6 +753,8 @@ function Helper() {
   const greeting = "Hi, I'm Bubik. What do you need?";
   // When he opened the talk himself, his question is the greeting.
   const spokeFirst = messages[0]?.content === OPENER;
+  /** Thinking up his own opening question right now, nothing written yet. */
+  const openerLive = spokeFirst && messages.length === 1 && live !== null && !liveProse;
 
   return (
     <span
@@ -707,6 +778,16 @@ function Helper() {
             </div>
             <p className="bubik-leaving-say">{leaving}</p>
             <p className="bubik-leaving-note">Closing. Nothing you wrote is lost.</p>
+            <button
+              type="button"
+              className="btn bubik-leaving-stay"
+              onClick={() => {
+                cancelLeave();
+                setLeaving(null);
+              }}
+            >
+              Keep it open
+            </button>
             <span className="bubik-leaving-bar" aria-hidden="true" />
           </div>,
           document.body,
@@ -876,7 +957,23 @@ function Helper() {
                 </div>
               ),
             )}
-            {live !== null && (
+            {openerLive ? (
+              <div className="helper-say helper-opener">
+                <p>
+                  Hold on — I want to ask you something first…{" "}
+                  <span className="helper-dots" aria-label="Thinking">
+                    <i />
+                    <i />
+                    <i />
+                  </span>
+                </p>
+                <span className="helper-opener-do">
+                  <button type="button" className="btn" onClick={stopOpener} title="Skip his question and ask your own">
+                    Stop — I'll ask
+                  </button>
+                </span>
+              </div>
+            ) : live !== null && (
               <div className="helper-say">
                 {parseReply(live).prose ? (
                   <Markdown>{parseReply(live).prose}</Markdown>

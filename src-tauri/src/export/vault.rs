@@ -291,8 +291,6 @@ pub fn build(
                 }
             }
         };
-        section(&mut body, "Strengths", &i.strong);
-        section(&mut body, "Doubts", &i.weak);
         let addenda: Vec<String> = i.addenda.iter().map(|a| a.text.clone()).collect();
         section(&mut body, "Notes", &addenda);
         let mut seen = HashSet::new();

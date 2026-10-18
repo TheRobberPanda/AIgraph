@@ -1,7 +1,9 @@
-import { Fragment, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import Select from "./Select";
+import { memo, Fragment, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
   deleteSession,
   listSessions,
+  markSessionOpened,
   onArchived,
   onSessionsChanged,
   renameSession,
@@ -11,26 +13,28 @@ import {
 import { labelColor } from "../lib/labels";
 import { onIdeasChanged } from "../lib/ideas";
 import { useRememberedOpen } from "../lib/remembered";
-import { autoName, longDate } from "../lib/format";
+import { autoName, longDate, whenAgo } from "../lib/format";
 import { dismissRepeat, dismissedRepeats, laterRepeats, onRepeatsChanged } from "../lib/repeats";
 import { ConversationFile } from "./Deep";
 import Sheet from "./Sheet";
 import MoveTo from "./MoveTo";
-import { IconArchive, IconArrowUp, IconChevron, IconClock, IconClose, IconGroup, IconIdeas, IconRepeat, IconSearch, IconShort, IconTag } from "./Icons";
+import { IconArchive, IconArrowUp, IconChevron, IconClock, IconClose, IconGroup, IconIdeas, IconRepeat, IconSearch, IconShort, IconStomach, IconTag } from "./Icons";
 import ContextMenu, { iconFor, type ContextMenuItem } from "./ContextMenu";
 import { sessionMenuItems } from "./SessionMenu";
 import { isImportConversation } from "../lib/import";
 import ImportNote from "./ImportNote";
+import { isNoModelConversation } from "../lib/import";
 import Markdown from "./Markdown";
 import { Tree } from "./Helper";
 import WindowedList from "./WindowedList";
 import { t, useLang } from "../lib/i18n";
-import { byRelevance, fileTalkForDigest, forgetTalk, onTalksChanged, type Talk } from "../lib/talks";
+import { byNewest, fileTalkForDigest, forgetTalk, onTalksChanged, type Talk } from "../lib/talks";
 import { onCategoriesChanged, seedFrom, categories as allCategories } from "../lib/categories";
 import CategoryPicker from "./CategoryPicker";
-import { onRecentChanged, RECENT_LIMIT, recentlyRead } from "../lib/recent";
+import { onRecentChanged, markRead, RECENT_LIMIT, recentlyRead, type RecentEntry } from "../lib/recent";
 import { categoriesInRows, onCategoriesInRowsChanged } from "../lib/railView";
 import { sharedWords, textSimilarity } from "../lib/similarity";
+import { getSettings, onSettingsChanged } from "../lib/settings";
 
 /** Not read for ideas yet: waiting, or being read now. */
 /** Read once, then picked back up: the new turns wait for the next read,
@@ -93,7 +97,7 @@ function ruleText(key: "age" | "ideas", dir: Dir): string {
  * that quietly included a neighbouring folder's thinking would read as
  * something it is not.
  */
-export default function ConversationsRail({
+function ConversationsRail({
   folder,
   action,
   version = 0,
@@ -145,8 +149,18 @@ export default function ConversationsRail({
   const [restOpen, toggleRest] = useRememberedOpen("rail.restOpen");
   const [bubikOpen, toggleBubik] = useRememberedOpen("rail.bubikOpen", false);
   const [repeatsOpen, toggleRepeats] = useRememberedOpen("rail.repeatsOpen");
-  const [recentIds, setRecentIds] = useState<number[]>(recentlyRead);
-  useEffect(() => onRecentChanged(() => setRecentIds(recentlyRead())), []);
+  const [recentOpen, toggleRecent] = useRememberedOpen("rail.recentOpen");
+  const [recentEntries, setRecentEntries] = useState<RecentEntry[]>(recentlyRead);
+  useEffect(() => onRecentChanged(() => setRecentEntries(recentlyRead())), []);
+  /** How many the recent section holds, from Settings. 0 keeps it out. */
+  const [recentCount, setRecentCount] = useState(RECENT_LIMIT);
+  useEffect(() => {
+    void getSettings()
+      .then((s) => setRecentCount(s.rail_recent_count ?? RECENT_LIMIT))
+      .catch(() => {});
+    const un = onSettingsChanged((s) => setRecentCount(s.rail_recent_count ?? RECENT_LIMIT));
+    return () => void un.then((f) => f());
+  }, []);
   /** Whether a row says its category as a word, or only as a dot. A preview
    *  switch in Settings, read here so the rail redraws the moment it moves. */
   const [catInRows, setCatInRows] = useState(categoriesInRows);
@@ -181,9 +195,9 @@ export default function ConversationsRail({
   }, [openSort]);
   const continueTo = onContinue;
   /** Talks with Bubik: their own section, never filed with the conversations. */
-  const [talks, setTalks] = useState<Talk[]>(() => byRelevance());
+  const [talks, setTalks] = useState<Talk[]>(() => byNewest());
   const [readingTalk, setReadingTalk] = useState<Talk | null>(null);
-  useEffect(() => onTalksChanged(() => setTalks(byRelevance())), []);
+  useEffect(() => onTalksChanged(() => setTalks(byNewest())), []);
   /** Each conversation's category, by id. */
   const [catMap, setCatMap] = useState<Record<number, string>>(() => allCategories());
   useEffect(() => onCategoriesChanged(() => setCatMap(allCategories())), []);
@@ -372,7 +386,9 @@ export default function ConversationsRail({
         const d = metric(r.key, a) - metric(r.key, b);
         if (d !== 0) return r.dir === "asc" ? d : -d;
       }
-      return (Date.parse(a.started_at) || 0) - (Date.parse(b.started_at) || 0);
+      // Newest first, the same as the backend's own order, so a rule's ties
+      // never read as a list that jumped oldest-first.
+      return (Date.parse(b.started_at) || 0) - (Date.parse(a.started_at) || 0);
     });
   }, [shown, rules]);
   const found = useMemo(
@@ -390,10 +406,11 @@ export default function ConversationsRail({
           }),
     [sorted, words, haystacks, catFilter, catMap],
   );
-  // The categories in use here, for the search filter's dropdown.
+  // Every category in use, in any folder — the cache is keyed by conversation,
+  // not by the folder the rail happens to be showing.
   const categories = useMemo(
-    () => [...new Set((sessions ?? []).map((s) => catMap[s.id]).filter(Boolean))].sort(),
-    [sessions, catMap],
+    () => [...new Set(Object.values(catMap))].filter(Boolean).sort(),
+    [catMap],
   );
   const foundTalks = useMemo(
     () =>
@@ -468,40 +485,51 @@ export default function ConversationsRail({
     const tb = `${b.title} ${b.opening}`;
     return { score: textSimilarity(ta, tb), words: sharedWords(ta, tb) };
   }, [comparing, sessions]);
-  // A conversation is recent if it was opened lately, wherever that was
-  // recorded: the local list the app has always kept, then the ones the store
-  // knows by their own last-opened time, newest first.
+  // A conversation is recent if it was opened lately. The local list is the
+  // one that keeps a time; the store's own last-opened time fills in the rest.
   const recentOrder = useMemo(() => {
     const stored = (sessions ?? [])
       .filter((s) => !!s.last_opened_at)
       .sort((a, b) => (b.last_opened_at ?? "").localeCompare(a.last_opened_at ?? ""))
       .map((s) => s.id);
-    return [...recentIds, ...stored.filter((id) => !recentIds.includes(id))];
-  }, [sessions, recentIds]);
-  // Recent is not a section of its own: the rows sit at the head of the two
-  // places a conversation is already filed by how far it has been read, so
-  // opening one does not lift it out of its digest state. Both places carry
-  // the same small mark.
-  const recent = showArchived
+    const listed = recentEntries.map((e) => e.id);
+    return [...listed, ...stored.filter((id) => !listed.includes(id))];
+  }, [sessions, recentEntries]);
+  // When each conversation was last opened, for the rows in the recent
+  // section: the local list's own time, else the store's.
+  const openedAt = useMemo(() => {
+    const m = new Map<number, string>();
+    for (const s of sessions ?? []) if (s.last_opened_at) m.set(s.id, s.last_opened_at);
+    for (const e of recentEntries) if (e.at) m.set(e.id, e.at);
+    return m;
+  }, [sessions, recentEntries]);
+  // Recent is its own folded section now, newest first: a conversation does
+  // not leave where its digest state puts it, but the mark is no longer a
+  // small chip scattered through the other sections.
+  const recent = showArchived || recentCount <= 0
     ? []
     : recentOrder
         .map((id) => found.find((s) => s.id === id))
         .filter((s): s is SessionSummary => !!s)
-        .slice(0, RECENT_LIMIT);
+        .slice(0, recentCount);
   const inRecent = new Set(recent.map((s) => s.id));
   // Not read yet goes first and on its own: "0 ideas" on one of these means
   // nobody has looked, not that nothing was there. The archived view is one
   // list, as before.
-  const unreadList = showArchived
-    ? []
-    : [...recent.filter(isUnread), ...found.filter((s) => isUnread(s) && !inRecent.has(s.id))];
-  const restList = showArchived
-    ? found
-    : [
-        ...recent.filter((s) => !isUnread(s)),
-        ...found.filter((s) => !isUnread(s) && !inRecent.has(s.id)),
-      ];
+  const unreadList = showArchived ? [] : found.filter(isUnread);
+  const restList = showArchived ? found : found.filter((s) => !isUnread(s));
   const sections = [
+    {
+      key: "recent",
+      list: recent,
+      open: recentOpen || recent.some((s) => arrived.has(s.id)),
+      head: (
+        <button className="rail-section-head" aria-expanded={recentOpen} onClick={toggleRecent}>
+          <IconChevron className={recentOpen ? "flip" : undefined} />
+          {t("rail_recent", { n: recent.length })}
+        </button>
+      ),
+    },
     {
       key: "unread",
       list: unreadList,
@@ -730,20 +758,17 @@ export default function ConversationsRail({
             </span>
           )}
           {categories.length > 0 && (
-            <select
-              className="field rail-find-cat"
+            <Select
+              className="rail-find-cat"
               value={catFilter}
-              aria-label="Filter by category"
-              data-tip="Only conversations of this category"
-              onChange={(e) => setCatFilter(e.target.value)}
-            >
-              <option value="">All categories</option>
-              {categories.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </select>
+              label="Filter by category"
+              tip="Only conversations of this category"
+              onChange={setCatFilter}
+              options={[
+                { value: "", label: "All categories" },
+                ...categories.map((c) => ({ value: c, label: c, color: labelColor(c) })),
+              ]}
+            />
           )}
         </div>
       )}
@@ -851,6 +876,15 @@ export default function ConversationsRail({
                       </span>
                     ))}
                   {isImportConversation(s.model) && <ImportNote compact />}
+                  {isNoModelConversation(s.model) && (
+                    <span
+                      className="import-note nomodel-note"
+                      data-tip="Made without a model"
+                      aria-label="Made without a model"
+                    >
+                      <IconStomach />
+                    </span>
+                  )}
                   {isShort(s) && (
                         <span
                           className="import-note short-note"
@@ -863,9 +897,12 @@ export default function ConversationsRail({
                     <span className="rail-title-text">
                       {s.title || autoName(s.opening || "") || t("rail_untitled", { n: s.id })}
                     </span>
-                    {inRecent.has(s.id) && (
-                      <span className="recent-note" data-tip="Opened recently">
-                        recent
+                    {inRecent.has(s.id) && openedAt.has(s.id) && (
+                      <span
+                        className="recent-note"
+                        data-tip={t("rail_recent_tip", { when: openedAt.get(s.id) ?? "" })}
+                      >
+                        {whenAgo(openedAt.get(s.id) ?? "")}
                       </span>
                     )}
                     {s.reread_queued && (
@@ -921,6 +958,10 @@ export default function ConversationsRail({
                 data-tip={t("rail_open_tip")}
                 aria-label="Open this conversation on its own"
                 onClick={() => {
+                  // Opening it to read counts as opening it: recency is not
+                  // only for conversations picked back up in the chat.
+                  markRead(s.id);
+                  void markSessionOpened(s.id).catch(() => {});
                   setOpenRepeat(false);
                   setOpen(s.id);
                 }}
@@ -964,7 +1005,7 @@ export default function ConversationsRail({
       )}
 
       {readingTalk && (
-        <Sheet onClose={() => setReadingTalk(null)}>
+        <Sheet className="sheet-talk" onClose={() => setReadingTalk(null)}>
           <div className="sheet-head rail-bubik">
             <span className="import-note talk-mark" data-tip="A talk with Bubik, not a conversation">
               Bubik
@@ -1289,3 +1330,5 @@ function talkTurns(text: string): { role: "user" | "assistant"; text: string }[]
   }
   return out;
 }
+
+export default memo(ConversationsRail);

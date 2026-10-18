@@ -78,16 +78,22 @@ fn strip_bare_ids(text: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'[' && (i == 0 || bytes[i - 1] != b'[') {
-            let digits = bytes[i + 1..].iter().take_while(|b| b.is_ascii_digit()).count();
-            let close = i + 1 + digits;
+            // `[[1789]]` too: some models drop the `recall:` from the marker.
+            let open = if bytes.get(i + 1) == Some(&b'[') { 2 } else { 1 };
+            let digits = bytes[i + open..].iter().take_while(|b| b.is_ascii_digit()).count();
+            let close = i + open + digits;
             let bare = digits > 0
                 && bytes.get(close) == Some(&b']')
-                && !matches!(bytes.get(close + 1), Some(b'(' | b']'));
+                && if open == 2 {
+                    bytes.get(close + 1) == Some(&b']')
+                } else {
+                    !matches!(bytes.get(close + 1), Some(b'(' | b']'))
+                };
             if bare {
                 if out.ends_with(' ') {
                     out.pop();
                 }
-                i = close + 1;
+                i = close + open;
                 continue;
             }
         }
@@ -104,20 +110,38 @@ fn strip_bare_ids(text: &str) -> String {
 /// asks for them, this is the only place that has to know their exact shape.
 const OPEN_MARKERS: [&str; 3] = ["[[open:conversations]]", "[[open:ideas]]", "[[open:map]]"];
 
-/// Remove a leading `[[open:…]]` marker from a reply.
+/// Remove every `[[open:…]]` marker from a reply, wherever it landed.
 ///
 /// The marker asks the app to open a tab. It means nothing to a future
 /// request, to extraction, or to a transcript file — and a stored turn that
-/// begins with it teaches the model that this is a normal way to answer, so
-/// it starts arriving where nobody asked to see anything.
+/// carries it teaches the model that this is a normal way to answer, so it
+/// starts arriving where nobody asked to see anything. Models put it first,
+/// last, mid-sentence and wrapped in bold, so it goes from all of those.
 pub fn strip_open_marker(text: &str) -> String {
-    let lead = text.trim_start();
-    for marker in OPEN_MARKERS {
-        if lead.len() >= marker.len() && lead[..marker.len()].eq_ignore_ascii_case(marker) {
-            return lead[marker.len()..].trim_start().to_string();
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    // ASCII lowering keeps every byte offset where it was.
+    while let Some((start, len)) = next_open_marker(&rest.to_ascii_lowercase()) {
+        let before = rest[..start].trim_end_matches(['*', '_', '`']);
+        let before = before.trim_end_matches([' ', '\t']);
+        let after = rest[start + len..].trim_start_matches(['*', '_', '`']);
+        out.push_str(before);
+        rest = after.trim_start_matches([' ', '\t']);
+        // Keep the words either side apart, but not a space before a full stop.
+        let joins_words = !out.is_empty()
+            && !out.ends_with(char::is_whitespace)
+            && rest.starts_with(|c: char| c.is_alphanumeric());
+        if joins_words {
+            out.push(' ');
         }
     }
-    text.to_string()
+    out.push_str(rest);
+    out.trim().to_string()
+}
+
+/// Where the first open marker in already-lowered `text` starts, and how long it is.
+fn next_open_marker(lower: &str) -> Option<(usize, usize)> {
+    OPEN_MARKERS.iter().filter_map(|m| lower.find(m).map(|at| (at, m.len()))).min()
 }
 
 /// Everything the app writes into a reply, taken back out again before the
@@ -224,9 +248,7 @@ pub fn drop_echoed_text(reply: &str, person: &str) -> String {
         let chars: usize =
             mine[i..i + n].iter().map(|(w, s)| w.chars().count() + s.chars().count()).sum();
         if chars >= ECHO_RUN {
-            for k in i..i + n {
-                keep[k] = false;
-            }
+            keep[i..i + n].fill(false);
             dropped = true;
             i += n;
         } else {
@@ -302,21 +324,31 @@ mod echo_tests {
     }
 }
 
+/// One earlier idea attached to a message for recall: its number, its title,
+/// and what it actually says. The claim is what lets the model judge whether
+/// the idea bears on the message rather than guessing from the name alone.
+#[derive(Debug, Clone)]
+pub struct RecallIdea {
+    pub id: i64,
+    pub title: String,
+    pub claim: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct Conversation {
     model: String,
     messages: Vec<Message>,
     /// Short answers, because they are being spoken rather than read.
     call_mode: bool,
-    /// Recall, when the setting asks for it: the titles of the earlier ideas
-    /// closest to the latest message, by id.
+    /// Recall, when the setting asks for it: the earlier ideas closest to the
+    /// latest message, by id.
     ///
     /// `None` is recall off. `Some` adds the fixed [`style::RECALL`]
-    /// instructions to the system prompt and attaches these titles to the
+    /// instructions to the system prompt and attaches these ideas to the
     /// latest message only. Never stored: the next request carries the next
-    /// message's titles, and the transcript carries none. The id travels with
+    /// message's ideas, and the transcript carries none. The id travels with
     /// the title so a reply can mark exactly which idea it drew on.
-    recall: Option<Vec<(i64, String)>>,
+    recall: Option<Vec<RecallIdea>>,
     /// Extra ways of answering the person chose — see [`style::answer_style`].
     styles: Vec<crate::settings::AnswerStyle>,
     /// Whether the model may think out loud before answering.
@@ -371,22 +403,22 @@ impl Conversation {
         self.stance = stance;
     }
 
-    /// Turn recall on with the titles for the next message, or off with `None`.
+    /// Turn recall on with the ideas for the next message, or off with `None`.
     ///
     /// Chosen for every message, not once per conversation. Decided once from
     /// the opening line, the list was whatever sat closest to "hi" — and after
     /// a restart every conversation starts from an opening line — so the model
     /// was handed ideas unrelated to anything said after it.
     ///
-    /// The titles go on the latest message rather than in the system prompt,
+    /// The ideas go on the latest message rather than in the system prompt,
     /// which stays one constant from the first turn to the last. A server keeps
     /// the work it did on a prefix it has already seen, and a system prompt
     /// that changed every turn would throw that away from the first token.
-    pub fn set_recall(&mut self, titles: Option<Vec<(i64, String)>>) {
-        self.recall = titles;
+    pub fn set_recall(&mut self, ideas: Option<Vec<RecallIdea>>) {
+        self.recall = ideas;
     }
 
-    /// How many titles go out with the next message.
+    /// How many ideas go out with the next message.
     pub fn recall_len(&self) -> usize {
         self.recall.as_ref().map(Vec::len).unwrap_or(0)
     }
@@ -396,17 +428,18 @@ impl Conversation {
     }
 
     /// The conversation as sent: the stored turns, with this message's recall
-    /// titles attached to the last one when there are any.
+    /// ideas attached to the last one when there are any.
     fn outgoing_messages(&self) -> Vec<Message> {
         let mut messages = self.messages.clone();
-        let titles = self.recall.as_deref().unwrap_or_default();
-        if titles.is_empty() {
+        let ideas = self.recall.as_deref().unwrap_or_default();
+        if ideas.is_empty() {
             return messages;
         }
         if let Some(last) = messages.last_mut().filter(|m| m.role == Role::User) {
             last.content.push_str(style::RECALL_ATTACHED);
-            for (id, title) in titles {
-                last.content.push_str(&format!("\n- [{id}] {title}"));
+            for idea in ideas {
+                last.content.push_str(&format!("\n- [{}] {}", idea.id, idea.title));
+                last.content.push_str(&format!("\n  claim: {}", idea.claim));
             }
         }
         messages
@@ -629,6 +662,7 @@ mod tests {
             strip_recall_markers("It directly echoes [633]. See [a](b) and [[x]]."),
             "It directly echoes. See [a](b) and [[x]]."
         );
+        assert_eq!(strip_recall_markers("left only seeds [[1789]]. Then"), "left only seeds. Then");
     }
 
     #[test]
@@ -659,11 +693,23 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_that_only_mentions_a_marker_later_keeps_its_words() {
-        // Only the front of a reply is the app's plumbing. Anywhere else the
-        // brackets are something that was said, and saying it is allowed.
-        let said = "I would write [[open:map]] to do that.";
-        assert_eq!(strip_open_marker(said), said);
+    fn a_marker_tacked_on_at_the_end_is_dropped_too() {
+        assert_eq!(
+            strip_open_marker("We can live our own way.\n[[open:ideas]]"),
+            "We can live our own way."
+        );
+        assert_eq!(strip_open_marker("Right. [[open:map]]  "), "Right.");
+    }
+
+    #[test]
+    fn a_marker_anywhere_or_in_bold_is_dropped() {
+        assert_eq!(
+            strip_open_marker(
+                "Opening the map.\n\n**[[open:map]]** That's [[open:conversations]]."
+            ),
+            "Opening the map.\n\nThat's."
+        );
+        assert_eq!(strip_open_marker("I would [[open:map]] do that."), "I would do that.");
     }
 
     #[test]
@@ -737,15 +783,23 @@ mod tests {
     }
 
     #[test]
-    fn recall_titles_ride_on_the_latest_message_and_are_never_stored() {
+    fn recall_ideas_ride_on_the_latest_message_and_are_never_stored() {
         let mut c = Conversation::new("m");
         c.push_user("first");
         c.push_assistant("reply");
         c.push_user("debt is a promise");
-        c.set_recall(Some(vec![(7, "Debt binds the future".into())]));
+        c.set_recall(Some(vec![RecallIdea {
+            id: 7,
+            title: "Debt binds the future".into(),
+            claim: "A promise of repayment owns the person who made it.".into(),
+        }]));
         let req = c.to_request();
         assert!(req.messages[2].content.starts_with("debt is a promise"));
         assert!(req.messages[2].content.contains("[7] Debt binds the future"));
+        assert!(
+            req.messages[2].content.contains("claim: A promise of repayment owns the person"),
+            "the claim travels with the title so the model can read the idea"
+        );
         assert_eq!(req.messages[0].content, "first", "earlier turns go out as they were");
         let sys = req.system.unwrap();
         assert!(sys.contains(style::RECALL));
@@ -756,12 +810,13 @@ mod tests {
     #[test]
     fn answer_styles_add_their_fixed_lines() {
         let mut c = Conversation::new("m");
-        c.set_answer_styles(vec![crate::settings::AnswerStyle::Brief]);
-        assert!(c
-            .to_request()
-            .system
-            .unwrap()
-            .contains(style::answer_style(crate::settings::AnswerStyle::Brief)));
+        c.set_answer_styles(vec![
+            crate::settings::AnswerStyle::Brief,
+            crate::settings::AnswerStyle::Layman,
+        ]);
+        let sys = c.to_request().system.unwrap();
+        assert!(sys.contains(style::answer_style(crate::settings::AnswerStyle::Brief)));
+        assert!(sys.contains(style::answer_style(crate::settings::AnswerStyle::Layman)));
     }
 
     #[test]

@@ -98,13 +98,6 @@ async fn extraction_traces_ideas_back_to_real_words() {
             i.located.matched_text,
             if i.located.normalized_match { " [normalized]" } else { "" }
         );
-        for n in &i.raw.notes {
-            let mark = match n.kind {
-                aigraph_lib::llm::types::NoteKind::Supports => "+",
-                aigraph_lib::llm::types::NoteKind::Questions => "?",
-            };
-            eprintln!("  {mark} {}", n.text);
-        }
     }
     for r in &out.rejected {
         eprintln!("\n✗ DROPPED ({:?}): {:?}", r.reason, r.raw.quote);

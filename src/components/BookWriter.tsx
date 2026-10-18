@@ -1,3 +1,4 @@
+import Select from "./Select";
 import { useRememberedText } from "../lib/remembered";
 import { useEffect, useRef, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
@@ -268,19 +269,13 @@ export default function BookWriter({
               void getSettings().then((s) => saveSettings({ ...s, mic_timeout_seconds: secs }));
             }}
           />
-          <select
-            className="field"
-            value={count}
+          <Select
+            value={String(count)}
             disabled={locked}
-            aria-label="Chapters"
-            onChange={(e) => setCount(Number(e.target.value))}
-          >
-            {[4, 6, 8, 10, 12, 16].map((n) => (
-              <option key={n} value={n}>
-                about {n} chapters
-              </option>
-            ))}
-          </select>
+            label="Chapters"
+            onChange={(v) => setCount(Number(v))}
+            options={[4, 6, 8, 10, 12, 16].map((n) => ({ value: String(n), label: `about ${n} chapters` }))}
+          />
           <button
             className={confirmRedo ? "btn danger" : "btn btn-send"}
             disabled={locked}

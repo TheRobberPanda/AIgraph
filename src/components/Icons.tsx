@@ -265,6 +265,17 @@ export function IconArchive(props: SVGProps<SVGSVGElement>) {
   );
 }
 
+/** A balance scale — pairs the engine could not weigh on its own. */
+export function IconReview(props: SVGProps<SVGSVGElement>) {
+  return (
+    <Base width="15" height="15" {...props}>
+      <path d="M12 4v15M7 19h10M5 8h14" />
+      <path d="M2 8l3 6 3-6z" />
+      <path d="M16 8l3 6 3-6z" />
+    </Base>
+  );
+}
+
 /** A handset — call mode, where replies are short and spoken. */
 export function IconCall(props: SVGProps<SVGSVGElement>) {
   return (
@@ -550,6 +561,14 @@ export function IconGroup(props: SVGProps<SVGSVGElement>) {
 }
 
 /** A conversation of only a few turns: an hourglass, little time spent in it. */
+export function IconStomach(props: SVGProps<SVGSVGElement>) {
+  return (
+    <Base width="14" height="14" {...props}>
+      <path d="M8 2v4c0 1.5 1 2 2 2h2c4 0 7 3 7 7s-3 7-7 7c-2.5 0-4-1.5-4-3.5S9.5 15 11 15c1.5 0 2-1 2-2" />
+    </Base>
+  );
+}
+
 export function IconShort(props: SVGProps<SVGSVGElement>) {
   return (
     <Base width="14" height="14" {...props}>

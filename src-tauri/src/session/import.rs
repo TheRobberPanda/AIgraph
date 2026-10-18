@@ -133,6 +133,22 @@ pub fn parse(text: &str) -> Import {
     }
 
     if labels.len() != 2 {
+        // A pasted monologue "User: ..." kept the label inside the person's
+        // words and the model then read the message as a script. One lone human
+        // label means the person is talking, so drop the label into the turn and
+        // keep everything they wrote.
+        if labels.len() == 1 && HUMAN_LABELS.contains(&labels[0].as_str()) {
+            let body = blocks.iter().map(|(_, t)| t.trim()).collect::<Vec<_>>().join("\n\n");
+            return Import {
+                turns: if body.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![ImportedTurn { role: Role::User, text: body, label: labels[0].clone() }]
+                },
+                labels,
+                basis: Basis::Recognised,
+            };
+        }
         let body = text.trim().to_string();
         return Import {
             turns: if body.is_empty() {
@@ -281,6 +297,15 @@ mod tests {
         assert_eq!(out.basis, Basis::Unlabelled);
         assert_eq!(out.turns.len(), 1);
         assert_eq!(out.turns[0].role, Role::User);
+    }
+
+    #[test]
+    fn a_lone_human_label_is_dropped_from_the_text() {
+        // The label named the person, so it is not part of what they said.
+        let out = parse("User: the world is two worlds.");
+        assert_eq!(out.turns.len(), 1);
+        assert_eq!(out.turns[0].role, Role::User);
+        assert_eq!(out.turns[0].text, "the world is two worlds.");
     }
 
     #[test]

@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { LocalKind, Selected } from "./chat";
 
-export type Theme = "auto" | "dark" | "light" | "ember" | "ink" | "slate" | "paper";
+export type Theme = "auto" | "dark" | "light" | "ember" | "ink" | "purpura" | "volcanic" | "slate" | "conifer" | "paper";
 
 export interface ModelChoice {
   kind: LocalKind;
@@ -66,6 +66,9 @@ export interface Settings {
   learning_mode: boolean;
   /** How hard the map's nodes push each other apart. */
   map_spread: MapSpread;
+  /** How hard ideas of other conversations push each other apart inside a
+   *  grouped disc. */
+  map_family_repulsion: MapFamilyRepulsion;
   /** Whether the map's nodes can be dragged out of place. */
   map_lock_nodes: boolean;
   /** Advanced layout order: conversations left, Make right. */
@@ -76,8 +79,13 @@ export interface Settings {
   quick_tune: boolean;
   /** Bubik, the helper tree. On. */
   helper: boolean;
+  /** Bubik sometimes opens with a question of his own. On. */
+  helper_asks_first: boolean;
   /** The digest reads the talks with Bubik too. Off. */
   digest_talks: boolean;
+  /** How many conversations the rail's "Recently opened" section holds. 0
+   *  keeps the section out. */
+  rail_recent_count: number;
   /** Extra ways of answering, on top of how it responds. */
   answer_styles: AnswerStyle[];
   /** The accent colour id. Empty means the theme's own. */
@@ -158,11 +166,11 @@ export function formatExt(f: OutputFormat): string {
 export type Layout = "simple" | "advanced" | "classic";
 
 /**
- * How widely the map's ideas are spaced apart.
+ * How widely the map's ideas appear spaced.
  *
- * The spacing between ideas once they are laid out — the difference between a
- * map you can read a single node out of and one whose shape you can take in at
- * a glance.
+ * A zoom on the drawn map rather than a re-layout — the same shape at every
+ * setting. It is the difference between a map you can read a single node out of
+ * and one whose shape you can take in at a glance.
  */
 export type MapSpread = "loose" | "balanced" | "tight";
 
@@ -172,20 +180,37 @@ export const MAP_SPREADS: { value: MapSpread; label: string; blurb: string }[] =
   { value: "tight", label: "Close", blurb: "Ideas sit close together; the shape stays compact." },
 ];
 
+export type MapFamilyRepulsion = "off" | "gentle" | "firm" | "strong";
+
+export const MAP_FAMILY_REPULSIONS: {
+  value: MapFamilyRepulsion;
+  label: string;
+  blurb: string;
+  charge: number;
+  link: number;
+}[] = [
+  { value: "off", label: "Off", blurb: "Groups mingle freely.", charge: 1, link: 1 },
+  { value: "gentle", label: "Gentle", blurb: "A slight push between conversations.", charge: 2, link: 0.6 },
+  { value: "firm", label: "Firm", blurb: "Groups hold together as separate piles.", charge: 4, link: 0.3 },
+  { value: "strong", label: "Strong", blurb: "Other conversations stay well apart.", charge: 8, link: 0.15 },
+];
+
 export type Voice = "off" | "system" | "neural";
 
 /** Argue the substance, or just help lay it out. */
 export type ChatStance = "neutral" | "challenge" | "organize" | "connect";
 
 /** Extra ways of answering. Each adds one fixed line to what the model is told. */
-export type AnswerStyle = "brief" | "examples" | "questions" | "plain" | "steps" | "analogies";
+export type AnswerStyle = "brief" | "examples" | "questions" | "plain" | "steps" | "analogies" | "layman" | "further";
 
 export const ANSWER_STYLES: { id: AnswerStyle; label: string; hint: string }[] = [
   { id: "brief", label: "Brief", hint: "A few sentences unless more is asked for" },
   { id: "plain", label: "Plain words", hint: "Everyday language, no jargon" },
+  { id: "layman", label: "Layman", hint: "Plain, everyday words and shorter answers" },
   { id: "examples", label: "With examples", hint: "A concrete example for anything abstract" },
   { id: "analogies", label: "Analogies", hint: "Explain through a comparison" },
   { id: "steps", label: "Step by step", hint: "Lay out reasoning as numbered steps" },
+  { id: "further", label: "One step further", hint: "Push your thought to its next step" },
   { id: "questions", label: "End with a question", hint: "Close with one question that moves the thought on" },
 ];
 
@@ -538,6 +563,8 @@ export interface EmbeddedStatus {
   server_ready: boolean;
   server_path: string | null;
   running: boolean;
+  /** The GGUF the running server was started with, when the app started it. */
+  running_file?: string | null;
   /** Every GGUF already on disk. */
   downloaded: string[];
   /** Bytes on disk for each of `downloaded`, in the same order. */
@@ -668,6 +695,11 @@ export function onVoiceDownload(
 /** Read a reply out in the downloaded voice. */
 export function speakNeural(text: string): Promise<void> {
   return invoke("speak", { text });
+}
+
+/** Silence the downloaded voice mid-sentence. */
+export function stopNeural(): Promise<void> {
+  return invoke("stop_speech");
 }
 
 /** Load the downloaded voice before it is needed. */

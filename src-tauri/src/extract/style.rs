@@ -1,12 +1,12 @@
 //! House style for everything the model writes into the record.
 //!
-//! Kept in one place and appended to every generating prompt, so the notes, the
-//! condensed answers and the margin readings all sound like one hand. Written as
+//! Kept in one place and appended to every generating prompt, so the ideas and
+//! the condensed answers all sound like one hand. Written as
 //! prohibitions because that is what models respond to: a positive instruction
 //! like "write naturally" produces the same output it would have produced
 //! anyway.
 //!
-//! The patterns listed are the ones that make short notes read as machine
+//! The patterns listed are the ones that make short prose read as machine
 //! output. Most are cheap to avoid and cost nothing in meaning.
 
 pub const RULES: &str = r#"## How to write it
@@ -73,7 +73,6 @@ mod tests {
     fn every_generating_prompt_carries_the_rules() {
         let prompts = [
             ("extraction", crate::extract::prompt::build_with_tags("USER: hi", &[])),
-            ("margin reading", crate::extract::deepen::build("c", &[], &[], &[])),
             ("reply condensing", crate::extract::replies::build(&[(1, "a".into())])),
         ];
         for (name, body) in prompts {
@@ -94,8 +93,8 @@ mod tests {
 
     /// The language rule has to bind whatever the field is called.
     ///
-    /// It used to list them — claim, title, category, reasoning, note — and a
-    /// digest, which is none of those, came back in English from a Polish
+    /// It used to list them — claim, title, tag, reasoning — and a digest, which
+    /// is none of those, came back in English from a Polish
     /// conversation. A list of fields is a list of exceptions waiting to be
     /// found.
     /// Telling a model to answer in the source language does not work on its

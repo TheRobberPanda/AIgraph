@@ -82,7 +82,14 @@ CREATE TABLE IF NOT EXISTS ideas (
     -- lists, and shown under Archived on the waiting-to-be-read page.
     archived   INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    -- Which version of the reconciliation engine last checked this idea
+    -- against the rest. Bumping the engine re-checks everything in the
+    -- background.
+    engine_version INTEGER NOT NULL DEFAULT 0,
+    -- Set when this idea was folded into another. The row stays, so the merge
+    -- can be undone.
+    merged_into INTEGER
 );
 
 -- One verified quote supporting an idea. `start_byte`/`end_byte` are relative to
@@ -149,7 +156,45 @@ CREATE TABLE IF NOT EXISTS addenda (
     created_at  TEXT NOT NULL
 );
 
+-- Pairs the engine was not sure enough about to act on alone. A person
+-- settles each one; a rejected pair is never proposed again.
+CREATE TABLE IF NOT EXISTS review_queue (
+    id           INTEGER PRIMARY KEY,
+    idea_a       INTEGER NOT NULL REFERENCES ideas(id) ON DELETE CASCADE,
+    idea_b       INTEGER NOT NULL REFERENCES ideas(id) ON DELETE CASCADE,
+    kind         TEXT NOT NULL CHECK (kind IN ('duplicate','refines','contradicts')),
+    confidence   REAL NOT NULL,
+    reason       TEXT,
+    merged_claim TEXT,
+    -- Every vote, as JSON, so a person (and a later eval) can see why.
+    votes        TEXT NOT NULL DEFAULT '[]',
+    status       TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','accepted','rejected')),
+    created_at   TEXT NOT NULL,
+    decided_at   TEXT,
+    UNIQUE (idea_a, idea_b, kind)
+);
+
+-- Every merge the engine or a person made, kept so it can be undone.
+CREATE TABLE IF NOT EXISTS idea_merges (
+    id          INTEGER PRIMARY KEY,
+    kept_id     INTEGER NOT NULL REFERENCES ideas(id) ON DELETE CASCADE,
+    -- The idea folded in, when it had a node of its own; NULL when a new
+    -- idea was attached before it ever got one.
+    absorbed_id INTEGER REFERENCES ideas(id) ON DELETE SET NULL,
+    claim       TEXT NOT NULL,
+    title       TEXT NOT NULL DEFAULT '',
+    tag         TEXT NOT NULL DEFAULT '',
+    evidence_ids TEXT NOT NULL DEFAULT '[]',
+    revision_id INTEGER,
+    verdict     TEXT NOT NULL,
+    confidence  REAL NOT NULL,
+    votes       TEXT NOT NULL DEFAULT '[]',
+    created_at  TEXT NOT NULL,
+    undone_at   TEXT
+);
+
 -- Nudges on a whole conversation, as distinct from a single idea.
+-- The feature was removed on 2026-10-01; the table stays for old exports.
 CREATE TABLE IF NOT EXISTS session_nudges (
     id         INTEGER PRIMARY KEY,
     session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -158,6 +203,8 @@ CREATE TABLE IF NOT EXISTS session_nudges (
     quote      TEXT
 );
 
+-- Nudges on one idea. Also removed on 2026-10-01; the table stays for old
+-- exports. See the purge in `migrate`.
 CREATE TABLE IF NOT EXISTS nudges (
     id      INTEGER PRIMARY KEY,
     idea_id INTEGER NOT NULL REFERENCES ideas(id) ON DELETE CASCADE,
@@ -189,6 +236,7 @@ CREATE TABLE IF NOT EXISTS reply_digests (
 );
 
 -- A fuller argument about one idea, generated on first open and kept.
+-- The feature was removed on 2026-10-01; the table stays for old exports.
 -- Doing this for every idea at extraction time would multiply the cost of every
 -- session for material most ideas are never asked about.
 CREATE TABLE IF NOT EXISTS idea_deep_dives (
@@ -199,6 +247,8 @@ CREATE TABLE IF NOT EXISTS idea_deep_dives (
 );
 
 -- An answer to one of the AI's notes on an idea, and what it became.
+-- The feature was removed on 2026-10-01; the table stays for old exports and
+-- old bin snapshots, and its rows are purged on the next open.
 --
 -- The notes are the model's doubts about a claim; until now they were the end
 -- of the conversation — the app said "no measurement is offered" and there was
@@ -229,6 +279,7 @@ CREATE TABLE IF NOT EXISTS dispute_answers (
 
 -- Replies to the AI's notes on a whole conversation. No single claim for the
 -- answer to hang from, so it is filed against the session rather than an idea.
+-- Removed on 2026-10-01; the table stays for old exports.
 CREATE TABLE IF NOT EXISTS session_dispute_answers (
     id         INTEGER PRIMARY KEY,
     session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -377,6 +428,28 @@ pub fn migrate(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
             "ALTER TABLE sessions ADD COLUMN category_locked INTEGER NOT NULL DEFAULT 0;",
         )?;
     }
+    // Former default categories that named a subject, not what the person was
+    // doing, moved to the activity they mostly were. Only the app's own guesses:
+    // a category the person chose by hand stays theirs.
+    conn.execute_batch(
+        "UPDATE sessions SET category = CASE category
+             WHEN 'health' THEN 'personal'
+             WHEN 'politics' THEN 'opinion'
+             WHEN 'game' THEN 'project' END
+         WHERE category IN ('health', 'politics', 'game') AND category_locked = 0;
+         -- The kind a category the person added sits under, and what it holds,
+         -- so the app's guesses can choose it as well as a default.
+         CREATE TABLE IF NOT EXISTS category_kinds (
+             name TEXT PRIMARY KEY,
+             kind TEXT NOT NULL,
+             hint TEXT NOT NULL DEFAULT ''
+         );
+         -- Defaults the person took away: never offered, never guessed, until
+         -- the defaults are reset. A default is hidden, not deleted.
+         CREATE TABLE IF NOT EXISTS hidden_categories (
+             name TEXT PRIMARY KEY
+         );",
+    )?;
     if !session_cols.iter().any(|c| c == "last_opened_at") {
         // When the conversation was last picked back up, so the Recent list can
         // be read from the conversations themselves instead of a list beside
@@ -427,6 +500,19 @@ pub fn migrate(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
         // An idea that loses its evidence to a re-read is hidden rather than
         // deleted. Additive and defaulted, so existing ideas stay live.
         conn.execute_batch("ALTER TABLE ideas ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    if !idea_cols.iter().any(|c| c == "engine_version") {
+        // Which version of the reconciliation engine last checked this idea
+        // against the rest. Bumping the engine re-checks everything in the
+        // background.
+        conn.execute_batch(
+            "ALTER TABLE ideas ADD COLUMN engine_version INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    if !idea_cols.iter().any(|c| c == "merged_into") {
+        // Set when this idea was folded into another. The row stays, so the
+        // merge can be undone.
+        conn.execute_batch("ALTER TABLE ideas ADD COLUMN merged_into INTEGER;")?;
     }
 
     let rejected_cols: Vec<String> = conn
@@ -498,6 +584,67 @@ pub fn migrate(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
              created_at  TEXT NOT NULL
           );
           CREATE INDEX IF NOT EXISTS idx_addenda_idea ON addenda(idea_id);",
+    )?;
+
+    // 'related' is a valid relation now, but an old database's CHECK does not
+    // list it, so its `INSERT OR IGNORE` would be silently dropped. Rebuild the
+    // table from its own stored SQL, which keeps every column added since the
+    // first release, in order, so `SELECT *` still lines up. Create-copy-drop-
+    // rename rather than drop-and-recreate: other tables' REFERENCES
+    // relations(id) survive by name, which they would not if the table vanished.
+    let relation_sql: String = conn.query_row(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='relations'",
+        [],
+        |r| r.get(0),
+    )?;
+    if !relation_sql.contains("'related'") {
+        let rebuilt = relation_sql
+            .replace("CREATE TABLE relations", "CREATE TABLE relations_new")
+            .replace("'contradicts')", "'contradicts','related')");
+        conn.execute_batch(&format!(
+            "PRAGMA foreign_keys=OFF;
+             BEGIN;
+             {rebuilt};
+             INSERT INTO relations_new SELECT * FROM relations;
+             DROP TABLE relations;
+             ALTER TABLE relations_new RENAME TO relations;
+             COMMIT;
+             PRAGMA foreign_keys=ON;"
+        ))?;
+    }
+
+    // Pairs waiting on a person, and every merge, created here as well as in
+    // the schema so an older database gains them on open.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS review_queue (
+             id           INTEGER PRIMARY KEY,
+             idea_a       INTEGER NOT NULL REFERENCES ideas(id) ON DELETE CASCADE,
+             idea_b       INTEGER NOT NULL REFERENCES ideas(id) ON DELETE CASCADE,
+             kind         TEXT NOT NULL CHECK (kind IN ('duplicate','refines','contradicts')),
+             confidence   REAL NOT NULL,
+             reason       TEXT,
+             merged_claim TEXT,
+             votes        TEXT NOT NULL DEFAULT '[]',
+             status       TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','accepted','rejected')),
+             created_at   TEXT NOT NULL,
+             decided_at   TEXT,
+             UNIQUE (idea_a, idea_b, kind)
+         );
+         CREATE TABLE IF NOT EXISTS idea_merges (
+             id           INTEGER PRIMARY KEY,
+             kept_id      INTEGER NOT NULL REFERENCES ideas(id) ON DELETE CASCADE,
+             absorbed_id  INTEGER REFERENCES ideas(id) ON DELETE SET NULL,
+             claim        TEXT NOT NULL,
+             title        TEXT NOT NULL DEFAULT '',
+             tag          TEXT NOT NULL DEFAULT '',
+             evidence_ids TEXT NOT NULL DEFAULT '[]',
+             revision_id  INTEGER,
+             verdict      TEXT NOT NULL,
+             confidence   REAL NOT NULL,
+             votes        TEXT NOT NULL DEFAULT '[]',
+             created_at   TEXT NOT NULL,
+             undone_at    TEXT
+         );",
     )?;
 
     // Indexes added after the first release. `IF NOT EXISTS` makes this
@@ -722,6 +869,25 @@ pub fn migrate(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
         "INSERT OR IGNORE INTO folders (id, name, created_at) VALUES (1, 'Root', ?1)",
         [chrono::Utc::now().to_rfc3339()],
     )?;
+
+    // The AI's per-idea and per-conversation notes, the answers to them and the
+    // long-form write-ups were removed on 2026-10-01. The tables stay — old
+    // exports and older builds still reference them — but nothing writes them
+    // any more, so any rows left behind are inert and are cleared once here.
+    // Each delete is guarded on the table existing: a database old enough to
+    // predate one of these features may not have its table.
+    let mut purge = String::new();
+    for table in ["nudges", "session_nudges", "dispute_answers", "session_dispute_answers"] {
+        let exists: i64 = conn.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [table],
+            |r| r.get(0),
+        )?;
+        if exists > 0 {
+            purge.push_str(&format!("DELETE FROM {table};\n"));
+        }
+    }
+    conn.execute_batch(&purge)?;
 
     sync_tracking(conn)?;
     Ok(())
@@ -972,5 +1138,93 @@ mod sync_tests {
         let device: String =
             conn.query_row("SELECT device_id FROM sync_state", [], |r| r.get(0)).unwrap();
         assert_eq!(device.len(), 32);
+    }
+
+    #[test]
+    fn removed_note_and_dispute_rows_are_purged_on_migrate() {
+        // A database from before the feature was removed: rows still in every
+        // table the feature used. The parent rows exist so the foreign keys
+        // hold.
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute("INSERT INTO folders (id, name, created_at) VALUES (1, 'Root', 't')", [])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO sessions (id, started_at, transcript, model) VALUES (1, 't', 'hi', 'm')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO ideas (id, claim, created_at, updated_at) VALUES (1, 'c', 't', 't')",
+            [],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO nudges (idea_id, kind, text) VALUES (1, 'strong', 'a note')", [])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO session_nudges (session_id, kind, text) VALUES (1, 'weak', 'a note')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO dispute_answers (idea_id, challenge, answer, created_at)
+             VALUES (1, 'a doubt', 'my answer', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_dispute_answers (session_id, challenge, answer, created_at)
+             VALUES (1, 'a doubt', 'my answer', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+
+        migrate(&conn).unwrap();
+
+        for table in ["nudges", "session_nudges", "dispute_answers", "session_dispute_answers"] {
+            let count: i64 =
+                conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0)).unwrap();
+            assert_eq!(count, 0, "{table} rows must be inert after migrate");
+        }
+    }
+
+    #[test]
+    fn an_old_relations_check_is_rebuilt_to_accept_related() {
+        let conn = db();
+        // A database whose relations predate 'related': old CHECK, one row, and
+        // the extra column a later release added.
+        conn.execute_batch(
+            "DROP TABLE relations;
+             CREATE TABLE relations (
+                 id         INTEGER PRIMARY KEY,
+                 idea_a     INTEGER NOT NULL,
+                 idea_b     INTEGER NOT NULL,
+                 kind       TEXT NOT NULL CHECK (kind IN ('duplicate','refines','contradicts')),
+                 confidence REAL NOT NULL,
+                 created_at TEXT NOT NULL,
+                 uid        TEXT
+             );
+             INSERT INTO relations (idea_a, idea_b, kind, confidence, created_at, uid)
+             VALUES (1, 2, 'duplicate', 0.9, 't', 'old-uid');",
+        )
+        .unwrap();
+
+        migrate(&conn).unwrap();
+
+        conn.execute(
+            "INSERT INTO relations (idea_a, idea_b, kind, confidence, created_at)
+             VALUES (1, 2, 'related', 0.5, 't2')",
+            [],
+        )
+        .unwrap();
+
+        let kept: String = conn
+            .query_row("SELECT uid FROM relations WHERE kind = 'duplicate'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, "old-uid", "the pre-existing row survives the rebuild");
+        let related: i64 = conn
+            .query_row("SELECT count(*) FROM relations WHERE kind = 'related'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(related, 1, "a 'related' link is accepted after the rebuild");
     }
 }

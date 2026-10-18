@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import type { ReactNode } from "react";
 import {
   IconArchive,
+  IconBranch,
   IconCopy,
   IconExpand,
   IconFolder,
@@ -52,6 +53,7 @@ const ICONS: [RegExp, () => ReactNode][] = [
   [/^expand/i, () => <IconExpand />],
   [/aloud/i, () => <IconSpeaker />],
   [/go back|rewind/i, () => <IconRewind />],
+  [/fork/i, () => <IconBranch />],
   [/again|re-?try/i, () => <IconRemake />],
   [/folder/i, () => <IconFolder />],
   [/tag/i, () => <IconTag />],

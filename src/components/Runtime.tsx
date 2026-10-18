@@ -1,3 +1,4 @@
+import Select from "./Select";
 import { useEffect, useState } from "react";
 import { useNoWheel } from "../lib/noWheel";
 import { IconRewind, IconSliders, IconWarning } from "./Icons";
@@ -200,7 +201,7 @@ export default function RuntimePanel({
       {!status?.server_ready && (
         <p className="blurb warn">
           Nothing to run a model with yet. Install an engine in{" "}
-          <b>Settings → The engine</b>.
+          <b>Settings → Engine</b>.
         </p>
       )}
 
@@ -397,17 +398,14 @@ export default function RuntimePanel({
           <div className="knobs">
             <div className="knob">
               <label className="knob-name">Draft model</label>
-              <select
+              <Select
                 value={r.draft_model}
-                onChange={(e) => set({ draft_model: e.target.value })}
-              >
-                <option value="">Off</option>
-                {(status?.downloaded ?? []).map((f) => (
-                  <option key={f} value={f}>
-                    {f}
-                  </option>
-                ))}
-              </select>
+                onChange={(v) => set({ draft_model: v })}
+                options={[
+                  { value: "", label: "Off" },
+                  ...(status?.downloaded ?? []).map((f) => ({ value: f, label: f })),
+                ]}
+              />
               <span className="knob-hint">
                 a small model from the same family guesses tokens the big one checks in one pass
               </span>

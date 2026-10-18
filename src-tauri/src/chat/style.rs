@@ -32,8 +32,10 @@ and it arrives while they are already looking at it. Use a marker only when \
 they actually asked, in their own words, to see or open one of those — \
 talking about an idea, a map, or a conversation is not asking to see it, \
 and the [earlier ideas] block the app attaches is never a request. When in \
-doubt, answer normally with no marker. Never mention the marker, and never \
-say you are opening something unless you used one.";
+doubt, answer normally with no marker. The marker goes first or nowhere: \
+never at the end, never inside a sentence, never in bold or backticks. Never \
+mention the marker, and never say you are opening something unless you used \
+one.";
 
 /// Tells the model what the attached block of earlier ideas is, and what to do
 /// with it.
@@ -45,7 +47,9 @@ pub const RECALL: &str = "\
 \n\nSome of the person's messages end with a block marked [earlier ideas]. \
 The app added it; the person did not write it and cannot see it. It lists \
 ideas they recorded in earlier conversations that are closest to what they \
-just said, each with a number in brackets.\
+just said, each with a number in brackets, a title, and a `claim:` line \
+saying what the idea actually means. Read the claim before deciding whether \
+the idea bears on the message.\
 \n\nWhen one of those genuinely bears on what they just said, use it: in one \
 or two sentences, say how the two connect — whether the new thought extends \
 it, contradicts it, or depends on it, and what follows if both hold. Tie it \
@@ -64,10 +68,15 @@ paragraph. At most one mark per idea, and never a mark on a sentence that \
 does not actually rest on that idea. The mark is removed before anyone \
 reads the reply. The number is for the mark only: never write it in the \
 reply itself, as in \"echoes [12]\" or \"idea 12\" — the person has no list \
-to look it up in. Name the earlier idea by its full title, written in bold, \
-as in \"this extends **Society individualizes structural problems**\" — \
-never a vague stand-in like \"that idea\" or \"an earlier idea\", and never \
-cut the title short.";
+to look it up in. Name the earlier idea by its full title, copied word for \
+word from the block and written in bold, as in: This extends **<the idea's \
+title, copied from the block>**. The block's titles are the only names you \
+may write: never reword one, never cut it short, and never write a title \
+that is not in the block. Never write an idea's title as a line or sentence \
+of its own, and never close the reply with one: the title always sits inside \
+a full sentence of your own that says how it connects, and that sentence is \
+not last unless it adds to what you have said. If no idea in the block bears \
+on what they said, name none.";
 
 /// Opens the block of earlier ideas attached to the latest message.
 pub const RECALL_ATTACHED: &str = "\n\n[earlier ideas]";
@@ -93,6 +102,20 @@ pub fn answer_style(style: crate::settings::AnswerStyle) -> &'static str {
         }
         Steps => "\n\nWhen reasoning something through, lay it out as short numbered steps.",
         Analogies => "\n\nWhere it helps, explain through one apt analogy.",
+        // Plain and Brief in one line. They are separate styles because each is
+        // sometimes wanted alone, but "wordy and abstract" is one complaint,
+        // and someone answering it should not have to know to pick two buttons.
+        Layman => {
+            "\n\nExplain this the way you would to someone with no background in \
+             it: plain everyday words, no jargon, no abstract or academic \
+             phrasing. Keep it short too — say the thing itself, drop the \
+             caveats and qualifiers, and give each sentence one point."
+        }
+        Further => {
+            "\n\nAfter answering, take the person's thought one step further: the \
+             next implication, consequence, or question it leads to that they \
+             have not said yet. One step, not a tour."
+        }
     }
 }
 

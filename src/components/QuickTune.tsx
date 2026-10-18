@@ -61,6 +61,13 @@ const QUESTIONS: Question[] = [
     patch: (s) => withStyle(s, "brief"),
   },
   {
+    id: "wordy",
+    ask: "Still wordy or too abstract?",
+    answer: "Talk to me like a layman",
+    applies: (s) => !has(s, "layman"),
+    patch: (s) => withStyle(s, "layman"),
+  },
+  {
     id: "abstract",
     ask: "Is the AI too abstract?",
     answer: "Ask for examples",
@@ -150,14 +157,14 @@ export default function QuickTune({ chat }: { chat: number }) {
       <button className="btn" onClick={() => setState("gone")}>
         It's fine
       </button>
-      {/* Off for good, not just for this chat. Settings › Conversation is
+      {/* Off for good, not just for this chat. Settings › General is
           where it comes back, which the tooltip says so it isn't a trapdoor. */}
       <button
         type="button"
         className="quick-tune-switch"
         role="switch"
         aria-checked={true}
-        data-tip="Stop suggesting these — turn them back on in Settings › Conversation"
+        data-tip="Stop suggesting these — turn them back on in Settings › General"
         onClick={() => {
           void saveSettings({ ...s, quick_tune: false })
             .then(() => setState("gone"))

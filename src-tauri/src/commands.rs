@@ -16,8 +16,8 @@ use crate::reconcile;
 use crate::session::{ActiveSession, EndReason};
 use crate::settings::{ModelChoice, Settings};
 use crate::store::{
-    normalize_subtags, ConversationView, Diagnostics, Graph, IdeaView, SessionSummary, SourceView,
-    Store, StoredIdea, StoredTurn,
+    normalize_subtags, CategoryMeta, ConversationView, Diagnostics, Graph, IdeaView, MergeItem,
+    PoolIdea, ReviewItem, SessionSummary, SourceView, Store, StoredIdea, StoredTurn,
 };
 use crate::stt::capture::{Dictation, Event as SttEvent};
 use crate::stt::model::{DownloadProgress, Models};
@@ -66,6 +66,11 @@ pub struct AppState {
     /// Loaded on first use — the model is ~90MB and most of a session's work
     /// happens before anything needs embedding.
     embedder: Mutex<Option<Embedder>>,
+    /// The local NLI judge, a second opinion on every merge. Loaded on first
+    /// use — it is ~340MB and nothing needs it until a reconciliation runs.
+    nli: Mutex<Option<crate::embed::nli::Nli>>,
+    /// One sweep at a time.
+    engine_busy: Mutex<bool>,
     // The phone never embeds; see `claim_vectors`.
     #[cfg_attr(target_os = "android", allow(dead_code))]
     embed_cache_dir: PathBuf,
@@ -140,6 +145,8 @@ impl AppState {
             models: Models::new(db_path.parent().unwrap_or(std::path::Path::new("."))),
             dictation: Mutex::new(None),
             embedder: Mutex::new(None),
+            nli: Mutex::new(None),
+            engine_busy: Mutex::new(false),
             extractor: Mutex::new(None),
             settings: Mutex::new(settings.clone()),
             data_dir: db_path.parent().unwrap_or(std::path::Path::new(".")).to_path_buf(),
@@ -283,6 +290,16 @@ pub async fn startup(app: tauri::AppHandle, state: State<'_, AppState>) -> Resul
         tauri::async_runtime::spawn(async move {
             let state = handle.state::<AppState>();
             warm_embedder(&state).await;
+        });
+
+        // With the vectors back, re-check what a previous engine left behind.
+        // Waited out, so a launch is not competing with a sweep for the disk.
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let state = handle.state::<AppState>();
+            backfill_embeddings(&state).await;
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            sweep_engine(&handle, &state, false, 30, None).await;
         });
     }
     if let Some(choice) = &saved.chat {
@@ -463,16 +480,17 @@ const RECALL_LIMIT: usize = 200;
 const RECALL_PER_MESSAGE: usize = 6;
 
 /// How close an idea has to be to the message to be attached, as the cosine
-/// of their embeddings. Below this MiniLM is matching topic words, not
-/// anything that was said.
-const RECALL_MIN_SCORE: f32 = 0.3;
+/// of their embeddings. e5 cosines sit high — random pairs have a median around
+/// 0.795 and a 99th percentile around 0.862 — so below this a match is topic
+/// words, not anything that was said.
+const RECALL_MIN_SCORE: f32 = 0.82;
 
 /// Where the time went for one reply. Shown under it when the setting asks.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct ReplyTiming {
     /// Choosing the recall titles for this message.
     recall_ms: Option<u64>,
-    /// Titles in the prompt, and how many they were chosen from.
+    /// Ideas in the prompt, and how many they were chosen from.
     recall_titles: usize,
     recall_considered: usize,
     /// Ranked by relevance to the message, rather than by recency.
@@ -504,25 +522,31 @@ pub struct SentReply {
     category: Option<String>,
 }
 
-/// The titles attached to one message: the folder's ideas closest to it.
+/// The ideas attached to one message: the folder's ideas closest to it.
 ///
-/// Returns the titles, how many were considered, and whether they were ranked
-/// by meaning. Without an embedder they are ranked by shared words instead —
-/// cruder, but still about this message rather than about what is recent.
+/// Returns each idea's id, title and claim, how many were considered, and
+/// whether they were ranked by meaning. Without an embedder they are ranked by
+/// shared words instead — cruder, but still about this message rather than
+/// about what is recent.
 async fn choose_recall(
     state: &AppState,
     folder: i64,
     message: &str,
-) -> (Vec<(i64, String)>, usize, bool) {
+) -> (Vec<crate::chat::RecallIdea>, usize, bool) {
     let recent =
-        state.store.lock().await.idea_titles(Some(folder), RECALL_LIMIT).unwrap_or_default();
+        state.store.lock().await.recall_ideas(Some(folder), RECALL_LIMIT).unwrap_or_default();
     let considered = recent.len();
     if recent.is_empty() {
-        return (recent, 0, false);
+        return (Vec::new(), 0, false);
     }
+    let to_ideas = |rows: Vec<(i64, String, String)>| {
+        rows.into_iter()
+            .map(|(id, title, claim)| crate::chat::RecallIdea { id, title, claim })
+            .collect()
+    };
     match rank_by_relevance(state, &recent, message).await {
-        Some(ranked) => (ranked, considered, true),
-        None => (rank_by_words(&recent, message), considered, false),
+        Some(ranked) => (to_ideas(ranked), considered, true),
+        None => (to_ideas(rank_by_words(&recent, message)), considered, false),
     }
 }
 
@@ -556,13 +580,13 @@ pub async fn warm_embedder(state: &AppState) {
 
 async fn rank_by_relevance(
     state: &AppState,
-    recent: &[(i64, String)],
+    recent: &[(i64, String, String)],
     message: &str,
-) -> Option<Vec<(i64, String)>> {
+) -> Option<Vec<(i64, String, String)>> {
     // Only the recent ideas are ever shortlisted, so read only their vectors:
     // unpacking every embedding ever stored is the difference between a few
     // hundred floats and the whole table on every message.
-    let ids: Vec<i64> = recent.iter().map(|(id, _)| *id).collect();
+    let ids: Vec<i64> = recent.iter().map(|(id, _, _)| *id).collect();
     let vectors: std::collections::HashMap<i64, Vec<f32>> =
         state.store.lock().await.embeddings_for(&ids).ok()?;
     if vectors.is_empty() {
@@ -574,18 +598,18 @@ async fn rank_by_relevance(
     };
     // In recency order, so ties keep it: `nearest` sorts stably.
     let pool: Vec<(i64, Vec<f32>)> =
-        recent.iter().filter_map(|(id, _)| vectors.get(id).map(|v| (*id, v.clone()))).collect();
+        recent.iter().filter_map(|(id, _, _)| vectors.get(id).map(|v| (*id, v.clone()))).collect();
     Some(
         crate::embed::nearest(&query, &pool, RECALL_MIN_SCORE, RECALL_PER_MESSAGE)
             .into_iter()
-            .filter_map(|(id, _)| recent.iter().find(|(r, _)| *r == id).cloned())
+            .filter_map(|(id, _)| recent.iter().find(|(r, _, _)| *r == id).cloned())
             .collect(),
     )
 }
 
 /// Titles sharing the most words with the message, for when there is no
 /// embedder (the phone, a failed download).
-fn rank_by_words(recent: &[(i64, String)], message: &str) -> Vec<(i64, String)> {
+fn rank_by_words(recent: &[(i64, String, String)], message: &str) -> Vec<(i64, String, String)> {
     let words = |s: &str| -> std::collections::HashSet<String> {
         s.split(|c: char| !c.is_alphanumeric())
             .filter(|w| w.chars().count() > 3)
@@ -596,7 +620,7 @@ fn rank_by_words(recent: &[(i64, String)], message: &str) -> Vec<(i64, String)> 
     let mut scored: Vec<(usize, usize)> = recent
         .iter()
         .enumerate()
-        .map(|(i, (_, title))| (words(title).intersection(&said).count(), i))
+        .map(|(i, (_, title, _))| (words(title).intersection(&said).count(), i))
         .filter(|(n, _)| *n > 0)
         .collect();
     scored.sort_by_key(|a| std::cmp::Reverse(a.0));
@@ -633,7 +657,7 @@ pub async fn send_message(
                 // Growing an old conversation rather than starting one: it
                 // keeps the identity that conversation was born with, so what
                 // its replies recall stays tied to it whatever happens after.
-                if let Some(id) = state.continuing.lock().await.clone() {
+                if let Some(id) = *state.continuing.lock().await {
                     if let Ok(uid) = state.store.lock().await.session_uid(id) {
                         active.uid = uid;
                     }
@@ -658,30 +682,30 @@ pub async fn send_message(
     // to what came before. They go out with this message only.
     //
     // Not in a call. Choosing them embeds the message and ranks the folder
-    // before the model sees a word, and the titles lengthen the prompt it has
-    // to read — seconds of dead air on a line where a pause reads as a
-    // dropped call, for connections nobody can click in a conversation
-    // they are only hearing.
-    let titles = if recall && !call_mode {
+    // before the model sees a word, and the titles and claims lengthen the
+    // prompt it has to read — seconds of dead air on a line where a pause
+    // reads as a dropped call, for connections nobody can click in a
+    // conversation they are only hearing.
+    let ideas = if recall && !call_mode {
         let folder = *state.current_folder.lock().await;
         let chose = std::time::Instant::now();
-        let (titles, considered, ranked) = choose_recall(&state, folder, &text).await;
+        let (ideas, considered, ranked) = choose_recall(&state, folder, &text).await;
         timing.recall_ms = Some(chose.elapsed().as_millis() as u64);
         timing.recall_considered = considered;
         timing.recall_ranked = ranked;
-        Some(titles)
+        Some(ideas)
     } else {
         None
     };
 
-    let request = {
+    let mut request = {
         let mut guard = state.conversation.lock().await;
         let convo = guard.as_mut().ok_or("no conversation")?;
         convo.set_call_mode(call_mode);
         convo.set_stance(stance);
         convo.set_reasoning(reasoning);
         convo.set_answer_styles(answer_styles);
-        convo.set_recall(titles);
+        convo.set_recall(ideas);
         convo.push_user(&text);
         timing.recall_titles = convo.recall_len();
         convo.to_request()
@@ -718,7 +742,7 @@ pub async fn send_message(
     // pushes the same words again and the conversation ends up holding the
     // question twice — which is then read as the person having said it twice,
     // and noted as such in the margin.
-    let reply = match streamed {
+    let mut reply = match streamed {
         Ok(reply) => reply,
         Err(e) => {
             if let Some(convo) = state.conversation.lock().await.as_mut() {
@@ -728,6 +752,20 @@ pub async fn send_message(
             }
             // Taken back from the conversation, but not from the disk.
             persist_live(&state, Some(&text)).await;
+            log_action(
+                &state,
+                serde_json::json!({
+                    "cmd": "send_message",
+                    "model": state.active.lock().await.as_ref().map(|a| a.model.clone()),
+                    "message": text.chars().take(200).collect::<String>(),
+                    "recall_offered": timing.recall_titles,
+                    "raw_reply": "",
+                    "retried_without_recall": false,
+                    "final_reply": "",
+                    "outcome": "error",
+                    "error": e.to_string(),
+                }),
+            );
             return Err(e.to_string());
         }
     };
@@ -740,8 +778,73 @@ pub async fn send_message(
     // to open things nobody asked to see.
     // Markers out, then the person's own words out of it: a reply that
     // hands the message back is not a reply. See `drop_echoed_text`.
-    let archived = crate::chat::drop_echoed_text(&crate::chat::strip_markers(&reply), &text);
-    let recalled = crate::chat::recall_ids(&reply);
+    let raw_reply = reply.clone();
+    let mut retried_without_recall = false;
+    let mut archived = crate::chat::drop_echoed_text(&crate::chat::strip_markers(&reply), &text);
+    let mut recalled = crate::chat::recall_ids(&reply);
+    if archived.trim().is_empty() {
+        // Only markers, nothing, or the message handed back. Ask once more
+        // with the earlier ideas left out: a reply that echoes the message
+        // often does so because recall pulled it back onto what was said.
+        retried_without_recall = true;
+        request = {
+            let mut guard = state.conversation.lock().await;
+            let convo = guard.as_mut().ok_or("no conversation")?;
+            convo.set_recall(None);
+            convo.to_request()
+        };
+        let retried = provider.chat_stream(&request, &|_: ChunkKind, _: &str| {}).await;
+        reply = match retried {
+            Ok(reply) => reply,
+            Err(e) => {
+                if let Some(convo) = state.conversation.lock().await.as_mut() {
+                    if convo.awaits_reply_to(&text) {
+                        convo.drop_last_user();
+                    }
+                }
+                persist_live(&state, Some(&text)).await;
+                log_action(
+                    &state,
+                    serde_json::json!({
+                        "cmd": "send_message",
+                        "model": state.active.lock().await.as_ref().map(|a| a.model.clone()),
+                        "message": text.chars().take(200).collect::<String>(),
+                        "recall_offered": timing.recall_titles,
+                        "raw_reply": raw_reply,
+                        "retried_without_recall": true,
+                        "final_reply": "",
+                        "outcome": "error",
+                        "error": e.to_string(),
+                    }),
+                );
+                return Err(e.to_string());
+            }
+        };
+        archived = crate::chat::drop_echoed_text(&crate::chat::strip_markers(&reply), &text);
+        recalled = crate::chat::recall_ids(&reply);
+    }
+    if archived.trim().is_empty() {
+        if let Some(convo) = state.conversation.lock().await.as_mut() {
+            if convo.awaits_reply_to(&text) {
+                convo.drop_last_user();
+            }
+        }
+        persist_live(&state, Some(&text)).await;
+        log_action(
+            &state,
+            serde_json::json!({
+                "cmd": "send_message",
+                "model": state.active.lock().await.as_ref().map(|a| a.model.clone()),
+                "message": text.chars().take(200).collect::<String>(),
+                "recall_offered": timing.recall_titles,
+                "raw_reply": raw_reply,
+                "retried_without_recall": retried_without_recall,
+                "final_reply": reply,
+                "outcome": "empty",
+            }),
+        );
+        return Err("The model sent back an empty reply. Try again, or pick another model.".into());
+    }
     if !recalled.is_empty() {
         // By the conversation's own identifier, carried unchanged from its
         // first message to its filing — nothing mutable in between.
@@ -798,6 +901,20 @@ pub async fn send_message(
     let need_title = state.session.lock().await.as_ref().and_then(|s| s.title.as_ref()).is_none();
     let annotation = annotate_live(&state, &app, need_title).await;
 
+    log_action(
+        &state,
+        serde_json::json!({
+            "cmd": "send_message",
+            "model": state.active.lock().await.as_ref().map(|a| a.model.clone()),
+            "message": text.chars().take(200).collect::<String>(),
+            "recall_offered": timing.recall_titles,
+            "raw_reply": raw_reply,
+            "retried_without_recall": retried_without_recall,
+            "final_reply": reply.clone(),
+            "outcome": "ok",
+        }),
+    );
+
     Ok(SentReply {
         reply,
         timing,
@@ -812,6 +929,9 @@ pub async fn send_message(
 pub struct SessionAnnotation {
     pub title: Option<String>,
     pub category: Option<String>,
+    /// The kind the model named, only to settle the category by.
+    #[serde(skip)]
+    pub kind: Option<String>,
 }
 
 /// Name the live conversation — a short working title and its category — from
@@ -842,37 +962,26 @@ async fn annotate_live(
     // model may only choose from these: a category is the person's to give, and
     // the app never coins a new one.
     let folder = *state.current_folder.lock().await;
-    let known = state.store.lock().await.session_categories_in(Some(folder)).unwrap_or_default();
-    let allowed: Vec<String> = {
-        let mut all: Vec<String> =
-            crate::store::DEFAULT_CATEGORIES.iter().map(|c| c.to_string()).collect();
-        for k in &known {
-            if !all.contains(k) {
-                all.push(k.clone());
-            }
-        }
-        all
+    let (allowed, custom) = {
+        let store = state.store.lock().await;
+        (guessable_categories(&store, Some(folder)), store.category_meta().unwrap_or_default())
     };
-    let known_block = format!(
-        "\nChoose the category ONLY from this list, exactly as written: {}.\n\
-         If none of them fits, leave the category out entirely — never invent a \
-         new one.",
-        allowed.iter().map(|c| format!("  {c}")).collect::<Vec<_>>().join("\n")
-    );
+    let menu = category_menu(&allowed, &custom);
 
-    // `category` is a single broad word naming what the conversation IS, not
-    // what it is about. Left to itself the model drifts into a clause or a
-    // whole sentence.
+    // The kind first, because it is the easy, broad question; the category is
+    // then one of that kind's few. Left to itself the model names the subject
+    // ("health", "politics") instead of what the person is doing.
     let instruction = format!(
         "Give this message from the person a short name for the \
          conversation it starts. Return JSON only, nothing else, on one line: \
-         {{\"title\":\"...\",\"category\":\"...\"}}. title: a working name for the \
+         {{\"title\":\"...\",\"kind\":\"...\",\"category\":\"...\"}}. title: a working name for the \
          conversation, 2-5 words, title case, no punctuation, naming the subject. \
-         category: exactly ONE short lowercase word for what the conversation ITSELF IS \
-         — NOT what it is about; broad enough that many conversations of the same kind share \
-         it, and never a phrase, clause or specific subject, so conversations can be \
-         sorted by it at a glance. \
-         Choose ONE from the list below; if none fits, leave the category out.{known_block}"
+         kind: ONE of the kinds below — what the person is DOING in this conversation. \
+         category: ONE category listed under that kind, exactly as written. \
+         Both name the activity, never the topic: a talk about a doctor visit is personal, \
+         explaining how insulin works is study, designing a game to make is project, \
+         arguing about an election is opinion. If no category under the kind fits, give \
+         only the kind. Never invent a category.\n{menu}"
     );
 
     let req = ChatRequest {
@@ -885,7 +994,7 @@ async fn annotate_live(
         return None;
     };
     let parsed = parse_annotation(&reply);
-    if parsed.title.is_none() && parsed.category.is_none() {
+    if parsed.title.is_none() && parsed.category.is_none() && parsed.kind.is_none() {
         return None;
     }
     // Only the first message may name the conversation; later ones just refresh
@@ -899,10 +1008,11 @@ async fn annotate_live(
     let parsed = SessionAnnotation {
         title: if do_title { parsed.title } else { None },
         category: if has_category {
-            parsed.category.and_then(|c| sanitize_category(c, &allowed))
+            resolve_category(parsed.kind, parsed.category, &allowed, &custom)
         } else {
             None
         },
+        kind: None,
     };
 
     {
@@ -924,8 +1034,21 @@ async fn annotate_live(
 /// Pull `title` and `category` out of a model reply that may wrap them in prose
 /// or backticks. Tolerant by design: this is a nicety, not a contract.
 fn parse_annotation(reply: &str) -> SessionAnnotation {
-    let trimmed = reply.trim();
-    let obj = trimmed
+    let title = json_field(reply, "title")
+        .map(|t| crate::extract::prompt::clean_title(&t))
+        .filter(|t| !t.is_empty());
+    SessionAnnotation {
+        title,
+        category: json_field(reply, "category"),
+        kind: json_field(reply, "kind"),
+    }
+}
+
+/// One string field out of a model reply that may wrap its JSON in prose or
+/// backticks, or `None` when it is missing or empty.
+fn json_field(reply: &str, name: &str) -> Option<String> {
+    let obj = reply
+        .trim()
         .trim_start_matches("```json")
         .trim_start_matches("```")
         .trim_end_matches("```")
@@ -933,25 +1056,20 @@ fn parse_annotation(reply: &str) -> SessionAnnotation {
     // Take the first `{...}` region as the object.
     let start = obj.find('{').unwrap_or(0);
     let end = obj[start..].rfind('}').map(|i| start + i + 1).unwrap_or(obj.len());
-    let field = |name: &str| -> Option<String> {
-        let seg = &obj[start..end];
-        // Lowercase only the search: the value keeps the model's own case.
-        let low = seg.to_ascii_lowercase();
-        let pat = format!("\"{name}\"");
-        let at = low.find(&pat)? + pat.len();
-        let rel = low[at..].find(':')?;
-        let after = &seg[at + rel + 1..].trim_start();
-        let after = after.strip_prefix('"').unwrap_or(after);
-        let value = after.split('"').next()?.trim().trim_end_matches(',');
-        if value.is_empty() {
-            None
-        } else {
-            Some(value.to_string())
-        }
-    };
-    let title =
-        field("title").map(|t| crate::extract::prompt::clean_title(&t)).filter(|t| !t.is_empty());
-    SessionAnnotation { title, category: field("category") }
+    let seg = &obj[start..end];
+    // Lowercase only the search: the value keeps the model's own case.
+    let low = seg.to_ascii_lowercase();
+    let pat = format!("\"{name}\"");
+    let at = low.find(&pat)? + pat.len();
+    let rel = low[at..].find(':')?;
+    let after = &seg[at + rel + 1..].trim_start();
+    let after = after.strip_prefix('"').unwrap_or(after);
+    let value = after.split('"').next()?.trim().trim_end_matches(',');
+    if value.is_empty() {
+        None
+    } else {
+        Some(value.to_string())
+    }
 }
 
 /// A model's free-answer "category" collapsed into the category it was asked
@@ -972,6 +1090,95 @@ fn sanitize_category(raw: String, allowed: &[String]) -> Option<String> {
         return None;
     }
     Some(w)
+}
+
+/// The categories the app's own guesses may choose from in a folder: the
+/// defaults, then those already in use. A retired default a person kept by
+/// hand stays theirs but is not guessed, unless they gave it a kind. A default
+/// the person hid is never guessed.
+fn guessable_categories(store: &Store, folder: Option<i64>) -> Vec<String> {
+    let custom = store.category_meta().unwrap_or_default();
+    let hidden = store.hidden_categories().unwrap_or_default();
+    let mut all: Vec<String> =
+        crate::store::default_category_names().filter(|n| !hidden.contains(n)).collect();
+    for u in store.session_categories_in(folder).unwrap_or_default() {
+        if hidden.contains(&u) {
+            continue;
+        }
+        let retired = crate::store::RETIRED_CATEGORIES.contains(&u.as_str())
+            && !custom.iter().any(|m| m.name == u);
+        if !retired && !all.contains(&u) {
+            all.push(u);
+        }
+    }
+    all
+}
+
+/// The kind a category sits under: a default's own, or the one the person gave it.
+fn kind_of<'a>(category: &str, custom: &'a [CategoryMeta]) -> Option<&'a str> {
+    crate::store::DEFAULT_CATEGORIES
+        .iter()
+        .find(|(name, _, _)| *name == category)
+        .map(|(_, kind, _)| *kind)
+        .or_else(|| custom.iter().find(|m| m.name == category).map(|m| m.kind.as_str()))
+}
+
+/// What a category holds, as the model is told it.
+fn hint_of<'a>(category: &str, custom: &'a [CategoryMeta]) -> &'a str {
+    crate::store::DEFAULT_CATEGORIES
+        .iter()
+        .find(|(name, _, _)| *name == category)
+        .map(|(_, _, hint)| *hint)
+        .or_else(|| custom.iter().find(|m| m.name == category).map(|m| m.hint.as_str()))
+        .unwrap_or("")
+}
+
+/// The kinds, each with the categories under it, as the model is shown them.
+/// Categories in use that no kind claims are listed last, still choosable.
+fn category_menu(allowed: &[String], custom: &[CategoryMeta]) -> String {
+    let line = |c: &str| match hint_of(c, custom) {
+        "" => format!("\n  {c}"),
+        h => format!("\n  {c} — {h}"),
+    };
+    let mut out = String::new();
+    for (kind, hint) in crate::store::CATEGORY_KINDS {
+        out.push_str(&format!("\n{kind}: {hint}"));
+        for c in allowed.iter().filter(|c| kind_of(c, custom) == Some(*kind)) {
+            out.push_str(&line(c));
+        }
+    }
+    let loose: Vec<&String> = allowed.iter().filter(|c| kind_of(c, custom).is_none()).collect();
+    if !loose.is_empty() {
+        out.push_str("\nany kind: also in use");
+        for c in loose {
+            out.push_str(&line(c));
+        }
+    }
+    out
+}
+
+/// The category a live guess settles on, from the kind and category the model
+/// named. A category under the named kind stands; one under another kind, or
+/// none, falls back to the kind's first category — the kind is the easier
+/// question, so it is the one trusted. With no usable kind, the category stands
+/// on its own.
+fn resolve_category(
+    kind: Option<String>,
+    category: Option<String>,
+    allowed: &[String],
+    custom: &[CategoryMeta],
+) -> Option<String> {
+    let category = category.and_then(|c| sanitize_category(c, allowed));
+    let Some(kind) = kind
+        .map(|k| k.trim().to_lowercase())
+        .filter(|k| crate::store::CATEGORY_KINDS.iter().any(|(name, _)| name == k))
+    else {
+        return category;
+    };
+    match category {
+        Some(c) if kind_of(&c, custom).map_or(true, |k| k == kind) => Some(c),
+        _ => allowed.iter().find(|c| kind_of(c, custom) == Some(kind.as_str())).cloned(),
+    }
 }
 
 /// The category a digest files a conversation under: the one its ideas' tags
@@ -1007,16 +1214,8 @@ fn file_missing_categories(store: &mut Store) {
     };
     let mut allowed_in: std::collections::HashMap<Option<i64>, Vec<String>> = Default::default();
     for (id, folder, tags) in bare {
-        let allowed = allowed_in.entry(folder).or_insert_with(|| {
-            let mut a: Vec<String> =
-                crate::store::DEFAULT_CATEGORIES.iter().map(|c| c.to_string()).collect();
-            for u in store.session_categories_in(folder).unwrap_or_default() {
-                if !a.contains(&u) {
-                    a.push(u);
-                }
-            }
-            a
-        });
+        let allowed =
+            allowed_in.entry(folder).or_insert_with(|| guessable_categories(store, folder));
         if let Some(category) = best_category(tags.iter().map(String::as_str), allowed) {
             if let Err(e) = store.file_session_category(id, &category) {
                 tracing::warn!(error = %e, "could not file the conversation's category");
@@ -1098,13 +1297,70 @@ pub async fn answer_turn(
     };
     persist_live(&state, None).await;
 
-    let reply = provider
-        .chat_stream(&request, &|_: ChunkKind, _: &str| {})
-        .await
-        .map_err(|e| e.to_string())?;
+    let mut reply = match provider.chat_stream(&request, &|_: ChunkKind, _: &str| {}).await {
+        Ok(reply) => reply,
+        Err(e) => {
+            log_action(
+                &state,
+                serde_json::json!({
+                    "cmd": "answer_turn",
+                    "index": index,
+                    "message": text.chars().take(200).collect::<String>(),
+                    "raw_reply": "",
+                    "retried": false,
+                    "final_reply": "",
+                    "outcome": "error",
+                    "error": e.to_string(),
+                }),
+            );
+            return Err(e.to_string());
+        }
+    };
     // Markers out, then the person's own words out of it: a reply that
     // hands the message back is not a reply. See `drop_echoed_text`.
-    let archived = crate::chat::drop_echoed_text(&crate::chat::strip_markers(&reply), &text);
+    let raw_reply = reply.clone();
+    let mut retried = false;
+    let mut archived = crate::chat::drop_echoed_text(&crate::chat::strip_markers(&reply), &text);
+    if archived.trim().is_empty() {
+        retried = true;
+        reply = match provider.chat_stream(&request, &|_: ChunkKind, _: &str| {}).await {
+            Ok(reply) => reply,
+            Err(e) => {
+                log_action(
+                    &state,
+                    serde_json::json!({
+                        "cmd": "answer_turn",
+                        "index": index,
+                        "message": text.chars().take(200).collect::<String>(),
+                        "raw_reply": raw_reply,
+                        "retried": true,
+                        "final_reply": "",
+                        "outcome": "error",
+                        "error": e.to_string(),
+                    }),
+                );
+                return Err(e.to_string());
+            }
+        };
+        archived = crate::chat::drop_echoed_text(&crate::chat::strip_markers(&reply), &text);
+        if archived.trim().is_empty() {
+            log_action(
+                &state,
+                serde_json::json!({
+                    "cmd": "answer_turn",
+                    "index": index,
+                    "message": text.chars().take(200).collect::<String>(),
+                    "raw_reply": raw_reply,
+                    "retried": true,
+                    "final_reply": reply,
+                    "outcome": "empty",
+                }),
+            );
+            return Err(
+                "The model sent back an empty reply. Try again, or pick another model.".into()
+            );
+        }
+    }
     {
         let mut guard = state.conversation.lock().await;
         let answered = guard.as_mut().is_some_and(|c| c.answer_at(at, &text, &archived));
@@ -1121,6 +1377,18 @@ pub async fn answer_turn(
         system_chars: request.system.as_ref().map(|s| s.chars().count()).unwrap_or(0),
         ..Default::default()
     };
+    log_action(
+        &state,
+        serde_json::json!({
+            "cmd": "answer_turn",
+            "index": index,
+            "message": text.chars().take(200).collect::<String>(),
+            "raw_reply": raw_reply,
+            "retried": retried,
+            "final_reply": reply.clone(),
+            "outcome": "ok",
+        }),
+    );
     Ok(SentReply { reply, timing, reasoning_on: false, title: None, category: None })
 }
 
@@ -1201,6 +1469,33 @@ async fn keep_deleted(state: &AppState, removed: &[crate::llm::types::Message]) 
         state.store.lock().await.keep_deleted_messages(removed, started_at.as_deref(), continuing)
     {
         tracing::error!(error = %e, "could not keep deleted messages");
+    }
+}
+
+/// Append one action to the log: one line per model reply so a bad reply can be
+/// traced afterwards — what was sent, what came back, what the app did with it.
+fn log_action(state: &AppState, mut entry: serde_json::Value) {
+    if let Some(obj) = entry.as_object_mut() {
+        obj.insert("at".into(), serde_json::Value::String(chrono::Utc::now().to_rfc3339()));
+    }
+    let line = match serde_json::to_string(&entry) {
+        Ok(line) => line,
+        Err(e) => {
+            tracing::warn!(error = %e, "could not encode an action log entry");
+            return;
+        }
+    };
+    let path = state.data_dir.join("chat-actions.jsonl");
+    let mut file = match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        Ok(file) => file,
+        Err(e) => {
+            tracing::warn!(error = %e, "could not open the action log");
+            return;
+        }
+    };
+    use std::io::Write;
+    if let Err(e) = writeln!(file, "{line}") {
+        tracing::warn!(error = %e, "could not write to the action log");
     }
 }
 
@@ -1432,7 +1727,7 @@ pub async fn end_session_inner(
             return Ok(None);
         }
         let model = state.active.lock().await.as_ref().map(|a| a.model.clone()).unwrap_or_default();
-        // Every branch goes in, so the digest reads all of them.
+        // Every branch is filed so none is lost; the digest reads the main one.
         let forks = state.forks.lock().await;
         let (all, spans) = crate::journal::with_forks(convo.messages(), &forks);
         ((crate::session::transcript::render(&all), spans), model)
@@ -1644,6 +1939,9 @@ pub async fn extract_session_inner(
         let store = state.store.lock().await;
         let reread = store.is_reread_queued(session_id).unwrap_or(false);
         let all = store.verify_turns(session_id).map_err(|e| e.to_string())?;
+        // Only the branch that was on screen is read; its forks are kept.
+        let all =
+            crate::journal::main_turns(all, &store.session_forks(session_id).unwrap_or_default());
         if reread {
             (all, false, true)
         } else {
@@ -1823,7 +2121,7 @@ pub async fn extract_session_inner(
             if reread {
                 let _ = state.store.lock().await.clear_extraction(session_id);
             }
-            reconcile_and_save(state, session_id, &extraction, &provider_label, &model, partial)
+            reconcile_and_save(state, session_id, &extraction, &provider_label, &model)
                 .await
                 .map_err(|e| format!("saving ideas: {e}"))?;
             if reread {
@@ -1862,15 +2160,7 @@ pub async fn extract_session_inner(
             // default, or one this folder already wears. Never a new category,
             // and never over a category the person chose by hand.
             if !partial {
-                let mut allowed: Vec<String> =
-                    crate::store::DEFAULT_CATEGORIES.iter().map(|c| c.to_string()).collect();
-                let used =
-                    state.store.lock().await.session_categories_in(folder).unwrap_or_default();
-                for u in used {
-                    if !allowed.contains(&u) {
-                        allowed.push(u);
-                    }
-                }
+                let allowed = guessable_categories(&*state.store.lock().await, folder);
                 // The categories the ideas carry, not the tags themselves: an
                 // idea's tag is its subject, and only some subjects collapse to
                 // a category the person could have given. See `best_category`.
@@ -2206,6 +2496,14 @@ pub async fn drain_pending_in(app: &tauri::AppHandle, state: &AppState, folder: 
     }
     let _ = app.emit("ideas:changed", ());
     release_model_if_asked(state).await;
+
+    // The drain changed what is in the pool. Re-check the ideas it touched
+    // against the rest in the background, after the read itself is done.
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = handle.state::<AppState>();
+        sweep_engine(&handle, &state, false, 30, None).await;
+    });
 }
 
 /// Stop a running digest now. The conversation being read goes back to
@@ -2403,8 +2701,10 @@ async fn reconcile_and_save(
     extraction: &crate::extract::Extraction,
     provider: &str,
     model: &str,
-    partial: bool,
 ) -> Result<(), String> {
+    // Every idea, including ones an edit or a model change left vectorless.
+    backfill_embeddings(state).await;
+
     // Embed every claim in one batch, off the async runtime — ONNX inference is
     // blocking work and would otherwise stall the chat stream.
     let claims: Vec<String> = extraction.ideas.iter().map(|i| i.raw.claim.clone()).collect();
@@ -2415,50 +2715,165 @@ async fn reconcile_and_save(
         guard.as_ref().ok_or("no extraction model selected")?.provider.clone()
     };
 
-    // Held once for the whole extraction instead of being re-read and
-    // unpacked for every idea. Decisions below fold new and rewritten ideas
-    // back in, so later ideas in this same session still compare against them.
-    let mut existing =
-        state.store.lock().await.ideas_with_embeddings().map_err(|e| e.to_string())?;
+    // Held once for the whole extraction instead of being re-read and unpacked
+    // for every idea. Decisions below fold new and rewritten ideas back in, so
+    // later ideas in this same session still compare against them.
+    let mut pool = state.store.lock().await.engine_pool(None).map_err(|e| e.to_string())?;
 
     for (idea, vector) in extraction.ideas.iter().zip(vectors) {
         // The same idea said again — same claim or same name — joins the one
         // already there, with no model asked. Otherwise a repeat depends on
-        // the embedder and the adjudicator both agreeing, and a second node
-        // for one thought is what the map showed when they did not.
+        // the two judges both agreeing, and a second node for one thought is
+        // what the map showed when they did not.
         let same = state
             .store
             .lock()
             .await
             .same_idea(&idea.raw.claim, &idea.raw.title)
             .map_err(|e| e.to_string())?;
+
+        // The engine only runs for an idea with a vector and enough words to
+        // be a claim; a fragment or a vectorless idea stays separate.
+        let mut outcome = reconcile::Outcome::default();
         let decision = match (&vector, same) {
             (_, Some(idea_id)) => reconcile::Decision::Attach { idea_id, confidence: 1.0 },
-            (Some(vector), None) => {
-                let candidates = reconcile::shortlist(vector, &existing);
-                reconcile::decide(adjudicator.as_ref(), &idea.raw.claim, &candidates)
-                    .await
-                    .unwrap_or_else(|e| {
-                        // A failed adjudication must not merge anything. Keeping
-                        // the idea separate is the safe direction — see the
-                        // over-merging rule.
-                        tracing::warn!(error = %e, "adjudication failed; keeping idea separate");
-                        reconcile::Decision::New { related: Vec::new() }
-                    })
+            (Some(vector), None) if !reconcile::is_fragment(&idea.raw.claim) => {
+                let candidates = reconcile::recall::recall(
+                    &idea.raw.claim,
+                    vector,
+                    &pool,
+                    chrono::Utc::now(),
+                    // A new idea has no settled pairs yet; nothing to skip.
+                    &|_| false,
+                );
+                let nli = {
+                    let mut guard = nli_ready(state).await;
+                    match guard.as_mut() {
+                        Some(g) => nli_votes(g, &idea.raw.claim, &candidates),
+                        None => vec![None; candidates.len()],
+                    }
+                };
+                let judged =
+                    reconcile::judge(adjudicator.as_ref(), &idea.raw.claim, &candidates, &nli)
+                        .await;
+                outcome = reconcile::outcome(&judged);
+                outcome.primary.clone()
             }
             // No vectors, so nothing to shortlist against: kept separate, the
             // same safe direction, and merged by the desktop at sync.
-            (None, None) => reconcile::Decision::New { related: Vec::new() },
+            _ => reconcile::Decision::New { related: Vec::new() },
         };
 
-        if !matches!(decision, reconcile::Decision::New { .. }) {
-            tracing::info!(?decision, claim = %idea.raw.claim, "reconciled");
+        if !matches!(decision, reconcile::Decision::New { .. })
+            || !outcome.contradictions.is_empty()
+            || !outcome.walkbacks.is_empty()
+            || !outcome.reviews.is_empty()
+        {
+            tracing::info!(
+                claim = %idea.raw.claim,
+                ?decision,
+                contradictions = outcome.contradictions.len(),
+                walkbacks = outcome.walkbacks.len(),
+                reviews = outcome.reviews.len(),
+                "reconciled"
+            );
         }
 
         let mut store = state.store.lock().await;
         let idea_id = store
             .apply_decision(session_id, idea, &decision, provider, model)
             .map_err(|e| e.to_string())?;
+
+        // An attach or rewrite is recorded so it can be taken apart again. The
+        // exact-match shortcut landed on a node the same way, so it is recorded
+        // too; only it carries no vote of its own.
+        let recorded = match (same, &decision) {
+            (Some(_), _) => Some(("duplicate", 1.0, "[]".to_string(), None)),
+            (None, reconcile::Decision::Attach { confidence, .. }) => Some((
+                "duplicate",
+                *confidence,
+                outcome.merge_votes.clone().unwrap_or_else(|| "[]".to_string()),
+                None,
+            )),
+            (None, reconcile::Decision::Rewrite { confidence, .. }) => Some((
+                "refines",
+                *confidence,
+                outcome.merge_votes.clone().unwrap_or_else(|| "[]".to_string()),
+                store.last_revision_id(idea_id).map_err(|e| e.to_string())?,
+            )),
+            _ => None,
+        };
+        if let Some((verdict, confidence, votes, revision_id)) = recorded {
+            let evidence = store.last_evidence_id(idea_id).map_err(|e| e.to_string())?;
+            store
+                .record_attach(
+                    idea_id,
+                    &idea.raw.claim,
+                    &idea.raw.title,
+                    &idea.raw.tag,
+                    evidence,
+                    revision_id,
+                    verdict,
+                    confidence,
+                    &votes,
+                )
+                .map_err(|e| e.to_string())?;
+        }
+
+        for (other, confidence, reason) in &outcome.contradictions {
+            if *other == idea_id {
+                continue;
+            }
+            store
+                .record_relation(idea_id, *other, "contradicts", *confidence, reason.as_deref())
+                .map_err(|e| e.to_string())?;
+        }
+
+        for (other, confidence, reason) in &outcome.walkbacks {
+            if *other == idea_id {
+                continue;
+            }
+            let reasoning = format!(
+                "{}{}",
+                reconcile::WALKBACK_MARK,
+                reason.as_deref().unwrap_or("softened an earlier claim")
+            );
+            store
+                .record_relation(idea_id, *other, "related", *confidence, Some(&reasoning))
+                .map_err(|e| e.to_string())?;
+        }
+
+        for (other, verdict, confidence, reason, merged_claim, votes) in &outcome.reviews {
+            if *other == idea_id {
+                continue;
+            }
+            let kind = match verdict {
+                reconcile::Verdict::Duplicate => "duplicate",
+                reconcile::Verdict::Refines => "refines",
+                reconcile::Verdict::Contradicts => "contradicts",
+                reconcile::Verdict::Walkback => continue,
+                reconcile::Verdict::Distinct => continue,
+            };
+            store
+                .queue_review(
+                    idea_id,
+                    *other,
+                    kind,
+                    *confidence,
+                    reason.as_deref(),
+                    merged_claim.as_deref(),
+                    votes,
+                )
+                .map_err(|e| e.to_string())?;
+        }
+
+        // Only a brand-new idea was compared against the rest; an attach or
+        // rewrite landed on an existing idea that was never itself re-checked.
+        if matches!(decision, reconcile::Decision::New { .. }) {
+            store
+                .mark_engine_checked(idea_id, reconcile::ENGINE_VERSION)
+                .map_err(|e| e.to_string())?;
+        }
 
         // A rewritten claim needs a fresh vector; a new one needs its first.
         match &decision {
@@ -2470,16 +2885,28 @@ async fn reconcile_and_save(
                 if let Some(e) = guard.as_mut() {
                     if let Ok(v) = e.embed_one(&claim) {
                         let _ = state.store.lock().await.set_embedding(idea_id, &v);
-                        existing.retain(|(id, _, _)| *id != idea_id);
-                        existing.push((idea_id, claim.clone(), v));
+                        pool.retain(|p| p.id != idea_id);
+                        pool.push(PoolIdea {
+                            id: idea_id,
+                            claim,
+                            title: idea.raw.title.clone(),
+                            created_at: chrono::Utc::now().to_rfc3339(),
+                            vec: v,
+                        });
                     }
                 }
             }
             _ => {
                 if let Some(vector) = &vector {
                     store.set_embedding(idea_id, vector).map_err(|e| e.to_string())?;
-                    existing.retain(|(id, _, _)| *id != idea_id);
-                    existing.push((idea_id, idea.raw.claim.clone(), vector.clone()));
+                    pool.retain(|p| p.id != idea_id);
+                    pool.push(PoolIdea {
+                        id: idea_id,
+                        claim: idea.raw.claim.clone(),
+                        title: idea.raw.title.clone(),
+                        created_at: chrono::Utc::now().to_rfc3339(),
+                        vec: vector.clone(),
+                    });
                 }
             }
         }
@@ -2487,12 +2914,7 @@ async fn reconcile_and_save(
 
     // Rejected ideas are recorded separately: the drop rate is only honest if
     // the failures are kept.
-    state
-        .store
-        .lock()
-        .await
-        .save_rejections(session_id, extraction, partial)
-        .map_err(|e| e.to_string())?;
+    state.store.lock().await.save_rejections(session_id, extraction).map_err(|e| e.to_string())?;
 
     if !*state.stop_drain.lock().await {
         condense_replies(state, session_id, adjudicator.as_ref(), model).await;
@@ -2536,6 +2958,115 @@ async fn claim_vectors(
 ) -> Result<Vec<Option<Vec<f32>>>, String> {
     Ok(vec![None; claims.len()])
 }
+
+/// The NLI judge, loaded if it is not yet.
+///
+/// On a load failure the guard comes back still `None` and a warning is logged;
+/// callers then run with only the language model, and the policy never
+/// auto-applies anything. The phone's `Nli` stub always fails this way.
+async fn nli_ready(
+    state: &AppState,
+) -> Option<tokio::sync::MutexGuard<'_, Option<crate::embed::nli::Nli>>> {
+    let mut guard = state.nli.lock().await;
+    if guard.is_none() {
+        let cache = state.embed_cache_dir.clone();
+        let loaded =
+            tauri::async_runtime::spawn_blocking(move || crate::embed::nli::Nli::load(&cache))
+                .await;
+        match loaded {
+            Ok(Ok(model)) => *guard = Some(model),
+            Ok(Err(e)) => {
+                tracing::warn!(error = %e, "could not load the NLI judge; one judge only")
+            }
+            Err(e) => tracing::warn!(error = %e, "NLI load task failed; one judge only"),
+        }
+    }
+    Some(guard)
+}
+
+/// One NLI vote per candidate, `None` where the local judge is absent or fails.
+///
+/// Both directions are scored — premise and hypothesis swapped — because NLI is
+/// directional. On a scoring failure the whole batch is `None`, the same as no
+/// judge at all.
+fn nli_votes(
+    nli: &mut Option<crate::embed::nli::Nli>,
+    new_claim: &str,
+    candidates: &[reconcile::Candidate],
+) -> Vec<Option<reconcile::policy::Vote>> {
+    let Some(model) = nli.as_mut() else {
+        return vec![None; candidates.len()];
+    };
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let mut pairs: Vec<(String, String)> = Vec::with_capacity(candidates.len() * 2);
+    for cand in candidates {
+        pairs.push((cand.claim.clone(), new_claim.to_string()));
+        pairs.push((new_claim.to_string(), cand.claim.clone()));
+    }
+    let scored = tokio::task::block_in_place(|| model.score(&pairs));
+    match scored {
+        Ok(scores) => candidates
+            .iter()
+            .enumerate()
+            .map(|(i, _)| Some(reconcile::policy::nli_vote(scores[2 * i], scores[2 * i + 1])))
+            .collect(),
+        Err(e) => {
+            tracing::warn!(error = %e, "NLI scoring failed; one judge only");
+            vec![None; candidates.len()]
+        }
+    }
+}
+
+/// Every idea needs a vector to be found: edited and reverted ideas lose theirs,
+/// and a new embedding model invalidates all of them.
+#[cfg(not(target_os = "android"))]
+async fn backfill_embeddings(state: &AppState) {
+    let missing = match state.store.lock().await.ideas_needing_embedding() {
+        Ok(m) => m,
+        Err(e) => {
+            tracing::warn!(error = %e, "could not list ideas needing embeddings");
+            return;
+        }
+    };
+    if missing.is_empty() {
+        return;
+    }
+    let mut guard = state.embedder.lock().await;
+    if guard.is_none() {
+        let cache = state.embed_cache_dir.clone();
+        match tauri::async_runtime::spawn_blocking(move || Embedder::load(&cache)).await {
+            Ok(Ok(e)) => *guard = Some(e),
+            Ok(Err(e)) => {
+                tracing::warn!(error = %e, "could not load the embedder; ideas left unembedded");
+                return;
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "embedder load task failed");
+                return;
+            }
+        }
+    }
+    let embedder = guard.as_mut().expect("just loaded");
+    for chunk in missing.chunks(64) {
+        let claims: Vec<String> = chunk.iter().map(|(_, c)| c.clone()).collect();
+        let vectors = match embedder.embed(&claims) {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(error = %e, "could not embed claims");
+                break;
+            }
+        };
+        for ((id, _), vec) in chunk.iter().zip(vectors) {
+            let _ = state.store.lock().await.set_embedding(*id, &vec);
+        }
+    }
+}
+
+/// The phone never embeds; ideas are embedded on the desktop at sync.
+#[cfg(target_os = "android")]
+async fn backfill_embeddings(_state: &AppState) {}
 
 /// Work out where the paragraphs go in a long turn, after the fact.
 ///
@@ -2615,6 +3146,288 @@ pub async fn unresolve_relation(
 ) -> Result<(), String> {
     state.store.lock().await.unresolve_relation(relation_id).map_err(|e| e.to_string())?;
     let _ = app.emit("ideas:changed", ());
+    Ok(())
+}
+
+/// Re-check saved ideas against the rest with the current engine. Never merges
+/// two saved nodes by itself: a match that both judges agree on is queued for
+/// review all the same. Agreed contradictions are linked (a link is cheap to
+/// settle and changes no idea).
+pub async fn sweep_engine(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    all: bool,
+    limit: i64,
+    folder: Option<i64>,
+) {
+    {
+        let mut busy = state.engine_busy.lock().await;
+        if *busy {
+            return;
+        }
+        *busy = true;
+    }
+    // Reset on every path out of the sweep, including the early returns.
+    sweep_engine_inner(app, state, all, limit, folder).await;
+    *state.engine_busy.lock().await = false;
+}
+
+async fn sweep_engine_inner(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    all: bool,
+    limit: i64,
+    folder: Option<i64>,
+) {
+    backfill_embeddings(state).await;
+
+    let since = if all {
+        "0000".to_string()
+    } else {
+        (chrono::Utc::now() - chrono::Duration::days(14)).to_rfc3339()
+    };
+    let ids = match state.store.lock().await.ideas_for_sweep(
+        reconcile::ENGINE_VERSION,
+        &since,
+        limit,
+        folder,
+        all,
+    ) {
+        Ok(ids) => ids,
+        Err(e) => {
+            tracing::warn!(error = %e, "could not list ideas for the engine sweep");
+            return;
+        }
+    };
+    if ids.is_empty() {
+        return;
+    }
+
+    let adjudicator = {
+        let guard = state.extractor.lock().await;
+        match guard.as_ref() {
+            Some(e) => e.provider.clone(),
+            None => return,
+        }
+    };
+
+    let pool = match state.store.lock().await.engine_pool(folder) {
+        Ok(p) => p,
+        Err(e) => {
+            tracing::warn!(error = %e, "could not read the engine pool for the sweep");
+            return;
+        }
+    };
+
+    let (mut checked, mut linked, mut queued) = (0usize, 0usize, 0usize);
+
+    for id in ids {
+        if *state.stop_drain.lock().await {
+            break;
+        }
+        let Some(entry) = pool.iter().find(|p| p.id == id) else {
+            continue;
+        };
+        let claim = entry.claim.clone();
+        let vector = entry.vec.clone();
+
+        if reconcile::is_fragment(&claim) {
+            let _ = state.store.lock().await.mark_engine_checked(id, reconcile::ENGINE_VERSION);
+            checked += 1;
+            continue;
+        }
+
+        // The recall skips the idea itself; pairs a person already settled are
+        // dropped afterward, under one lock.
+        let candidates =
+            reconcile::recall::recall(&claim, &vector, &pool, chrono::Utc::now(), &|other| {
+                other == id
+            });
+        let candidates: Vec<reconcile::Candidate> = {
+            let store = state.store.lock().await;
+            candidates
+                .into_iter()
+                .filter(|c| !store.pair_settled(id, c.idea_id).unwrap_or(false))
+                .collect()
+        };
+        if candidates.is_empty() {
+            let _ = state.store.lock().await.mark_engine_checked(id, reconcile::ENGINE_VERSION);
+            checked += 1;
+            continue;
+        }
+
+        let nli = {
+            let mut guard = nli_ready(state).await;
+            match guard.as_mut() {
+                Some(g) => nli_votes(g, &claim, &candidates),
+                None => vec![None; candidates.len()],
+            }
+        };
+        let judged = reconcile::judge(adjudicator.as_ref(), &claim, &candidates, &nli).await;
+        let outcome = reconcile::outcome(&judged);
+
+        let mut store = state.store.lock().await;
+        for (other, confidence, reason) in &outcome.contradictions {
+            if *other == id {
+                continue;
+            }
+            if store
+                .record_relation(id, *other, "contradicts", *confidence, reason.as_deref())
+                .is_ok()
+            {
+                linked += 1;
+            }
+        }
+        for (other, confidence, reason) in &outcome.walkbacks {
+            if *other == id {
+                continue;
+            }
+            let reasoning = format!(
+                "{}{}",
+                reconcile::WALKBACK_MARK,
+                reason.as_deref().unwrap_or("softened an earlier claim")
+            );
+            if store.record_relation(id, *other, "related", *confidence, Some(&reasoning)).is_ok() {
+                linked += 1;
+            }
+        }
+        if let reconcile::Decision::Attach { idea_id, confidence }
+        | reconcile::Decision::Rewrite { idea_id, confidence, .. } = &outcome.primary
+        {
+            if *idea_id != id {
+                let (verdict, merged) = match &outcome.primary {
+                    reconcile::Decision::Rewrite { new_claim, .. } => {
+                        ("refines", Some(new_claim.as_str()))
+                    }
+                    _ => ("duplicate", None),
+                };
+                let votes = outcome.merge_votes.as_deref().unwrap_or("[]");
+                if store
+                    .queue_review(id, *idea_id, verdict, *confidence, None, merged, votes)
+                    .is_ok()
+                {
+                    queued += 1;
+                }
+            }
+        }
+        for (other, verdict, confidence, reason, merged_claim, votes) in &outcome.reviews {
+            if *other == id {
+                continue;
+            }
+            let kind = match verdict {
+                reconcile::Verdict::Duplicate => "duplicate",
+                reconcile::Verdict::Refines => "refines",
+                reconcile::Verdict::Contradicts => "contradicts",
+                reconcile::Verdict::Walkback => continue,
+                reconcile::Verdict::Distinct => continue,
+            };
+            if store
+                .queue_review(
+                    id,
+                    *other,
+                    kind,
+                    *confidence,
+                    reason.as_deref(),
+                    merged_claim.as_deref(),
+                    votes,
+                )
+                .is_ok()
+            {
+                queued += 1;
+            }
+        }
+        let _ = store.mark_engine_checked(id, reconcile::ENGINE_VERSION);
+        checked += 1;
+    }
+
+    if linked > 0 || queued > 0 {
+        let _ = app.emit("ideas:changed", ());
+        let _ = app.emit("review:changed", ());
+    }
+    tracing::info!(checked, linked, queued, "engine sweep");
+}
+
+/// Open review items, newest first, for the human queue.
+#[tauri::command]
+pub async fn list_review(state: State<'_, AppState>) -> Result<Vec<ReviewItem>, String> {
+    state.store.lock().await.list_review().map_err(|e| e.to_string())
+}
+
+/// Settle one review: accepted pairs merge or link, rejected pairs stay apart.
+#[tauri::command]
+pub async fn decide_review(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: i64,
+    accept: bool,
+) -> Result<(), String> {
+    let mut store = state.store.lock().await;
+    let accepted = store.decide_review(id, accept).map_err(|e| e.to_string())?;
+    if let Some((a, b, kind, merged_claim)) = accepted {
+        match kind.as_str() {
+            "contradicts" => {
+                store.record_relation(a, b, "contradicts", 1.0, None).map_err(|e| e.to_string())?;
+            }
+            "duplicate" | "refines" => {
+                let (kept, absorbed) = if a < b { (a, b) } else { (b, a) };
+                let new_claim = if kind == "refines" { merged_claim.as_deref() } else { None };
+                store
+                    .merge_ideas(kept, absorbed, new_claim, &kind, 1.0, "[]")
+                    .map_err(|e| e.to_string())?;
+            }
+            _ => {}
+        }
+    }
+    drop(store);
+    let _ = app.emit("ideas:changed", ());
+    let _ = app.emit("review:changed", ());
+    Ok(())
+}
+
+/// Merges that can still be undone, newest first.
+#[tauri::command]
+pub async fn list_merges(state: State<'_, AppState>, limit: i64) -> Result<Vec<MergeItem>, String> {
+    state.store.lock().await.list_merges(limit).map_err(|e| e.to_string())
+}
+
+/// Take a merge apart and re-embed what comes back, so it can be found again.
+#[tauri::command]
+pub async fn undo_merge(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: i64,
+) -> Result<i64, String> {
+    let restored = {
+        let mut store = state.store.lock().await;
+        store.undo_merge(id).map_err(|e| e.to_string())?
+    };
+    // Best effort: a restored idea that cannot be embedded is still restored.
+    if let Ok((claim, _)) = state.store.lock().await.idea_claim(restored) {
+        if let Some(mut guard) = embedder_ready(&state).await {
+            if let Some(e) = guard.as_mut() {
+                if let Ok(v) = e.embed_one(&claim) {
+                    let _ = state.store.lock().await.set_embedding(restored, &v);
+                }
+            }
+        }
+    }
+    let _ = app.emit("ideas:changed", ());
+    Ok(restored)
+}
+
+/// Re-check saved ideas with the current engine, in the background.
+#[tauri::command]
+pub async fn engine_sweep(
+    app: tauri::AppHandle,
+    _state: State<'_, AppState>,
+    all: bool,
+    folder: Option<i64>,
+) -> Result<(), String> {
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = handle.state::<AppState>();
+        sweep_engine(&handle, &state, all, if all { 100000 } else { 200 }, folder).await;
+    });
     Ok(())
 }
 
@@ -2993,7 +3806,7 @@ pub async fn set_engine_flavour(state: State<'_, AppState>, flavour: String) -> 
     }
     let data_dir = state.data_dir.clone();
     let embedded = crate::llm::embedded::Embedded::new(&data_dir);
-    if !embedded.installed_flavours().iter().any(|f| *f == flavour) {
+    if !embedded.installed_flavours().contains(&flavour) {
         return Err(format!("the {flavour} engine is not installed"));
     }
     state.embedded.lock().await.stop().map_err(|e| e.to_string())?;
@@ -3169,6 +3982,12 @@ pub async fn speak(state: State<'_, AppState>, text: String) -> Result<(), Strin
     tauri::async_runtime::spawn_blocking(move || voices.speak(&text, 1.0, &id))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// Silence the downloaded voice mid-sentence.
+#[tauri::command]
+pub fn stop_speech() {
+    crate::tts::stop();
 }
 
 /// Load the downloaded voice ahead of the first sentence, when a call starts.
@@ -3370,7 +4189,12 @@ async fn book_recall(
         let mut guard = embedder_ready(state).await?;
         guard.as_mut()?.embed_one(query).ok()?
     };
-    Some(crate::embed::nearest(&q, &pool, 0.3, 8).into_iter().map(|(id, _)| id).collect())
+    Some(
+        crate::embed::nearest(&q, &pool, RECALL_MIN_SCORE, 8)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect(),
+    )
 }
 
 #[derive(Clone, Serialize)]
@@ -3970,6 +4794,13 @@ pub async fn ask_send(
     if question.is_empty() {
         return Err("nothing asked".into());
     }
+    // The local model shares one GPU, so an ask during a digest starves it; wait for the digest to finish.
+    loop {
+        if state.progress.lock().await.running.is_none() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
     let (provider, model) = {
         let active = state.active.lock().await;
         let a = active.as_ref().ok_or("no model selected yet")?;
@@ -4560,6 +5391,145 @@ pub async fn set_session_category(
     Ok(())
 }
 
+/// The kinds a category can sit under, and the categories the person added
+/// with theirs — what the picker needs to add one.
+#[derive(Serialize)]
+pub struct CategoryKinds {
+    pub kinds: Vec<(String, String)>,
+    pub custom: Vec<CategoryMeta>,
+    /// The defaults, each with its fixed kind and line.
+    pub defaults: Vec<CategoryMeta>,
+    /// Defaults the person hid.
+    pub hidden: Vec<String>,
+    /// How many conversations wear each category.
+    pub usage: Vec<(String, i64)>,
+}
+
+#[tauri::command]
+pub async fn category_kinds(state: State<'_, AppState>) -> Result<CategoryKinds, String> {
+    let store = state.store.lock().await;
+    let custom = store.category_meta().map_err(|e| e.to_string())?;
+    let hidden = store.hidden_categories().map_err(|e| e.to_string())?;
+    let usage = store.category_usage().map_err(|e| e.to_string())?;
+    let kinds =
+        crate::store::CATEGORY_KINDS.iter().map(|(k, h)| (k.to_string(), h.to_string())).collect();
+    let defaults = crate::store::DEFAULT_CATEGORIES
+        .iter()
+        .map(|(n, k, h)| CategoryMeta {
+            name: n.to_string(),
+            kind: k.to_string(),
+            hint: h.to_string(),
+        })
+        .collect();
+    Ok(CategoryKinds { kinds, custom, defaults, hidden, usage })
+}
+
+/// Rename a category the person added, on every conversation wearing it.
+#[tauri::command]
+pub async fn rename_category(
+    state: State<'_, AppState>,
+    from: String,
+    to: String,
+) -> Result<usize, String> {
+    let one = |w: &str| w.split_whitespace().next().unwrap_or_default().to_lowercase();
+    state.store.lock().await.rename_category(&one(&from), &one(&to)).map_err(|e| e.to_string())
+}
+
+/// Delete a category from every conversation; a default is hidden instead.
+#[tauri::command]
+pub async fn delete_category(state: State<'_, AppState>, name: String) -> Result<usize, String> {
+    let name = name.split_whitespace().next().unwrap_or_default().to_lowercase();
+    state.store.lock().await.delete_category(&name).map_err(|e| e.to_string())
+}
+
+/// Bring every hidden default back.
+#[tauri::command]
+pub async fn reset_default_categories(state: State<'_, AppState>) -> Result<(), String> {
+    state.store.lock().await.reset_hidden_categories().map_err(|e| e.to_string())
+}
+
+/// Say which kind a category the person added sits under, and what it holds,
+/// so the app's guesses can choose it as well as a default.
+#[tauri::command]
+pub async fn set_category_meta(
+    state: State<'_, AppState>,
+    name: String,
+    kind: String,
+    hint: String,
+) -> Result<(), String> {
+    let name = name.split_whitespace().next().unwrap_or_default().to_lowercase();
+    let kind = kind.trim().to_lowercase();
+    if name.is_empty() || !crate::store::CATEGORY_KINDS.iter().any(|(k, _)| *k == kind) {
+        return Err("a category needs a name and one of the kinds".into());
+    }
+    state.store.lock().await.set_category_meta(&name, &kind, &hint).map_err(|e| e.to_string())
+}
+
+/// What the model makes of a category the person is about to add.
+#[derive(Debug, Default, Serialize, PartialEq)]
+pub struct CategorySuggestion {
+    pub kind: Option<String>,
+    pub hint: Option<String>,
+    /// The name is a subject, not something a person does in a conversation.
+    pub topic: bool,
+    /// A category already there that covers the same talks.
+    pub close: Option<String>,
+}
+
+/// Ask the model which kind a new category sits under, a line for what it
+/// holds, and whether it is really a subject or a near-copy of one already
+/// there. Only advice for the picker: with no model, nothing is suggested.
+#[tauri::command]
+pub async fn suggest_category_meta(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<CategorySuggestion, String> {
+    let (provider, model) = {
+        let active = state.active.lock().await;
+        let Some(a) = active.as_ref() else { return Ok(CategorySuggestion::default()) };
+        (a.provider.clone(), a.model.clone())
+    };
+    let name = name.split_whitespace().next().unwrap_or_default().to_lowercase();
+    if name.is_empty() {
+        return Ok(CategorySuggestion::default());
+    }
+    let folder = *state.current_folder.lock().await;
+    let (allowed, custom) = {
+        let store = state.store.lock().await;
+        (guessable_categories(&store, Some(folder)), store.category_meta().unwrap_or_default())
+    };
+    let menu = category_menu(&allowed, &custom);
+    let request = crate::llm::ChatRequest {
+        model,
+        messages: vec![Message { role: Role::User, content: format!("New category: {name}") }],
+        system: Some(format!(
+            "The person is adding a category for sorting their conversations. A category \
+             names what the person is DOING in a conversation, never its subject. \
+             Return JSON only, on one line: \
+             {{\"kind\":\"...\",\"hint\":\"...\",\"topic\":\"yes|no\",\"close\":\"...\"}}. \
+             kind: the ONE kind below it belongs under. hint: under 10 words saying which \
+             conversations go in it. topic: yes if the name is a subject (like health, \
+             money, politics) rather than an activity. close: the one existing category \
+             below that already holds the same conversations, or empty.\n{menu}"
+        )),
+        reasoning: false,
+    };
+    let reply = provider.chat_stream(&request, &|_, _| {}).await.map_err(|e| e.to_string())?;
+    Ok(parse_category_suggestion(&reply, &name, &allowed))
+}
+
+fn parse_category_suggestion(reply: &str, name: &str, allowed: &[String]) -> CategorySuggestion {
+    let field = |key: &str| json_field(reply, key);
+    CategorySuggestion {
+        kind: field("kind")
+            .map(|k| k.to_lowercase())
+            .filter(|k| crate::store::CATEGORY_KINDS.iter().any(|(n, _)| n == k)),
+        hint: field("hint"),
+        topic: field("topic").is_some_and(|t| t.eq_ignore_ascii_case("yes")),
+        close: field("close").and_then(|c| sanitize_category(c, allowed)).filter(|c| c != name),
+    }
+}
+
 /// Run one export command the Make tab's model wrote, by hand.
 ///
 /// The directive loop runs inside `compose_send`, but a failed run should not
@@ -4699,6 +5669,45 @@ pub async fn set_current_folder(
     let _ = app.emit("settings:changed", settings);
     *state.current_folder.lock().await = folder_id;
     Ok(())
+}
+
+/// A folder holding ideas the live conversation recalled that the folder it
+/// would be filed into does not. `count` is how many distinct ideas.
+#[derive(Debug, Serialize)]
+pub struct ForeignReference {
+    pub folder_id: i64,
+    pub name: String,
+    pub count: i64,
+}
+
+/// Folders whose ideas the live conversation recalled but the one it is about
+/// to be filed into does not hold.
+///
+/// Checked before filing: a conversation begun in one folder and carried on in
+/// another still points back at the first, and filing it in the second would
+/// leave those connections behind. The window asks whether to switch instead.
+#[tauri::command]
+pub async fn foreign_recall_folders(
+    state: State<'_, AppState>,
+    folder: i64,
+) -> Result<Vec<ForeignReference>, String> {
+    let (uid, since) = {
+        let session = state.session.lock().await;
+        match session.as_ref() {
+            Some(s) => (s.uid.clone(), s.started_at.to_rfc3339()),
+            None => return Ok(Vec::new()),
+        }
+    };
+    let rows = state
+        .store
+        .lock()
+        .await
+        .recalls_elsewhere(&uid, &since, folder)
+        .map_err(|e| e.to_string())?;
+    Ok(rows
+        .into_iter()
+        .map(|(folder_id, name, count)| ForeignReference { folder_id, name, count })
+        .collect())
 }
 
 /// Move a conversation, and the ideas it produced, to another folder.
@@ -5521,158 +6530,6 @@ pub async fn export_composed_file(
     })
 }
 
-/// The long-form argument about an idea, generated on first open and kept.
-#[tauri::command]
-pub async fn idea_deep_dive(
-    state: State<'_, AppState>,
-    idea_id: i64,
-    regenerate: bool,
-    // `cached_only`: return what is stored and nothing else. Opening an idea
-    // asks with this set — the button that used to offer to write one is
-    // gone, and an open that quietly spent a model call would be a worse
-    // version of that button rather than the absence of it.
-    cached_only: Option<bool>,
-) -> Result<String, String> {
-    if !regenerate {
-        if let Ok(Some(cached)) = state.store.lock().await.deep_dive(idea_id) {
-            return Ok(cached);
-        }
-        if cached_only.unwrap_or(false) {
-            return Ok(String::new());
-        }
-    }
-
-    let (model, label) = {
-        let guard = state.extractor.lock().await;
-        let e = guard.as_ref().ok_or("no extraction model selected")?;
-        (e.provider.clone(), e.model.clone())
-    };
-
-    let (claim, strong, weak, quotes) =
-        state.store.lock().await.idea_context(idea_id).map_err(|e| e.to_string())?;
-
-    let text = crate::extract::deepen::run(model.as_ref(), &claim, &strong, &weak, &quotes)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    let _ = state.store.lock().await.set_deep_dive(idea_id, &text, &label);
-    Ok(text)
-}
-
-// ------------------------------------------------ answering the AI's notes
-
-/// Record a reply to one of the AI's notes on an idea.
-///
-/// Saved first and read back second, as two separate commands. Digesting costs
-/// a model call, and on a local model that is a wait measured in tens of
-/// seconds — an answer that vanished because the machine was busy would be the
-/// worst thing this could do to somebody who had just written one.
-#[tauri::command]
-pub async fn answer_dispute(
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-    idea_id: i64,
-    challenge: String,
-    answer: String,
-) -> Result<i64, String> {
-    let answer = answer.trim().to_string();
-    if answer.is_empty() {
-        return Err("nothing was written".into());
-    }
-    let id = state
-        .store
-        .lock()
-        .await
-        .add_dispute_answer(idea_id, challenge.trim(), &answer)
-        .map_err(|e| e.to_string())?;
-    let _ = app.emit("ideas:changed", ());
-    Ok(id)
-}
-
-/// Read a saved answer back as one claim, which is what puts it on the map.
-///
-/// Until this succeeds the answer is recorded and readable in the idea's file
-/// but has no moon: a dot with no name beside a node is furniture, not
-/// information.
-#[tauri::command]
-pub async fn digest_dispute_answer(
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-    answer_id: i64,
-) -> Result<String, String> {
-    let (model, _label) = {
-        let guard = state.extractor.lock().await;
-        let e = guard.as_ref().ok_or("no extraction model selected")?;
-        (e.provider.clone(), e.model.clone())
-    };
-
-    let (idea_id, challenge, answer) =
-        state.store.lock().await.dispute_answer(answer_id).map_err(|e| e.to_string())?;
-    let (claim, _, _, _) =
-        state.store.lock().await.idea_context(idea_id).map_err(|e| e.to_string())?;
-
-    let read = crate::extract::answer::run(model.as_ref(), &claim, &challenge, &answer)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    if read.claim.is_empty() {
-        return Err("the answer did not come back as a claim".into());
-    }
-
-    state
-        .store
-        .lock()
-        .await
-        .digest_dispute_answer(answer_id, &read.claim, &read.title)
-        .map_err(|e| e.to_string())?;
-    let _ = app.emit("ideas:changed", ());
-    Ok(read.claim)
-}
-
-/// Every reply recorded against one idea's notes.
-#[tauri::command]
-pub async fn dispute_answers(
-    state: State<'_, AppState>,
-    idea_id: i64,
-) -> Result<Vec<crate::store::DisputeAnswer>, String> {
-    state.store.lock().await.dispute_answers(idea_id).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub async fn delete_dispute_answer(
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-    answer_id: i64,
-) -> Result<(), String> {
-    state.store.lock().await.delete_dispute_answer(answer_id).map_err(|e| e.to_string())?;
-    let _ = app.emit("ideas:changed", ());
-    Ok(())
-}
-
-/// Save a reply to one of the AI's notes on a whole conversation.
-///
-/// No read-back and no digest: there is no single claim for the answer to hang
-/// from, so nothing appears on the map for it. It is kept with the conversation,
-/// which is where the note was raised.
-#[tauri::command]
-pub async fn answer_session_dispute(
-    state: State<'_, AppState>,
-    session_id: i64,
-    challenge: String,
-    answer: String,
-) -> Result<i64, String> {
-    let answer = answer.trim().to_string();
-    if answer.is_empty() {
-        return Err("nothing was written".into());
-    }
-    state
-        .store
-        .lock()
-        .await
-        .add_session_dispute_answer(session_id, challenge.trim(), &answer)
-        .map_err(|e| e.to_string())
-}
-
 // ------------------------------------------------------------ import
 
 /// Read a pasted conversation without committing to it.
@@ -6402,7 +7259,17 @@ mod annotation_tests {
     }
 
     fn allowed() -> Vec<String> {
-        crate::store::DEFAULT_CATEGORIES.iter().map(|c| c.to_string()).collect()
+        crate::store::default_category_names().collect()
+    }
+
+    /// A default the person hid is never guessed, until the defaults are reset.
+    #[test]
+    fn a_hidden_default_is_not_guessed() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.delete_category("dream").unwrap();
+        assert!(!guessable_categories(&store, None).contains(&"dream".to_string()));
+        store.reset_hidden_categories().unwrap();
+        assert!(guessable_categories(&store, None).contains(&"dream".to_string()));
     }
 
     /// A category the app's own guess proposes is only ever one the person
@@ -6443,14 +7310,76 @@ mod annotation_tests {
     fn the_most_carried_category_wins_over_a_more_common_subject() {
         let known = allowed();
         assert_eq!(
-            best_category(["taxes", "politics", "politics"].into_iter(), &known),
-            Some("politics".to_string())
+            best_category(["taxes", "opinion", "opinion"].into_iter(), &known),
+            Some("opinion".to_string())
         );
         assert_eq!(
-            best_category(["taxes", "taxes", "taxes", "politics"].into_iter(), &known),
-            Some("politics".to_string()),
+            best_category(["taxes", "taxes", "taxes", "opinion"].into_iter(), &known),
+            Some("opinion".to_string()),
             "the category is chosen even when a subject is said more often"
         );
+    }
+
+    /// The kind is the easier question, so it is trusted over the category: a
+    /// category from another kind, or none, falls back to the kind's first.
+    #[test]
+    fn the_kind_settles_the_category() {
+        let known = allowed();
+        let r = |k: Option<&str>, c: Option<&str>| {
+            resolve_category(k.map(Into::into), c.map(Into::into), &known, &[])
+        };
+        assert_eq!(r(Some("create"), Some("dream")), Some("dream".into()));
+        assert_eq!(
+            r(Some("Life"), Some("project")),
+            Some("personal".into()),
+            "wrong kind's category"
+        );
+        assert_eq!(r(Some("think"), None), Some("philosophy".into()), "kind alone");
+        assert_eq!(r(Some("think"), Some("money")), Some("philosophy".into()), "invented category");
+        assert_eq!(
+            r(Some("vibes"), Some("study")),
+            Some("study".into()),
+            "bad kind, good category"
+        );
+        assert_eq!(r(None, Some("money")), None);
+        assert_eq!(r(Some("vibes"), None), None);
+    }
+
+    /// A category the person added is chosen under the kind they gave it, and
+    /// shown to the model there with its hint.
+    #[test]
+    fn a_custom_category_sits_under_its_kind() {
+        let mut known = allowed();
+        known.push("journal".into());
+        let custom = vec![CategoryMeta {
+            name: "journal".into(),
+            kind: "life".into(),
+            hint: "a daily log".into(),
+        }];
+        assert_eq!(
+            resolve_category(Some("life".into()), Some("journal".into()), &known, &custom),
+            Some("journal".into())
+        );
+        let menu = category_menu(&known, &custom);
+        let life = menu.find("life:").unwrap();
+        assert!(menu[life..].contains("journal — a daily log"));
+        assert!(!menu.contains("any kind"), "nothing left without a kind");
+    }
+
+    #[test]
+    fn a_category_suggestion_is_read_and_checked() {
+        let known = allowed();
+        let s = parse_category_suggestion(
+            "{\"kind\":\"Life\",\"hint\":\"Body and doctor visits\",\"topic\":\"yes\",\"close\":\"personal\"}",
+            "health",
+            &known,
+        );
+        assert_eq!(s.kind.as_deref(), Some("life"));
+        assert_eq!(s.hint.as_deref(), Some("Body and doctor visits"));
+        assert!(s.topic);
+        assert_eq!(s.close.as_deref(), Some("personal"));
+        let s = parse_category_suggestion("{\"kind\":\"vibes\",\"close\":\"nope\"}", "x", &known);
+        assert_eq!(s, CategorySuggestion::default());
     }
 
     /// A conversation with nothing a person could have categorised is left

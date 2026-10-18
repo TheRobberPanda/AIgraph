@@ -1,22 +1,25 @@
-//! Asking the model whether two claims are the same thought.
+//! Asking the model to judge one pair of claims.
 
 use serde::Deserialize;
 
-use super::{Candidate, Verdict};
+use super::Verdict;
 use crate::llm::{IdeaExtractor, LlmError};
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct Judgement {
-    pub idea_id: i64,
+pub struct PairJudgement {
+    #[serde(default)]
+    pub subject_a: String,
+    #[serde(default)]
+    pub stance_a: String,
+    #[serde(default)]
+    pub subject_b: String,
+    #[serde(default)]
+    pub stance_b: String,
     pub verdict: Verdict,
     #[serde(default)]
     pub confidence: f32,
-    /// Required when the verdict is `refines`: the rewritten claim.
     #[serde(default)]
     pub merged_claim: Option<String>,
-    /// One sentence on what the two have to do with each other. Captured here
-    /// because this is the only moment anything knows: reconstructing it later
-    /// means a second call with less to go on.
     #[serde(default)]
     pub reason: String,
 }
@@ -24,90 +27,68 @@ pub struct Judgement {
 pub fn json_schema() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
-        "required": ["judgements"],
+        "required": [
+            "subject_a", "stance_a", "subject_b", "stance_b",
+            "verdict", "confidence", "reason"
+        ],
         "properties": {
-            "judgements": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "required": ["idea_id", "verdict", "confidence", "reason"],
-                    "properties": {
-                        "idea_id": { "type": "integer" },
-                        "verdict": {
-                            "type": "string",
-                            "enum": ["distinct", "duplicate", "refines", "contradicts"]
-                        },
-                        "confidence": { "type": "number" },
-                        "merged_claim": { "type": "string" },
-                        "reason": { "type": "string" }
-                    }
-                }
-            }
+            "subject_a": { "type": "string" },
+            "stance_a": { "type": "string" },
+            "subject_b": { "type": "string" },
+            "stance_b": { "type": "string" },
+            "verdict": {
+                "type": "string",
+                "enum": ["distinct", "duplicate", "refines", "contradicts", "walkback"]
+            },
+            "confidence": { "type": "number" },
+            "merged_claim": { "type": "string" },
+            "reason": { "type": "string" }
         }
     })
 }
 
-pub fn build(new_claim: &str, candidates: &[Candidate]) -> String {
-    let list = candidates
-        .iter()
-        .map(|c| format!("  id {}: {}", c.idea_id, c.claim))
-        .collect::<Vec<_>>()
-        .join("\n");
-
+/// `recorded` is side A, `new` is side B.
+pub fn build(recorded: &str, new: &str) -> String {
     format!(
-        r#"These are ideas recorded from conversations. A new one has just been
-extracted. Decide how it relates to the ideas already recorded.
+        r#"Two ideas from someone's recorded conversations. Decide how the NEW one relates to the RECORDED one.
 
-NEW IDEA:
-  {new_claim}
+RECORDED: {recorded}
+NEW: {new}
 
-EXISTING IDEAS:
-{list}
+First, for each, write its subject (what it is about, two to six words) and its stance (what it says about that subject, one short phrase). Ignore who says it and how: "I think X", "the speaker believes X" and "X" are the same claim. Ignore hedges, filler and tense ("gonna", "hopefully", "will").
 
-For each existing idea, return one verdict:
+Then pick one verdict:
+- "duplicate": same subject, same stance. Said again in other words, maybe more casually or from another angle, but a reader would call it the same idea. Nothing important is added or lost.
+- "refines": same subject and the same underlying stance, but NEW is narrower, more precise or qualified and does not retract anything ("Taxes are theft" then "Taxes are theft when they fund what I never agreed to"). Also give "merged_claim": one sentence stating the more developed view, in the language and wording style of RECORDED.
+- "walkback": NEW softens, qualifies or partly retracts what RECORDED asserted, because the person has thought again or is unsure ("X", then "not X exactly" / "I am not so sure about X"). Both were really said; neither replaces the other. This is not a contradiction.
+- "contradicts": same subject, and the two stances cannot both be held by one person at the same time: one asserts what the other denies, or they commit to incompatible plans ("release it for free" against "charge a monthly fee"). A change of mind counts. A softening or partial retraction is a walkback, not a contradiction. Different subjects never contradict. Two events in a story do not contradict. A fragment with no claim never contradicts anything.
+- "distinct": anything else: a different subject, or the same subject with a different point that can sit alongside it.
 
-- "distinct": a different thought. Two ideas about the same topic are still
-  distinct — sharing a subject is not the same as being the same claim.
-- "duplicate": the same claim, said again in different words. Nothing is added.
-- "refines": the new idea is a narrower or more precise version of the old one,
-  the same underlying thought better stated. Include "merged_claim": the claim
-  rewritten to reflect the more developed view, in the words already used. Use
-  this for a move towards precision, not a reversal.
-- "contradicts": both cannot be true at once.
+"confidence": 0 to 1, how sure you are of the verdict.
+"reason": ten to twenty words naming what is shared or what collides. Do not write "the user" or "the speaker".
 
-Also return "confidence" from 0 to 1.
+Both mistakes are costly. Calling two different ideas the same hides one of them; missing a real repeat or contradiction leaves the map wrong. Judge on meaning, not on shared words.
 
-Also return "reason": one sentence, ten to twenty words, on what the two have
-to do with each other — the thing someone would want to know when they see a
-line drawn between them on a map. Name what is shared or what collides, not the
-verdict: "both treat ownership as a debt owed to the owner", not "these are
-similar". Do not write "the user" or "the speaker".
-
-Judge conservatively. Marking two different thoughts as the same silently
-misrepresents the record, and the mistake may never be spotted. Leaving a
-near-duplicate separate is untidy and obvious. When unsure, answer "distinct"
-with low confidence.
-
-Return JSON: {{"judgements": [...]}} with one entry per existing idea."#
+Return only JSON: {{"subject_a": "...", "stance_a": "...", "subject_b": "...", "stance_b": "...", "verdict": "...", "confidence": 0.0, "merged_claim": "...", "reason": "..."}}"#
     )
 }
 
-#[derive(Deserialize)]
-struct Envelope {
-    #[serde(default)]
-    judgements: Vec<Judgement>,
+/// Clamp confidence into range, so a model that says 1.5 cannot outvote the rules.
+fn clamp(mut j: PairJudgement) -> PairJudgement {
+    j.confidence = j.confidence.clamp(0.0, 1.0);
+    j
 }
 
-pub fn parse(raw: &str) -> Result<Vec<Judgement>, LlmError> {
+pub fn parse(raw: &str) -> Result<PairJudgement, LlmError> {
     let text = raw.trim();
-    if let Ok(env) = serde_json::from_str::<Envelope>(text) {
-        return Ok(env.judgements);
+    if let Ok(j) = serde_json::from_str::<PairJudgement>(text) {
+        return Ok(clamp(j));
     }
     // Same leniency as extraction: salvage the object from chatty wrappers.
     if let (Some(s), Some(e)) = (text.find('{'), text.rfind('}')) {
         if e > s {
-            if let Ok(env) = serde_json::from_str::<Envelope>(&text[s..=e]) {
-                return Ok(env.judgements);
+            if let Ok(j) = serde_json::from_str::<PairJudgement>(&text[s..=e]) {
+                return Ok(clamp(j));
             }
         }
     }
@@ -115,14 +96,14 @@ pub fn parse(raw: &str) -> Result<Vec<Judgement>, LlmError> {
 }
 
 /// Ask the model. Reuses [`IdeaExtractor`] because it is the same shape of call
-/// — a structured, reasoning-free JSON task against the archived text — and
-/// because it must stay just as isolated from the user's chat context.
-pub async fn adjudicate(
-    adjudicator: &dyn IdeaExtractor,
-    new_claim: &str,
-    candidates: &[Candidate],
-) -> Result<Vec<Judgement>, LlmError> {
-    let raw = adjudicator.judge(&build(new_claim, candidates), json_schema()).await?;
+/// — a structured, reasoning-free JSON task against archived text — and because
+/// it must stay just as isolated from the user's chat context.
+pub async fn judge_pair(
+    llm: &dyn IdeaExtractor,
+    recorded: &str,
+    new: &str,
+) -> Result<PairJudgement, LlmError> {
+    let raw = llm.judge(&build(recorded, new), json_schema()).await?;
     parse(&raw)
 }
 
@@ -131,38 +112,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_judgements() {
+    fn parses_an_exact_object() {
         let out = parse(
-            r#"{"judgements":[{"idea_id":3,"verdict":"refines","confidence":0.9,
-                "merged_claim":"He acts badly in some circumstances"}]}"#,
+            r#"{"subject_a":"latency","stance_a":"is the bottleneck",
+                "subject_b":"latency","stance_b":"is the bottleneck",
+                "verdict":"duplicate","confidence":0.9,
+                "merged_claim":null,"reason":"both name latency as the bottleneck"}"#,
         )
         .unwrap();
-        assert_eq!(out[0].idea_id, 3);
-        assert_eq!(out[0].verdict, Verdict::Refines);
-        assert_eq!(out[0].merged_claim.as_deref(), Some("He acts badly in some circumstances"));
+        assert_eq!(out.verdict, Verdict::Duplicate);
+        assert_eq!(out.subject_a, "latency");
+        assert_eq!(out.confidence, 0.9);
     }
 
     #[test]
     fn salvages_from_a_chatty_wrapper() {
-        let out = parse("Sure!\n```json\n{\"judgements\":[{\"idea_id\":1,\"verdict\":\"distinct\",\"confidence\":0.2}]}\n```")
-            .unwrap();
-        assert_eq!(out[0].verdict, Verdict::Distinct);
+        let out =
+            parse("Sure!\n```json\n{\"verdict\":\"distinct\",\"confidence\":0.2}\n```").unwrap();
+        assert_eq!(out.verdict, Verdict::Distinct);
+        assert!(out.subject_a.is_empty());
     }
 
     #[test]
-    fn empty_is_valid() {
-        assert!(parse(r#"{"judgements":[]}"#).unwrap().is_empty());
+    fn confidence_clamps() {
+        let high = parse(r#"{"verdict":"duplicate","confidence":1.5}"#).unwrap();
+        let low = parse(r#"{"verdict":"duplicate","confidence":-0.2}"#).unwrap();
+        assert_eq!(high.confidence, 1.0);
+        assert_eq!(low.confidence, 0.0);
     }
 
     #[test]
-    fn the_prompt_lists_every_candidate_with_its_id() {
-        let cands = vec![
-            Candidate { idea_id: 7, claim: "a".into(), similarity: 0.9 },
-            Candidate { idea_id: 9, claim: "b".into(), similarity: 0.8 },
-        ];
-        let p = build("new", &cands);
-        assert!(p.contains("id 7: a"));
-        assert!(p.contains("id 9: b"));
-        assert!(p.contains("new"));
+    fn build_carries_both_claims() {
+        let p = build("latency is the problem", "the bottleneck is latency");
+        assert!(p.contains("latency is the problem"));
+        assert!(p.contains("the bottleneck is latency"));
+        assert!(p.contains("\"subject_a\""), "the JSON contract should be shown");
     }
 }

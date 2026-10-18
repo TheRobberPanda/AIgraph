@@ -6,6 +6,13 @@ node on a map linked to the exact sentence it came from.
 
 Stack: Tauri v2 · React 18 + TypeScript + Vite (frontend) · Rust (backend, SQLite).
 
+## Must do, every session
+
+- Reply in caveman style (terse, no filler). Code, commands, paths stay exact.
+- Claude = senior, opencode = junior. Every code change, however small: write a
+  brief, run `opencode run -m openrouter/deepseek/deepseek-v4.1-flash "<brief>"`,
+  then review the diff and run the build/tests before reporting back.
+
 ## Work fast (paid model — don't over-think)
 
 1. Locate code with `Grep`/`Glob`, never by reading files blind. Read only the
