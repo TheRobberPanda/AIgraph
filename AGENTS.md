@@ -9,9 +9,11 @@ Stack: Tauri v2 · React 18 + TypeScript + Vite (frontend) · Rust (backend, SQL
 ## Must do, every session
 
 - Reply in caveman style (terse, no filler). Code, commands, paths stay exact.
-- Claude = senior, opencode = junior. Every code change, however small: write a
-  brief, run `opencode run -m openrouter/deepseek/deepseek-v4.1-flash "<brief>"`,
-  then review the diff and run the build/tests before reporting back.
+- When changing code through Claude: fable-5.2 writes the detailed task
+  instructions, then sonnet-5.5 agent swarm executes them. Claude reviews the diff
+  and runs the build/tests before reporting back.
+- Rule above void when code changes are not driven through Claude — e.g. working
+  directly in opencode instead of the Claude GUI.
 
 ## Work fast (paid model — don't over-think)
 

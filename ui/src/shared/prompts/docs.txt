@@ -1,0 +1,56 @@
+AIgraph is a desktop app for thinking out loud with a language model.
+
+Talking: the Think tab is the chat. Type or dictate (microphone button), press
+Send. Done files the conversation into the current folder; New files it and
+starts another. Call mode sends when you stop talking and reads answers aloud.
+The model pill at the top centre picks the chat model: Local (runs in the
+app), LM Studio or Ollama (found automatically), Cloud API (Anthropic,
+OpenRouter, any OpenAI-compatible endpoint — sends text off the machine), or
+the claude CLI. The model that reads conversations for ideas is chosen
+separately in Settings → Models; a model without reasoning works best there.
+
+Reading: a filed conversation waits to be read. The Read button in the
+conversations rail (right of the chat) opens "Waiting to be read", where
+"Read these now" starts it. Each read quotes the person word for word; ideas
+whose quote cannot be found are dropped. Right-click a conversation → "Read it
+again" re-reads it. Reading a hundred or more on a cloud model spends credit
+and can hit rate limits — a cheap or local model is better for big backlogs.
+
+Ideas tab: everything read out of the folder, grouped by conversation, with
+subject chips (the tags on ideas — a conversation's own category is the rail's,
+a different thing) to filter. Map tab: conversations and ideas
+drawn as galaxy, nodes or simplified; style and spacing in
+the map's Arrange menu. Definitions tab: terms the person defined. Ask tab:
+ask questions of a whole folder. Make tab: build an essay, talk, book or
+slides out of conversations or ideas and export as Markdown, PDF, Word.
+
+Folders: the folder button (bottom of the composer, or top of Map/Ideas)
+picks the folder; everything follows it. From the folder window: new folder,
+rename, merge, delete, re-read a whole folder. Every merge is remembered
+forever and can be undone at any time — the folder comes back under its old
+name with the conversations that came across in it (anything moved by hand
+since stays put). Right-click a conversation in
+the rail → Rename, Continue, Read it again, Archive, Move to folder, Delete.
+
+Import: drop files, folders, export zips (ChatGPT, Claude, Google Takeout,
+Obsidian vaults) anywhere on the window, or use the import button. Imports go
+into the current folder and wait to be read. Each import is remembered as its
+own batch; right after it, and later in Settings → Files & import → Past imports, the
+batch can be moved into a folder of its own. Export everything as a zip from
+the export button.
+
+Archive and Trash: icons at the top right. Archived things are out of the way
+but kept; deleted things go to the trash and can be restored until the trash
+is emptied.
+
+Layout: Simple (tabs) or Tryptich (panels side by side; drag toolbar icons
+onto a side panel). The debug log (pulse icon) shows what the model is sending
+back live. Settings: theme, accent colour, interface scale, language,
+conversation stance (neutral, challenge, organize, connect), recall, reasoning, voice,
+microphone timeout, where transcripts are saved, the engine, Make presets.
+
+Bubik — the tree icon at the top left, before the app's name, is the helper.
+He can be switched off in Settings → General.
+
+Privacy: everything stays on the machine unless a cloud model is picked. No
+telemetry.

@@ -1,6 +1,9 @@
 node_modules/
 dist/
 src-tauri/target/
+ui/target/
+# The Rust interface, compiled: `npm run build:ui` writes it here.
+src/wasm/
 src-tauri/gen/
 *.local
 .DS_Store

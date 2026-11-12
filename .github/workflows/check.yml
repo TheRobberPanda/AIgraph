@@ -40,8 +40,13 @@ jobs:
         with:
           node-version: 20
           cache: npm
+      # The interface is Rust too (ui/), compiled to WASM before Vite bundles
+      # it. The CLI must match the wasm-bindgen pinned in ui/Cargo.toml.
+      - name: WASM toolchain for the interface
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo install wasm-bindgen-cli --version 0.2.130 --locked
       - run: npm ci
-      - run: npx tsc --noEmit
       - run: npm run build
       # Run cargo from src-tauri, not with --manifest-path from the root:
       # cargo reads .cargo/config.toml from the working directory up, never

@@ -1,0 +1,328 @@
+//! The places the window can show, and what each one draws.
+//!
+//! Was the `PanelKind` half of `App.tsx`: the four layouts all show the same
+//! nine things, and what differs is only where a place is put — a tab, a side
+//! panel, the middle, or a sheet over everything.
+//!
+//! A place's icon and name are properties of the place rather than of the
+//! button that reaches it, because three different bars reach the same set and
+//! they used to be able to disagree about what a place was called.
+
+use leptos::prelude::*;
+
+use crate::components::ask::Ask;
+use crate::components::bin::{Archive, Trash};
+use crate::components::boundary::Boundary;
+use crate::components::conversations_rail::ConversationsRail;
+use crate::components::definitions::Definitions;
+use crate::components::graph::Graph;
+use crate::components::ideas::Ideas;
+use crate::components::make::Make;
+use crate::icons::{
+    IconArchive, IconAsk, IconBook, IconChats, IconDefinitions, IconIdeas, IconList, IconMap,
+    IconTrash,
+};
+use crate::local::cb;
+use crate::shared::ideas::extraction_progress;
+
+use super::read_button::ReadButton;
+use super::shell::{Deep, Shell, Side};
+
+/// A `MaybeProp` from one of the shell's memos — the ported components take
+/// that older shape for a prop that may be absent.
+pub(super) fn maybe_prop<T: Clone + Send + Sync + 'static>(m: Memo<Option<T>>) -> MaybeProp<T> {
+    MaybeProp::from(m)
+}
+
+/// A place the workspace can show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Place {
+    Chat,
+    Make,
+    Conversations,
+    Map,
+    Ideas,
+    Definitions,
+    Ask,
+    Archive,
+    Trash,
+}
+
+/// The places advanced mode can show, in toolbar order.
+pub(super) const PLACES: [Place; 7] = [
+    Place::Chat,
+    Place::Make,
+    Place::Conversations,
+    Place::Map,
+    Place::Ideas,
+    Place::Definitions,
+    Place::Ask,
+];
+
+/// Also placeable, but kept in their own pair in the bar.
+pub(super) const BINS: [Place; 2] = [Place::Archive, Place::Trash];
+
+/// Classic's ribbon puts Make just above Ask.
+pub(super) const RIBBON_PLACES: [Place; 7] = [
+    Place::Chat,
+    Place::Conversations,
+    Place::Map,
+    Place::Ideas,
+    Place::Definitions,
+    Place::Make,
+    Place::Ask,
+];
+
+impl Place {
+    /// The name in the window's own words — a place is called the same thing
+    /// in every layout, so this is not translated.
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Place::Chat => "Chat",
+            Place::Make => "Make",
+            Place::Conversations => "Conversations",
+            Place::Map => "Map",
+            Place::Ideas => "Ideas",
+            Place::Definitions => "Definitions",
+            Place::Ask => "Ask",
+            Place::Archive => "Archived",
+            Place::Trash => "Trash bin",
+        }
+    }
+
+    /// The word the layout file and the hash use for it.
+    pub(super) fn slug(self) -> &'static str {
+        match self {
+            Place::Chat => "chat",
+            Place::Make => "make",
+            Place::Conversations => "conversations",
+            Place::Map => "map",
+            Place::Ideas => "ideas",
+            Place::Definitions => "definitions",
+            Place::Ask => "ask",
+            Place::Archive => "archive",
+            Place::Trash => "trash",
+        }
+    }
+
+    pub(super) fn from_slug(slug: &str) -> Option<Self> {
+        Some(match slug {
+            "chat" => Place::Chat,
+            "make" => Place::Make,
+            "conversations" => Place::Conversations,
+            "map" => Place::Map,
+            "ideas" => Place::Ideas,
+            "definitions" => Place::Definitions,
+            "ask" => Place::Ask,
+            "archive" => Place::Archive,
+            "trash" => Place::Trash,
+            _ => return None,
+        })
+    }
+
+    /// One icon per place, so it can be told apart at a glance rather than by
+    /// reading its label — the label stays too, since an icon alone is
+    /// ambiguous until it has been memorised.
+    pub(super) fn icon(self) -> AnyView {
+        match self {
+            Place::Chat => view! { <IconChats /> }.into_any(),
+            Place::Make => view! { <IconBook /> }.into_any(),
+            Place::Conversations => view! { <IconList /> }.into_any(),
+            Place::Map => view! { <IconMap /> }.into_any(),
+            Place::Ideas => view! { <IconIdeas /> }.into_any(),
+            Place::Definitions => view! { <IconDefinitions /> }.into_any(),
+            Place::Ask => view! { <IconAsk /> }.into_any(),
+            Place::Archive => view! { <IconArchive /> }.into_any(),
+            Place::Trash => view! { <IconTrash /> }.into_any(),
+        }
+    }
+}
+
+/// Draw one place. `compact` says it is going in a narrow side panel, where
+/// titles fold away.
+pub(super) fn render_place(sh: &Shell, kind: Place, compact: bool) -> AnyView {
+    let sh = sh.clone();
+    match kind {
+        // The chat itself, when a swap has moved it into a panel.
+        Place::Chat => view! { <super::chat::ChatPane sh=sh.clone() /> }.into_any(),
+        Place::Make => {
+            // `folder` is a plain value on the ported component, so the panel
+            // is rebuilt when the folder moves rather than reading it again.
+            let folder = sh.folder_id;
+            view! {
+                {move || view! { <Make folder=Some(folder.get()) compact=compact /> }}
+            }
+            .into_any()
+        }
+        Place::Conversations => view! {
+            <ConversationsRail
+                folder=maybe_prop(sh.folder_sig)
+                action=sh.read_action()
+                version=Signal::from(sh.rail_version)
+                on_continue=cb(move |id: i64| {
+                    let sh = sh.clone();
+                    leptos::task::spawn_local(async move { sh.resume(id).await });
+                })
+                open_id=maybe_prop(sh.open_id)
+                busy=Signal::from(sh.opening_now)
+                on_gone=cb(move |id: i64| sh.let_go(id))
+            />
+        }
+        .into_any(),
+        Place::Map => {
+            let folder = sh.folder_id;
+            let open_file = cb(move |(what, id): (String, i64)| {
+                sh.deep.set(Some(if what == "idea" {
+                    Deep::Idea(id)
+                } else {
+                    Deep::Conversation { id, flash: None, quote: None }
+                }));
+            });
+            view! {
+                {move || {
+                    view! {
+                        <Graph folder=Some(folder.get()) on_open_file=open_file />
+                    }
+                }}
+            }
+            .into_any()
+        }
+        Place::Ideas => view! { <Ideas folder=sh.folder_sig current=sh.resumed_id /> }.into_any(),
+        Place::Ask => {
+            let folder = sh.folder_id;
+            let local = sh.local_model;
+            view! {
+                {move || {
+                    view! { <Ask initial_folder=folder.get() local=local.get() /> }
+                }}
+            }
+            .into_any()
+        }
+        Place::Definitions => view! {
+            <Definitions
+                folder=sh.folder_sig
+                on_open_conversation=sh.open_conversation
+            />
+        }
+        .into_any(),
+        Place::Archive | Place::Trash => {
+            let digesting = sh.digesting;
+            let set_popup = sh.popup;
+            let changed = cb(move |()| {
+                leptos::task::spawn_local(async move {
+                    if let Ok(p) = extraction_progress().await {
+                        digesting.set(Some(p));
+                    }
+                });
+            });
+            let close = cb(move |()| set_popup.set(None));
+            match kind {
+                Place::Archive => view! {
+                    <Archive inline=compact on_close=close on_changed=changed />
+                }
+                .into_any(),
+                _ => {
+                    view! { <Trash inline=compact on_close=close on_changed=changed /> }.into_any()
+                }
+            }
+        }
+    }
+}
+
+/// Which place a side panel holds.
+fn place_at(sh: &Shell, side: Side) -> Place {
+    let sides = sh.sides.get();
+    match side {
+        Side::Left => sides.left,
+        Side::Right => sides.right,
+        Side::Center => Place::Chat,
+    }
+}
+
+/// A side panel: its head, its body, and the zone it accepts a drag on.
+///
+/// The three are drawn separately rather than as one block so that a drag
+/// across the window redraws only the drop zone. Rebuilding the head would
+/// restart the place inside — a map in the middle of a drag is not worth the
+/// pointer's position.
+pub(super) fn side_panel(sh: &Shell, side: Side) -> AnyView {
+    let sh2 = sh.clone();
+    let head = view! {
+        {move || {
+            let sh = sh2;
+            let kind = place_at(&sh, side);
+            view! {
+                <button class="ws-head" on:click=move |_| sh.toggle_expand(side)>
+                    {kind.icon()}
+                    {kind.name()}
+                    <span class="ws-grow" aria-hidden="true">
+                        {move || {
+                            if sh.expanded.get() == Some(side) { "Close" } else { "Open" }
+                        }}
+                    </span>
+                </button>
+            }
+        }}
+    };
+    let sh3 = sh.clone();
+    let body = view! {
+        <div class="ws-body">
+            {move || {
+                let kind = place_at(&sh3, side);
+                view! {
+                    <Boundary what=kind.name()>{render_place(&sh3, kind, true)}</Boundary>
+                }
+            }}
+        </div>
+    };
+    let sh4 = sh.clone();
+    let drop_zone = view! {
+        {move || {
+            let drag = sh4.panel_drag.get()?;
+            let hover = drag.over == Some(side);
+            Some(view! {
+                <div class=if hover { "ws-drop over" } else { "ws-drop" } aria-hidden="true">
+                    {if hover {
+                        format!("Put {} here", drag.kind.name())
+                    } else {
+                        "Drop to show here".to_string()
+                    }}
+                </div>
+            })
+        }}
+    };
+    view! { {head} {body} {drop_zone} }.into_any()
+}
+
+/// The Read button the rail's head carries, told how many here are waiting.
+///
+/// The button is rebuilt inside a reactive closure: its props are plain values
+/// — the ported component asks to be re-made rather than told — so the queue's
+/// own count has to be read where the answer is drawn.
+pub(super) fn read_action(sh: &Shell) -> Callback<usize, AnyView> {
+    let pending = sh.pending_read;
+    let busy = sh.digest_busy;
+    let running = sh.digest_running;
+    let on_open = sh.open_queue;
+    Callback::new(move |unread: usize| {
+        view! {
+            {move || view! {
+                <ReadButton
+                    folder_unread=unread
+                    pending=pending.get()
+                    busy=busy.get()
+                    running=running.get()
+                    on_open=on_open
+                />
+            }}
+        }
+        .into_any()
+    })
+}
+
+impl Shell {
+    /// The rail's action, built where the rail needs it.
+    pub(super) fn read_action(&self) -> Callback<usize, AnyView> {
+        read_action(self)
+    }
+}
