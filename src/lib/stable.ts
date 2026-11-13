@@ -11,3 +11,17 @@ export function useStable<A extends unknown[], R>(fn: (...args: A) => R): (...ar
   ref.current = fn;
   return useCallback((...args: A) => ref.current(...args), []);
 }
+
+/**
+ * Runs `fn` once the webview has nothing better to do, so work that first
+ * paint does not need (housekeeping reads, badges) stays out of startup.
+ * Returns a cancel. `timeout` bounds the wait where idle time never comes.
+ */
+export function whenIdle(fn: () => void, timeout = 2000): () => void {
+  if (typeof window.requestIdleCallback === "function") {
+    const id = window.requestIdleCallback(fn, { timeout });
+    return () => window.cancelIdleCallback(id);
+  }
+  const id = window.setTimeout(fn, 200);
+  return () => window.clearTimeout(id);
+}

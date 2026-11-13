@@ -18,8 +18,8 @@ import {
   type Segment,
   type IdeaView,
 } from "../lib/views";
-import { isImportConversation } from "../lib/import";
-import ImportNote from "./ImportNote";
+import { isImportConversation, isNoModelConversation } from "../lib/import";
+import ConvTag from "./ConvTag";
 import { onCategoriesChanged, categoryOf } from "../lib/categories";
 import {
   extractionProgress,
@@ -556,7 +556,8 @@ export function ConversationFile({
         {view && (
           <span className="deep-title">
             {/* The same marks the rail gives it, so it reads as the same thing. */}
-            {isImportConversation(view.model) && <ImportNote />}
+            {isImportConversation(view.model) && <ConvTag kind="import" />}
+            {isNoModelConversation(view.model) && <ConvTag kind="nomodel" />}
             <span className="muted">{view.title || dateTime(view.started_at)}</span>
             {/* The group rides as a dot in its colour, as in the rail — not a
                 word chip. The dot names itself on hover. */}

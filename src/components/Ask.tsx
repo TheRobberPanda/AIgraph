@@ -11,7 +11,9 @@ import { useUndoable } from "../lib/undo";
 import Markdown from "./Markdown";
 import Select from "./Select";
 import { longDate } from "../lib/format";
-import { IconCheck, IconClose, IconFolder, IconPencil, IconPlus, IconRepeat, IconSend, IconStop } from "./Icons";
+import { IconCheck, IconChevron, IconClose, IconFolder, IconPencil, IconPlus, IconRepeat, IconSend, IconStop } from "./Icons";
+import "../styles/workbench.css";
+import "../styles/ask.css";
 
 interface Turn {
   asked: string;
@@ -156,6 +158,8 @@ function Ask({ initialFolder, local }: { initialFolder: number; local: boolean }
   /** The "Preset" dropdown: which preset questions hide behind it. */
   const [presetOpen, setPresetOpen] = useState(false);
   const presetRef = useRef<HTMLDivElement>(null);
+  /** The history panel, when the pane is too narrow to show it beside the chat. */
+  const [sideOpen, setSideOpen] = useState(false);
   const [newName, setNewName] = useState("");
   const [newPrompt, setNewPrompt] = useRememberedText("draft.ask.newPrompt");
   const endRef = useRef<HTMLDivElement>(null);
@@ -340,57 +344,66 @@ function Ask({ initialFolder, local }: { initialFolder: number; local: boolean }
     setNewPrompt(question);
   };
 
+  const askDisabled = busy || !packed || empty;
+  const chipAsk = (p: Preset) => {
+    setAdding(false);
+    void ask(p.prompt);
+  };
+
   return (
-    <div className="ask-layout">
-    <div className="pane-inner ask">
-      <div className="ask-head">
-        <Select
-          value={folder === null ? ALL : String(folder)}
-          options={options}
-          icon={<IconFolder />}
-          tip="Which conversations the question is asked of"
-          onChange={(v) => setFolder(v === ALL ? null : Number(v))}
-        />
-        {/* The kept questions hide behind this until wanted, so the folder bar
-            is only the folder. Clicking one asks it straight away. */}
-        <div className="pick ask-preset-pick" ref={presetRef}>
-          <button
-            className={presetOpen ? "pick-head open" : "pick-head"}
-            onClick={() => setPresetOpen((o) => !o)}
-            aria-haspopup="listbox"
-            aria-expanded={presetOpen}
-            data-tip="A question you have kept — ask it again, whole"
-          >
-            <span className="pick-label">{presets.length === 0 ? "Presets" : `Presets (${presets.length})`}</span>
-            <span className="pick-caret" aria-hidden="true" />
-          </button>
-          {presetOpen && (
-            <ul className="pick-list ask-preset-list" role="listbox">
-              {presets.length === 0 && (
-                <li className="muted ask-preset-empty">No saved questions yet.</li>
+    <div className="wb-shell">
+      <div className={sideOpen ? "wb-grid side-open" : "wb-grid"}>
+        <section className="wb-main">
+          <header className="wb-head">
+            <div className="wb-scope">
+              <Select
+                value={folder === null ? ALL : String(folder)}
+                options={options}
+                icon={<IconFolder />}
+                tip="Which conversations the question is asked of"
+                onChange={(v) => setFolder(v === ALL ? null : Number(v))}
+              />
+              {packed && (
+                <span className="row-meta">
+                  {packed.conversations} {packed.conversations === 1 ? "conversation" : "conversations"}
+                  {packed.dropped > 0 && ` · ${packed.dropped} too old to fit`}
+                </span>
               )}
-              {presets.map((p) => (
-                <li key={p.id} className="ask-preset">
+            </div>
+            <div className="wb-head-end">
+              <button
+                className="wb-sidebtn"
+                aria-expanded={sideOpen}
+                aria-label="Questions asked before"
+                data-tip="Questions asked before"
+                onClick={() => setSideOpen((o) => !o)}
+              >
+                <IconChevron className="wb-sidebtn-icon" />
+                {asked.length} asked
+              </button>
+            </div>
+          </header>
+
+          {/* The kept questions, one click each. Hovering one shows edit and
+              remove. */}
+          <div className="wb-chips">
+            {presets.map((p) => (
+              <span key={p.id} className="wb-chip">
+                <button
+                  className="wb-chip-main"
+                  disabled={askDisabled}
+                  data-tip={p.prompt}
+                  onClick={() => chipAsk(p)}
+                >
+                  <span className="wb-chip-label">{p.name}</span>
+                </button>
+                <span className="wb-chip-actions">
                   <button
-                    className="pick-option"
-                    role="option"
-                    disabled={busy || !packed || empty}
-                    data-tip={p.prompt}
-                    onClick={() => {
-                      setPresetOpen(false);
-                      setAdding(false);
-                      void ask(p.prompt);
-                    }}
-                  >
-                    <span className="pick-label">{p.name}</span>
-                  </button>
-                  <button
-                    className="icon-btn ask-preset-remove"
+                    className="icon-btn"
                     data-tip="Edit this question"
                     aria-label={`Edit ${p.name}`}
                     onClick={(e) => {
                       e.stopPropagation();
-                      setPresetOpen(false);
                       setAdding(false);
                       setEditing(p);
                       setEditName(p.name);
@@ -400,7 +413,7 @@ function Ask({ initialFolder, local }: { initialFolder: number; local: boolean }
                     <IconPencil />
                   </button>
                   <button
-                    className="icon-btn ask-preset-remove"
+                    className="icon-btn"
                     data-tip="Remove this question"
                     aria-label={`Remove ${p.name}`}
                     onClick={(e) => {
@@ -410,260 +423,278 @@ function Ask({ initialFolder, local }: { initialFolder: number; local: boolean }
                   >
                     <IconClose />
                   </button>
-                </li>
-              ))}
-              <li>
-                <button
-                  className="pick-option ask-preset-new"
-                  onClick={() => {
-                    setPresetOpen(false);
-                    setEditing(null);
-                    setAdding((v) => !v);
-                  }}
-                >
-                  <IconPlus />
-                  <span className="pick-label">Keep a new question</span>
-                </button>
-              </li>
-            </ul>
-          )}
-        </div>
-        {packed && (
-          <span className="row-meta">
-            {packed.conversations} {packed.conversations === 1 ? "conversation" : "conversations"}
-            {packed.dropped > 0 && ` · ${packed.dropped} too old to fit`}
-          </span>
-        )}
-      </div>
-
-      {adding && (
-        <div className="make-new">
-          <input
-            className="field"
-            autoFocus
-            placeholder="What the button says — “Who do I keep mentioning?”"
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
-          />
-          <textarea
-            className="field preset-prompt"
-            rows={3}
-            placeholder="The question itself, in full."
-            value={newPrompt}
-            onChange={(e) => setNewPrompt(e.target.value)}
-          />
-          <div className="row">
-            <button
-              className="btn"
-              disabled={!newName.trim() || !newPrompt.trim()}
-              onClick={() => void addPreset()}
-            >
-              Keep it
-            </button>
+                </span>
+              </span>
+            ))}
+            <span className={adding ? "wb-chip new on" : "wb-chip new"}>
+              <button
+                className="wb-chip-main"
+                title={presets.length === 0 ? "No saved questions yet." : undefined}
+                aria-description={presets.length === 0 ? "No saved questions yet." : undefined}
+                onClick={() => {
+                  setEditing(null);
+                  setAdding((v) => !v);
+                }}
+              >
+                <IconPlus />
+                <span className="wb-chip-label">Keep a new question</span>
+              </button>
+            </span>
           </div>
-        </div>
-      )}
 
-      {editing && (
-        <div className="make-new">
-          <input
-            className="field"
-            placeholder="What the button says — “Who do I keep mentioning?”"
-            value={editName}
-            onChange={(e) => setEditName(e.target.value)}
-          />
-          <textarea
-            className="field preset-prompt"
-            rows={3}
-            placeholder="The question itself, in full."
-            value={editPrompt}
-            onChange={(e) => setEditPrompt(e.target.value)}
-          />
-          <div className="row">
-            <button
-              className="btn"
-              disabled={!editName.trim() || !editPrompt.trim()}
-              onClick={() => void saveEditPreset()}
-            >
-              Save
-            </button>
-            <button className="btn subtle" onClick={() => setEditing(null)}>
-              Cancel
-            </button>
-          </div>
-        </div>
-      )}
-
-      {error && (
-        <p className="error">
-          {wantsReasoning(error) ? REASONING_REFUSED : error}
-          {wantsReasoning(error) && (
-            <button
-              className="btn error-action"
-              onClick={async () => {
-                const again = failed.current;
-                failed.current = null;
-                try {
-                  await saveSettings({ ...(await getSettings()), reasoning: true });
-                } catch (e) {
-                  setError(String(e));
-                  return;
-                }
-                setError(null);
-                if (again) void ask(again);
-              }}
-            >
-              Turn reasoning on and ask again
-            </button>
-          )}
-        </p>
-      )}
-
-      <div className="make-thread">
-        {thread.length === 0 && packed && (
-          <p className="empty">
-            {empty ? (
-              <strong>Nothing has been said in {where} yet.</strong>
-            ) : (
-              <>
-                <strong>Ask anything.</strong>
-                <span className="muted"> Everything said in {where} is in front of the model.</span>
-              </>
-            )}
-          </p>
-        )}
-        {thread.map((x, i) => (
-          <div key={i} className="make-turn">
-            <p className="make-asked">{x.asked}</p>
-            <div className="make-answer">
-              {x.answer ? <Markdown plain>{x.answer}</Markdown> : <span className="spinner" aria-hidden="true" />}
-            </div>
-            {/* Only under an answer: a turn still arriving has nothing to
-                repeat or keep yet. */}
-            {x.answer && (
-              <div className="make-turn-actions">
-                <button
-                  className="btn subtle"
-                  disabled={busy || !packed || empty}
-                  data-tip="Ask this question again"
-                  onClick={() => void ask(x.asked)}
-                >
-                  <IconRepeat />
-                  <span className="btn-label">Ask again</span>
-                </button>
-                {keptAsPreset(x.asked) ? (
+          <div className="wb-column wb-top">
+            {adding && (
+              <div className="wb-form">
+                <input
+                  className="field"
+                  autoFocus
+                  placeholder="What the button says — “Who do I keep mentioning?”"
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                />
+                <textarea
+                  className="field preset-prompt"
+                  rows={3}
+                  placeholder="The question itself, in full."
+                  value={newPrompt}
+                  onChange={(e) => setNewPrompt(e.target.value)}
+                />
+                <div className="wb-form-row">
                   <button
-                    className="btn subtle"
-                    disabled
-                    data-tip="This question is already one of your presets"
+                    className="btn"
+                    disabled={!newName.trim() || !newPrompt.trim()}
+                    onClick={() => void addPreset()}
                   >
-                    <IconCheck />
-                    <span className="btn-label">Already a preset</span>
+                    Keep it
                   </button>
-                ) : (
-                  <button
-                    className="btn subtle"
-                    data-tip="Keep this question as a one-click preset"
-                    onClick={() => keepQuestion(x.asked)}
-                  >
-                    <IconPlus />
-                    <span className="btn-label">Add to preset</span>
-                  </button>
-                )}
+                </div>
               </div>
             )}
+
+            {editing && (
+              <div className="wb-form">
+                <input
+                  className="field"
+                  placeholder="What the button says — “Who do I keep mentioning?”"
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                />
+                <textarea
+                  className="field preset-prompt"
+                  rows={3}
+                  placeholder="The question itself, in full."
+                  value={editPrompt}
+                  onChange={(e) => setEditPrompt(e.target.value)}
+                />
+                <div className="wb-form-row">
+                  <button
+                    className="btn"
+                    disabled={!editName.trim() || !editPrompt.trim()}
+                    onClick={() => void saveEditPreset()}
+                  >
+                    Save
+                  </button>
+                  <button className="btn subtle" onClick={() => setEditing(null)}>
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {error && (
+              <p className="error">
+                {wantsReasoning(error) ? REASONING_REFUSED : error}
+                {wantsReasoning(error) && (
+                  <button
+                    className="btn error-action"
+                    onClick={async () => {
+                      const again = failed.current;
+                      failed.current = null;
+                      try {
+                        await saveSettings({ ...(await getSettings()), reasoning: true });
+                      } catch (e) {
+                        setError(String(e));
+                        return;
+                      }
+                      setError(null);
+                      if (again) void ask(again);
+                    }}
+                  >
+                    Turn reasoning on and ask again
+                  </button>
+                )}
+              </p>
+            )}
           </div>
-        ))}
-        <div ref={endRef} />
-      </div>
 
-      <div className="composer-box make-box">
-        <textarea
-          value={draft}
-          placeholder={packed ? `Ask ${where} something` : "Loading the folder…"}
-          disabled={!packed || busy || empty}
-          rows={2}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if (undoDraft(e)) return;
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              void ask(draft);
-            }
-          }}
-        />
-        <div className="bar">
-          {thread.length > 0 && (
-            <button
-              className="btn"
-              disabled={busy}
-              data-tip="Forget these questions and start again with the same folder"
-              onClick={() => {
-                void askClear();
-                setThread([]);
-              }}
-            >
-              Start again
-            </button>
-          )}
-          {busy ? (
-            <button
-              className="btn grow"
-              data-tip="Stop and keep what has arrived"
-              onClick={() => void stopGeneration()}
-            >
-              <IconStop />
-              <span className="btn-label">Stop</span>
-            </button>
-          ) : (
-            <button
-              className="btn btn-send grow"
-              disabled={!draft.trim() || !packed || empty}
-              onClick={() => void ask(draft)}
-            >
-              <IconSend />
-              <span className="btn-label">Ask</span>
-            </button>
-          )}
-        </div>
-      </div>
-    </div>
+          <div className="wb-scroll">
+            <div className="wb-column">
+              {thread.length === 0 && packed && (
+                <div className="wb-empty">
+                  {empty ? (
+                    <strong className="wb-empty-title">Nothing has been said in {where} yet.</strong>
+                  ) : (
+                    <>
+                      <strong className="wb-empty-title">Ask anything.</strong>
+                      <span className="wb-empty-sub">Everything said in {where} is in front of the model.</span>
+                      {presets.length > 0 && (
+                        <div className="wb-suggest">
+                          {presets.slice(0, 4).map((p) => (
+                            <button
+                              key={p.id}
+                              className="wb-suggest-card"
+                              disabled={askDisabled}
+                              data-tip={p.prompt}
+                              onClick={() => chipAsk(p)}
+                            >
+                              {p.name}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+              {thread.map((x, i) => (
+                <div key={i} className="wb-turn">
+                  <p className="wb-asked">{x.asked}</p>
+                  <div className="wb-answer">
+                    {x.answer ? <Markdown plain>{x.answer}</Markdown> : <span className="spinner" aria-hidden="true" />}
+                  </div>
+                  {/* Only under an answer: a turn still arriving has nothing to
+                      repeat or keep yet. */}
+                  {x.answer && (
+                    <div className="wb-actions">
+                      <button
+                        className="btn subtle"
+                        disabled={busy || !packed || empty}
+                        data-tip="Ask this question again"
+                        onClick={() => void ask(x.asked)}
+                      >
+                        <IconRepeat />
+                        <span className="btn-label">Ask again</span>
+                      </button>
+                      {keptAsPreset(x.asked) ? (
+                        <button
+                          className="btn subtle"
+                          disabled
+                          data-tip="This question is already one of your presets"
+                        >
+                          <IconCheck />
+                          <span className="btn-label">Already a preset</span>
+                        </button>
+                      ) : (
+                        <button
+                          className="btn subtle"
+                          data-tip="Keep this question as a one-click preset"
+                          onClick={() => keepQuestion(x.asked)}
+                        >
+                          <IconPlus />
+                          <span className="btn-label">Add to preset</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ))}
+              <div ref={endRef} />
+            </div>
+          </div>
 
-      {/* What has been asked, so an answer is not lost with the thread. */}
-      <aside className="rail ask-rail">
-        <div className="rail-head">
-          <span className="rail-title">Asked</span>
-        </div>
-        {asked.length === 0 ? (
-          <p className="muted rail-empty">Questions you ask appear here.</p>
-        ) : (
-          <ul className="rail-list">
-            {asked.map((a) => (
-              <li key={a.id} className="rail-item">
-                <button
-                  className="rail-row"
-                  disabled={busy}
-                  data-tip="Bring this question back into the chat"
-                  onClick={() => {
-                    if (a.folder !== folder) {
-                      restoring.current = a;
-                      setFolder(a.folder);
-                    } else {
-                      setThread((t) => [...t, { asked: a.asked, answer: a.answer }]);
+          <div className="wb-dock">
+            <div className="wb-column">
+              <div className="wb-composer">
+                <textarea
+                  value={draft}
+                  placeholder={packed ? `Ask ${where} something` : "Loading the folder…"}
+                  disabled={!packed || busy || empty}
+                  rows={2}
+                  onChange={(e) => setDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (undoDraft(e)) return;
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      void ask(draft);
                     }
                   }}
-                >
-                  <span className="rail-name">{a.asked}</span>
-                  <span className="rail-meta">
-                    {folderLabel(a.folder)} · {longDate(a.at)}
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </aside>
+                />
+                <div className="wb-composer-bar">
+                  {thread.length > 0 && (
+                    <button
+                      className="btn"
+                      disabled={busy}
+                      data-tip="Forget these questions and start again with the same folder"
+                      onClick={() => {
+                        void askClear();
+                        setThread([]);
+                      }}
+                    >
+                      Start again
+                    </button>
+                  )}
+                  {busy ? (
+                    <button
+                      className="btn grow wb-send"
+                      data-tip="Stop and keep what has arrived"
+                      onClick={() => void stopGeneration()}
+                    >
+                      <IconStop />
+                      <span className="btn-label">Stop</span>
+                    </button>
+                  ) : (
+                    <button
+                      className="btn btn-send grow wb-send"
+                      disabled={!draft.trim() || !packed || empty}
+                      onClick={() => void ask(draft)}
+                    >
+                      <IconSend />
+                      <span className="btn-label">Ask</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
 
+        {/* What has been asked, so an answer is not lost with the thread. */}
+        <aside className="wb-side">
+          <div className="wb-side-head">
+            <span className="wb-side-title">Asked before</span>
+          </div>
+          <div className="wb-side-scroll">
+            {asked.length === 0 ? (
+              <p className="muted wb-side-empty">Questions you ask appear here.</p>
+            ) : (
+              <ul className="wb-rows">
+                {asked.map((a) => (
+                  <li key={a.id}>
+                    <button
+                      className="wb-row"
+                      disabled={busy}
+                      data-tip="Bring this question back into the chat"
+                      onClick={() => {
+                        if (a.folder !== folder) {
+                          restoring.current = a;
+                          setFolder(a.folder);
+                        } else {
+                          setThread((t) => [...t, { asked: a.asked, answer: a.answer }]);
+                        }
+                      }}
+                    >
+                      <span className="wb-row-main">{a.asked}</span>
+                      <span className="wb-row-meta">
+                        {folderLabel(a.folder)} · {longDate(a.at)}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </aside>
+      </div>
     </div>
   );
 }

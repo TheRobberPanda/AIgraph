@@ -80,3 +80,17 @@ keyring = { version = "3", features = ["linux-native", "apple-native", "windows-
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "test-util"] }
 hound = "3"
+
+# Dev: optimise dependencies (SQLite, ONNX glue, JSON, HTTP) so day-to-day
+# `tauri dev` is fast; the app crate itself stays at opt-level 0 for quick rebuilds.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true

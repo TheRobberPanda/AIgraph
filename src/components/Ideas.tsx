@@ -14,8 +14,8 @@ import MoveTo from "./MoveTo";
 import Sheet from "./Sheet";
 import { IconArchive, IconPlus, IconRewind, IconTrash } from "./Icons";
 import ImportChat from "./ImportChat";
-import ImportNote from "./ImportNote";
-import { isImportConversation } from "../lib/import";
+import ConvTag, { isShort } from "./ConvTag";
+import { isImportConversation, isNoModelConversation } from "../lib/import";
 import { ConversationFile, IdeaFile } from "./Deep";
 import { labelColor } from "../lib/labels";
 import { ROOT_FOLDER } from "../lib/folders";
@@ -459,7 +459,9 @@ laterRepeats(sessions, dismissed),
                   <div className="tree-head selected" onContextMenu={(e) => { e.preventDefault(); setMenu({ box: e.currentTarget.getBoundingClientRect(), session }); }}>
                     <span className="selected-mark" aria-hidden="true">Selected</span>
                     <button className="tree-title" onClick={() => openConversation(session.id)}>
-                      {isImportConversation(session.model) && <ImportNote />}
+                      {isImportConversation(session.model) && <ConvTag kind="import" />}
+                      {isNoModelConversation(session.model) && <ConvTag kind="nomodel" />}
+                      {session.started_at !== "" && isShort(session) && <ConvTag kind="short" />}
                       {label}
                       {session.tags.length > 0 && (
                         <span className="chat-tags">
@@ -567,7 +569,9 @@ laterRepeats(sessions, dismissed),
                       <span className={`tree-caret${isCollapsed ? " closed" : ""}`} aria-hidden="true" />
                     </button>
                     <button className="tree-title" onClick={() => openConversation(session.id)}>
-                      {isImportConversation(session.model) && <ImportNote />}
+                      {isImportConversation(session.model) && <ConvTag kind="import" />}
+                      {isNoModelConversation(session.model) && <ConvTag kind="nomodel" />}
+                      {session.started_at !== "" && isShort(session) && <ConvTag kind="short" />}
                       {label}
                       {session.tags.length > 0 && (
                         <span className="chat-tags">
@@ -716,7 +720,9 @@ laterRepeats(sessions, dismissed),
                         >
                           <span className="dot" aria-hidden="true" />
                           <span className="row-main">
-                            {isImportConversation(session.model) && <ImportNote />}
+                            {isImportConversation(session.model) && <ConvTag kind="import" />}
+                            {isNoModelConversation(session.model) && <ConvTag kind="nomodel" />}
+                            {session.started_at !== "" && isShort(session) && <ConvTag kind="short" />}
                             {shortTitle(label)}
                           </span>
                           <span className="row-meta">{session.turn_count} turns</span>

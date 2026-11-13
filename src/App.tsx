@@ -40,8 +40,8 @@ import {
   IconPlug,
 } from "./components/Icons";
 import DropImport from "./components/DropImport";
-import ImportNote from "./components/ImportNote";
-import { importConversation, isImportConversation } from "./lib/import";
+import ConvTag, { isShort } from "./components/ConvTag";
+import { importConversation, isImportConversation, isNoModelConversation } from "./lib/import";
 import { pickAndExport, pickAndImport } from "./lib/intake";
 import ForkMap from "./components/ForkMap";
 import {
@@ -80,11 +80,12 @@ import Vitals from "./components/Vitals";
 import FolderMark from "./components/FolderMark";
 import ContextMenu from "./components/ContextMenu";
 import Tooltip from "./components/Tooltip";
-import FolderPicker from "./components/FolderPicker";
-import FolderMismatch from "./components/FolderMismatch";
+// Shown only on demand (a dialog, a one-time tour), so kept out of the first bundle.
+const FolderPicker = lazyPanel(() => import("./components/FolderPicker"));
+const FolderMismatch = lazyPanel(() => import("./components/FolderMismatch"));
 import Graph from "./components/Graph";
 import ConversationsRail from "./components/ConversationsRail";
-import MoveTo from "./components/MoveTo";
+const MoveTo = lazyPanel(() => import("./components/MoveTo"));
 import { sessionMenuItems } from "./components/SessionMenu";
 const Make = lazyPanel(() => import("./components/Make"));
 import Ask from "./components/Ask";
@@ -92,7 +93,7 @@ import Ideas from "./components/Ideas";
 import Models, { MODEL_PICKED, picksPending, sideOf } from "./components/Models";
 const WireLog = lazyPanel(() => import("./components/WireLog"));
 import Credits, { dollars } from "./components/Credits";
-import ClassicTour from "./components/ClassicTour";
+const ClassicTour = lazyPanel(() => import("./components/ClassicTour"));
 import FirstRun, { firstRunPending, type Source as ModelSource } from "./components/FirstRun";
 import Helper from "./components/Helper";
 import { chatSuggest, onHelperUi, type HelperUi } from "./lib/helper";
@@ -152,7 +153,7 @@ import { activeModels, openrouterCredits, runtimeStatus, type Layout, type Route
 import { sessionTurns } from "./lib/sessions";
 import { startDictation, stopDictation } from "./lib/dictation";
 import { OPEN_CONVERSATION_EVENT } from "./components/RecallHighlight";
-import { useStable } from "./lib/stable";
+import { useStable, whenIdle } from "./lib/stable";
 import { lazyPanel } from "./lib/lazy";
 import {
   continueSession,
@@ -668,7 +669,11 @@ export default function App() {
   useEffect(() => {
     if (provider?.kind !== "openrouter") return;
     readCredits();
-    const every = window.setInterval(readCredits, 5 * 60 * 1000);
+    // Not while the window is hidden: nobody sees the figure, and hovering
+    // refreshes a stale one anyway.
+    const every = window.setInterval(() => {
+      if (!document.hidden) readCredits();
+    }, 5 * 60 * 1000);
     return () => window.clearInterval(every);
   }, [provider?.kind, readCredits]);
   /** Whether the conversations rail sits beside the stream (simple layout). */
@@ -985,9 +990,12 @@ export default function App() {
   // category behind. Clear what earlier deletes stranded: a category stays only
   // if its conversation is still in the store.
   useEffect(() => {
-    listSessions(null)
-      .then((all) => pruneCategories(new Set(all.map((s) => s.id))))
-      .catch(() => {});
+    // Housekeeping: not needed for first paint, so it waits for an idle moment.
+    return whenIdle(() => {
+      listSessions(null)
+        .then((all) => pruneCategories(new Set(all.map((s) => s.id))))
+        .catch(() => {});
+    });
   }, []);
 
   // The picker lists the categories the person added and leaves out the
@@ -1024,7 +1032,9 @@ export default function App() {
 
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth" });
+    // While tokens arrive this runs every frame: a smooth scroll restarted
+    // that often never settles and stutters, so it jumps until the answer ends.
+    endRef.current?.scrollIntoView({ behavior: streaming ? "auto" : "smooth" });
   }, [turns, streaming]);
 
   // Keep the hash in step, and follow it when the user goes back.
@@ -2695,7 +2705,9 @@ export default function App() {
               <span className="chat-file-time">{timeOnly(resumed.started_at)}</span>
             </span>
           )}
-          {isImportConversation(resumed.model) && <ImportNote />}
+          {isImportConversation(resumed.model) && <ConvTag kind="import" />}
+          {isNoModelConversation(resumed.model) && <ConvTag kind="nomodel" />}
+          {isShort(resumed) && <ConvTag kind="short" />}
           {/* The read's retrieval labels — two-word keys the model composes
               with, kept visible here so a person can look for them, but
               quieter than the category: they are not filing, they are a summary. */}

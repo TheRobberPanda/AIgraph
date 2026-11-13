@@ -18,11 +18,11 @@ import { dismissRepeat, dismissedRepeats, laterRepeats, onRepeatsChanged } from 
 import { ConversationFile } from "./Deep";
 import Sheet from "./Sheet";
 import MoveTo from "./MoveTo";
-import { IconArchive, IconArrowUp, IconChevron, IconClock, IconClose, IconGroup, IconIdeas, IconRepeat, IconSearch, IconShort, IconStomach, IconTag } from "./Icons";
+import { IconArchive, IconArrowUp, IconChevron, IconClock, IconClose, IconGroup, IconIdeas, IconRepeat, IconSearch, IconTag } from "./Icons";
 import ContextMenu, { iconFor, type ContextMenuItem } from "./ContextMenu";
 import { sessionMenuItems } from "./SessionMenu";
 import { isImportConversation } from "../lib/import";
-import ImportNote from "./ImportNote";
+import ConvTag, { isShort } from "./ConvTag";
 import { isNoModelConversation } from "../lib/import";
 import Markdown from "./Markdown";
 import { Tree } from "./Helper";
@@ -875,25 +875,9 @@ function ConversationsRail({
                         <i style={{ background: labelColor(catMap[s.id]) }} />
                       </span>
                     ))}
-                  {isImportConversation(s.model) && <ImportNote compact />}
-                  {isNoModelConversation(s.model) && (
-                    <span
-                      className="import-note nomodel-note"
-                      data-tip="Made without a model"
-                      aria-label="Made without a model"
-                    >
-                      <IconStomach />
-                    </span>
-                  )}
-                  {isShort(s) && (
-                        <span
-                          className="import-note short-note"
-                          data-tip="Short conversation"
-                          aria-label="Short conversation"
-                        >
-                          <IconShort />
-                        </span>
-                      )}
+                  {isImportConversation(s.model) && <ConvTag kind="import" compact />}
+                  {isNoModelConversation(s.model) && <ConvTag kind="nomodel" compact />}
+                  {isShort(s) && <ConvTag kind="short" compact />}
                     <span className="rail-title-text">
                       {s.title || autoName(s.opening || "") || t("rail_untitled", { n: s.id })}
                     </span>
@@ -1308,15 +1292,6 @@ function ComparePanes({
       )}
     </div>
   );
-}
-
-/** At or under this many turns a conversation may be marked short... */
-const SHORT_TURNS = 3;
-/** ...if it also says no more than this: one long pasted message is not short. */
-const SHORT_CHARS = 600;
-
-function isShort(s: SessionSummary): boolean {
-  return s.turn_count <= SHORT_TURNS && s.text_chars <= SHORT_CHARS;
 }
 
 /** A kept transcript, back into its turns: each starts with "You:" or "Bubik:". */

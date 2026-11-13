@@ -40,6 +40,8 @@ import { IconSend, IconPlus, IconChevron, IconStop, IconBook } from "./Icons";
 import { ideaThreads, type IdeaThread } from "../lib/book";
 import Mic from "./Mic";
 import { useRememberedText, useRememberedOpen } from "../lib/remembered";
+import "../styles/workbench.css";
+import "../styles/make.css";
 
 /**
  * What each format asks the model to actually write.
@@ -544,19 +546,19 @@ function Make({ folder, compact = false }: { folder: number | null; /** In the a
     }
   }
 
-  // Make / Outputs, one switch with two faces. It lives at the top right of
-  // the window, above the material, rather than on the left where it was one
-  // more thing between the instructions and the conversation.
+  // Make / Outputs, one switch with two faces: a segmented control in the head.
   const makeViews = (
-    <span className="make-views">
+    <span className="wb-seg" role="group" aria-label="Make or Outputs">
       <button
-        className={page === "compose" ? "make-view on" : "make-view"}
+        className={page === "compose" ? "wb-seg-btn on" : "wb-seg-btn"}
+        aria-pressed={page === "compose"}
         onClick={() => setPage("compose")}
       >
         Make
       </button>
       <button
-        className={page === "outputs" ? "make-view on" : "make-view"}
+        className={page === "outputs" ? "wb-seg-btn on" : "wb-seg-btn"}
+        aria-pressed={page === "outputs"}
         data-tip="Everything this folder has been made into"
         onClick={() => setPage("outputs")}
       >
@@ -565,542 +567,571 @@ function Make({ folder, compact = false }: { folder: number | null; /** In the a
     </span>
   );
 
+  /** The side panel's open/closed state; only matters when it is folded away. */
+  const [sideOpen, setSideOpen] = useState(false);
+  const ideaTotal = tree.reduce((n, c) => n + c.ideas.length, 0);
+  const selConvs = everything ? tree.length : pickedSessions.size;
+  const selIdeas = bookIdeas ? bookIdeas.length : ideaTotal;
+  const askDisabled = busy || !packed || nothing;
+
   return (
-    <div className={compact ? "pane-inner make" : "pane-inner make roomy"}>
-      {/* Two columns where there is room: the asking on the left with the
-          instructions in its header, what it is being made from on the right.
-          It used to be a dropdown over the answers — which meant the material
-          was invisible unless you went looking, and covered the thing you were
-          reading when you did. */}
+    <div className={compact ? "wb-shell wb-compact" : "wb-shell"}>
       {page === "outputs" ? (
-        <div className="make-main">
-          {/* The tabs belong to the archive, not the document: opening one
-              takes the page over, and a Make/Outputs switch floating above a
-              document being read is two things where there is one. They sit at
-              the top right, where they are in the Make view too. */}
-          {!outputOpen && <div className="make-head make-head-right">{makeViews}</div>}
-          <MakeOutputs
-            folder={folder}
-            compact={compact}
-            onOpenChange={setOutputOpen}
-            openId={requestedOutput}
-            onOpenConsumed={() => setRequestedOutput(null)}
-            showArchived={false}
-            onCounts={takeCounts}
-            onRetry={(o) => {
-              // Ask the same instruction again, from the Make page, so the
-              // result is a fresh output rather than an overwrite.
-              setPage("compose");
-              void ask(o.prompt, o.format as OutputFormat, o.title);
-            }}
-          />
+        <div className="wb-grid wb-single">
+          <section className="wb-main">
+            {/* The tabs belong to the archive, not the document: opening one
+                takes the page over. */}
+            {!outputOpen && (
+              <header className="wb-head">
+                <div className="wb-scope">{makeViews}</div>
+              </header>
+            )}
+            <div className="mk2-outputs-body">
+              <MakeOutputs
+                folder={folder}
+                compact={compact}
+                onOpenChange={setOutputOpen}
+                openId={requestedOutput}
+                onOpenConsumed={() => setRequestedOutput(null)}
+                showArchived={false}
+                onCounts={takeCounts}
+                onRetry={(o) => {
+                  // Ask the same instruction again, from the Make page, so the
+                  // result is a fresh output rather than an overwrite.
+                  setPage("compose");
+                  void ask(o.prompt, o.format as OutputFormat, o.title);
+                }}
+              />
+            </div>
+          </section>
         </div>
       ) : (
-      <>
-      <aside className="make-chat">
-      <div className="make-head">
-        {/* The instructions, at the top left of the chat. Pressing one fills
-            the box below with its wording and sends it — nothing happens that
-            you cannot see. */}
-        {bookMode ? null : (
-        <div className="make-presets">
-          {/* The saved instructions hide behind this one button; picking one is
-              the same as the old row — it opens the preview to argue over
-              before anything is sent. */}
-          <div className="pick make-preset-pick" ref={presetRef}>
-            <button
-              className={presetOpen ? "pick-head open" : "pick-head"}
-              onClick={() => setPresetOpen((o) => !o)}
-              aria-haspopup="listbox"
-              aria-expanded={presetOpen}
-              data-tip="A saved instruction — make something from it"
-            >
-              <span className="pick-label">{presets.length === 0 ? "Presets" : `Presets (${presets.length})`}</span>
-              <span className="pick-caret" aria-hidden="true" />
-            </button>
-            {presetOpen && (
-              <ul className="pick-list make-preset-list" role="listbox">
-                {presets.length === 0 && (
-                  <li className="muted make-preset-empty">No saved instructions yet.</li>
+        <div className={`wb-grid${tree.length === 0 ? " wb-single" : ""}${sideOpen ? " side-open" : ""}`}>
+          <section className="wb-main">
+            <header className="wb-head">
+              <div className="wb-scope">
+                {makeViews}
+                <span className="row-meta">{here}</span>
+              </div>
+              <div className="wb-head-end">
+                {/* The book is one more thing a folder can be made into: the
+                    chat turns into the writer, and back, with the material
+                    still chosen at the side. */}
+                <button
+                  className={bookMode ? "btn on make-book-toggle" : "btn make-book-toggle"}
+                  aria-pressed={bookMode}
+                  data-tip={
+                    bookMode
+                      ? "Back to asking for something"
+                      : "Write this folder's ideas up as a book, a chapter at a time"
+                  }
+                  onClick={() => setBookMode((v) => !v)}
+                >
+                  <IconBook />
+                  <span className="btn-label">Book</span>
+                </button>
+                {tree.length > 0 && (
+                  <button
+                    className="wb-sidebtn"
+                    aria-expanded={sideOpen}
+                    aria-label="What it is made from"
+                    data-tip="What it is made from"
+                    onClick={() => {
+                      setSideOpen((o) => !o);
+                      setPicking(true);
+                    }}
+                  >
+                    <IconChevron className="wb-sidebtn-icon" />
+                    {nothing
+                      ? "Nothing chosen"
+                      : `${selConvs} ${selConvs === 1 ? "conversation" : "conversations"} · ${selIdeas} ${selIdeas === 1 ? "idea" : "ideas"}`}
+                  </button>
                 )}
-                {presets.map((p) => (
-                  <li key={p.id}>
+              </div>
+            </header>
+
+            {bookMode ? (
+              <div className="wb-scroll">
+                <div className="wb-column mk2-book">
+                  {threads.length > 0 && (
+                    <section className="mk2-threads">
+                      <h3 className="section">Keeps coming back</h3>
+                      <p className="muted mk2-threads-blurb">
+                        Ideas brought up again and again, and together. Pick one to write the book from it.
+                      </p>
+                      <ul className="wb-rows">
+                        {threads.map((t) => {
+                          const ids = t.ideas.map((i) => i.id);
+                          const on =
+                            !useAll &&
+                            pickedSessions.size === 0 &&
+                            pickedIdeas.size === ids.length &&
+                            ids.every((id) => pickedIdeas.has(id));
+                          return (
+                            <li key={ids.join("-")}>
+                              <button
+                                className={on ? "wb-row on" : "wb-row"}
+                                data-tip={t.ideas.map((i) => `${i.title} (${i.mentions}×)`).join("\n")}
+                                onClick={() => pickThread(t)}
+                              >
+                                <span className="wb-row-main">{t.title}</span>
+                                <span className="wb-row-meta">
+                                  {t.ideas.length} ideas · {t.sessions.length}{" "}
+                                  {t.sessions.length === 1 ? "conversation" : "conversations"} · score{" "}
+                                  {t.score.toFixed(1)}
+                                </span>
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </section>
+                  )}
+                  <Boundary what="The book writer">
+                    <BookWriter folder={folder} ideas={bookIdeas} />
+                  </Boundary>
+                </div>
+              </div>
+            ) : (
+              <>
+                {/* The saved instructions, one chip each. Choosing one opens the
+                    preview to argue over before anything is sent. */}
+                <div className="wb-chips">
+                  {presets.map((p) => (
+                    <span key={p.id} className="wb-chip">
+                      <button
+                        className="wb-chip-main"
+                        disabled={askDisabled}
+                        data-tip={nothing ? "Nothing is chosen to make this out of" : p.prompt}
+                        onClick={() => setPreviewing(p)}
+                      >
+                        <span className="wb-chip-label">{p.name}</span>
+                        <span className="wb-chip-tag">{formatLabel(p.format ?? "markdown")}</span>
+                      </button>
+                    </span>
+                  ))}
+                  {/* One preset ships. This is how the rest arrive — written by
+                      whoever is going to press them. */}
+                  <span className={adding ? "wb-chip new on" : "wb-chip new"}>
                     <button
-                      className="pick-option"
-                      role="option"
-                      disabled={busy || !packed || nothing}
-                      data-tip={nothing ? "Nothing is chosen to make this out of" : p.prompt}
+                      className="wb-chip-main"
+                      title={presets.length === 0 ? "No saved instructions yet." : undefined}
+                      aria-description={presets.length === 0 ? "No saved instructions yet." : undefined}
+                      data-tip={adding ? "Cancel" : "Write another instruction"}
                       onClick={() => {
-                        setPresetOpen(false);
-                        setPreviewing(p);
+                        setAiWriting(false);
+                        setAdding((v) => !v);
                       }}
                     >
-                      <span className="pick-label">{p.name}</span>
-                      <span className="make-format">{formatLabel(p.format ?? "markdown")}</span>
+                      <IconPlus />
+                      <span className="wb-chip-label">Write an instruction</span>
                     </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-          {/* One preset ships. This is how the rest arrive — written by whoever
-              is going to press them, which is the only way the wording ends up
-              sounding like anything in particular. */}
-          <button
-            className={adding ? "icon-btn on" : "icon-btn"}
-            data-tip={adding ? "Cancel" : "Write another instruction"}
-            onClick={() => {
-              setAiWriting(false);
-              setAdding((v) => !v);
-            }}
-          >
-            <IconPlus />
-          </button>
-          {/* The same thing the other way round: show what you want back and
-              let the model write the instruction for it. */}
-          <button
-            className={aiWriting ? "btn on" : "btn"}
-            data-tip={aiWriting ? "Cancel" : "Have AI write an instruction from an example"}
-            onClick={() => {
-              setAdding(false);
-              setAiWriting((v) => !v);
-            }}
-          >
-            AI
-          </button>
-        </div>
-        )}
-        {/* The book is one more thing a folder can be made into: the chat
-            turns into the writer, and back, with the material still chosen
-            on the right. */}
-        <button
-          className={bookMode ? "btn on make-book-toggle" : "btn make-book-toggle"}
-          aria-pressed={bookMode}
-          data-tip={
-            bookMode
-              ? "Back to asking for something"
-              : "Write this folder's ideas up as a book, a chapter at a time"
-          }
-          onClick={() => setBookMode((v) => !v)}
-        >
-          <IconBook />
-          <span className="btn-label">Book</span>
-        </button>
-      </div>
-
-      {bookMode ? (
-        <div className="make-book">
-          {threads.length > 0 && (
-            <section className="make-threads">
-              <h3 className="section">Keeps coming back</h3>
-              <p className="muted make-threads-blurb">
-                Ideas brought up again and again, and together. Pick one to write the book from it.
-              </p>
-              <div className="make-threads-list">
-                {threads.map((t) => {
-                  const ids = t.ideas.map((i) => i.id);
-                  const on =
-                    !useAll &&
-                    pickedSessions.size === 0 &&
-                    pickedIdeas.size === ids.length &&
-                    ids.every((id) => pickedIdeas.has(id));
-                  return (
+                  </span>
+                  {/* The same thing the other way round: show what you want back
+                      and let the model write the instruction for it. */}
+                  <span className={aiWriting ? "wb-chip new on" : "wb-chip new"}>
                     <button
-                      key={ids.join("-")}
-                      className={on ? "make-thread-card on" : "make-thread-card"}
-                      data-tip={t.ideas.map((i) => `${i.title} (${i.mentions}×)`).join("\n")}
-                      onClick={() => pickThread(t)}
+                      className="wb-chip-main"
+                      data-tip={aiWriting ? "Cancel" : "Have AI write an instruction from an example"}
+                      onClick={() => {
+                        setAdding(false);
+                        setAiWriting((v) => !v);
+                      }}
                     >
-                      <span className="make-thread-name">{t.title}</span>
-                      <span className="make-thread-meta">
-                        {t.ideas.length} ideas · {t.sessions.length}{" "}
-                        {t.sessions.length === 1 ? "conversation" : "conversations"} · score{" "}
-                        {t.score.toFixed(1)}
-                      </span>
+                      <span className="wb-chip-label">AI</span>
                     </button>
-                  );
-                })}
-              </div>
-            </section>
-          )}
-          <Boundary what="The book writer">
-            <BookWriter folder={folder} ideas={bookIdeas} />
-          </Boundary>
-        </div>
-      ) : (
-      <>
+                  </span>
+                </div>
 
-      {aiWriting && (
-        <div className="make-new">
-          <PromptHelper onAdd={(p) => void addWrittenPreset(p)} />
-        </div>
-      )}
+                <div className="wb-column wb-top">
+                  {aiWriting && (
+                    <div className="wb-form">
+                      <PromptHelper onAdd={(p) => void addWrittenPreset(p)} />
+                    </div>
+                  )}
 
-      {adding && (
-        <div className="make-new">
-          <input
-            className="field"
-            placeholder="What the button says — “A talk”"
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
-          />
-          <textarea
-            className="field preset-prompt"
-            rows={3}
-            placeholder="What it asks for. Write it as an instruction, in full — that is the part you will want to argue with later."
-            value={newPrompt}
-            onChange={(e) => setNewPrompt(e.target.value)}
-          />
-          <div className="row">
-            {OUTPUT_FORMATS.map((f) => (
-              <button
-                key={f.value}
-                className={newFormat === f.value ? "btn on" : "btn"}
-                data-tip={f.blurb}
-                onClick={() => setNewFormat(f.value)}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
-          <div className="row">
-            <button className="btn" disabled={!newName.trim() || !newPrompt.trim()} onClick={() => void addPreset()}>
-              Keep it
-            </button>
-            <span className="row-meta">Editable afterwards in Settings, under Make.</span>
-          </div>
-        </div>
-      )}
-
-      {error && (
-        <p className="error">
-          {wantsReasoning(error) ? REASONING_REFUSED : error}
-          {wantsReasoning(error) && (
-            <button
-              className="btn error-action"
-              onClick={async () => {
-                const again = failedAsk.current;
-                failedAsk.current = null;
-                try {
-                  await saveSettings({ ...(await getSettings()), reasoning: true, reasoning_auto: false });
-                } catch (e) {
-                  setError(String(e));
-                  return;
-                }
-                setError(null);
-                if (again) void ask(again.text, again.format, again.name);
-              }}
-            >
-              {failedAsk.current ? "Turn reasoning on and ask again" : "Turn reasoning on"}
-            </button>
-          )}
-        </p>
-      )}
-      {saved && <p className="blurb">{saved}</p>}
-
-      <div className="make-thread">
-        {thread.length === 0 && packed && (
-          <p className="empty">
-            <strong>Ask for something.</strong>
-            <span className="muted"> Everything said in {here} is in front of the model.</span>
-          </p>
-        )}
-
-        {thread.map((x, i) => (
-          <div key={i} className="make-turn">
-            <p className="make-asked">{x.asked}</p>
-            {x.output ? (
-              // The archive card, not the text: a miniature of the document
-              // itself, the way the outputs page draws it, rather than a title
-              // and a summary of what it says.
-              <button
-                className="make-output-card"
-                data-tip="Open it"
-                onClick={() => setOpening(x.output)}
-              >
-                <DocThumb
-                  content={x.output.content}
-                  format={x.output.format as OutputFormat}
-                  title={x.output.title || "Made something"}
-                />
-                <span className="make-output-title">{x.output.title || "Made something"}</span>
-                <span className="make-output-meta">
-                  {formatLabel(x.output.format as OutputFormat)} · from{" "}
-                  {x.output.sessions.length === 1
-                    ? "1 conversation"
-                    : `${x.output.sessions.length} conversations`}{" "}
-                  · open
-                </span>
-              </button>
-            ) : x.raw ? (
-              // Filing failed; the reply is shown rather than lost.
-              <div className="make-answer">
-                <Markdown>{x.answer}</Markdown>
-              </div>
-            ) : (
-              <div className="make-answer">
-                {x.answer ? (
-                  <span className="muted">Filing what came back…</span>
-                ) : (
-                  <span className="spinner" aria-hidden="true" />
-                )}
-              </div>
-            )}
-            {/* Files the model's own export command wrote. A file is the
-                point of the ask; it is named where it went, and opens with
-                whatever the system opens PDFs and decks with. */}
-            {x.exportError && <p className="error">{x.exportError}</p>}
-            <ExportFiles files={x.exports} />
-            {x.output && !busy && (
-              <div className="row">
-                <button className="btn" onClick={() => void keep(x)}>
-                  Save as {formatLabel(x.output.format as OutputFormat)}
-                </button>
-              </div>
-            )}
-          </div>
-        ))}
-        <div ref={endRef} />
-      </div>
-
-      <div className="composer-box make-box">
-        <textarea
-          value={draft}
-          placeholder={
-            nothing
-              ? "Nothing is chosen — tick something on the left"
-              : packed
-                ? "Or ask for something else"
-                : "Loading the folder…"
-          }
-          disabled={!packed || busy || nothing}
-          rows={2}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if (undoDraft(e)) return;
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              void ask(draft);
-            }
-          }}
-        />
-        <div className="bar">
-          {/* As in the chat: what is heard goes into the box to be edited,
-              and nothing is sent until Ask is pressed. */}
-          <Mic
-            onPhrase={(text) => setDraft((d) => (d.trim() ? `${d.trimEnd()} ${text}` : text))}
-            disabled={!packed || busy || nothing}
-            timeoutSeconds={micTimeout}
-            onTimeoutChange={(secs) => {
-              setMicTimeout(secs);
-              void getSettings().then((s) => saveSettings({ ...s, mic_timeout_seconds: secs }));
-            }}
-          />
-          {thread.length > 0 && (
-            <button
-              className="btn"
-              disabled={busy}
-              data-tip="Forget this exchange and start again with the same folder"
-              onClick={() => {
-                void composeClear();
-                setThread([]);
-              }}
-            >
-              Start again
-            </button>
-          )}
-          {busy ? (
-            <button
-              className="btn grow"
-              data-tip="Stop writing and keep what has arrived"
-              onClick={() => void stopGeneration()}
-            >
-              <IconStop />
-              <span className="btn-label">Stop</span>
-            </button>
-          ) : (
-            <button
-              className="btn btn-send grow"
-              disabled={!draft.trim() || !packed || nothing}
-              onClick={() => void ask(draft)}
-            >
-              <IconSend />
-              <span className="btn-label">Ask</span>
-            </button>
-          )}
-        </div>
-      </div>
-      </>
-      )}
-      </aside>
-
-      <aside className="make-side">
-      {/* Make / Outputs at the top right, above and inside this column. */}
-      <div className="make-side-head">{makeViews}</div>
-      {/* What the model will actually be reading. A count alone asks to be
-          trusted; this says which, and lets any of it be dropped. Ticking a
-          conversation takes it whole; ticking one idea takes that idea's own
-          material and leaves the rest of the transcript behind. */}
-      {tree.length > 0 && (
-        <div className="make-picker">
-          {/* Standing open in its own column, so the header is a heading. The
-              narrow advanced panel has no room for that and keeps the toggle. */}
-          <button
-            className="make-picker-head"
-            disabled={!compact}
-            onClick={() => setPicking((v) => !v)}
-          >
-            {compact && <IconChevron className={picking ? "flip" : undefined} />}
-            {nothing ? (
-              // Said plainly rather than left to be inferred from a row of
-              // empty boxes under a heading claiming the opposite.
-              <span className="warn">Nothing chosen</span>
-            ) : everything ? (
-              <>
-                Everything in {here}
-                {packed && ` — ${packed.conversations} ${packed.conversations === 1 ? "conversation" : "conversations"}`}
-              </>
-            ) : (
-              <>
-                {pickedSessions.size} {pickedSessions.size === 1 ? "conversation" : "conversations"}
-                {pickedIdeas.size > 0 && `, ${pickedIdeas.size} ideas`} chosen
-              </>
-            )}
-            {packed && packed.dropped > 0 && (
-              <span className="muted"> · {packed.dropped} too old to fit</span>
-            )}
-          </button>
-
-          {(picking || !compact) && (
-            <div className="make-picker-body">
-              <div className="row pick-all">
-                <button
-                  className="link"
-                  onClick={() => {
-                    if (allOn) {
-                      // Deselecting everything means choosing nothing, which
-                      // is a real state — not the same as "use everything".
-                      const none = new Set<number>();
-                      setPickedSessions(none);
-                      setPickedIdeas(none);
-                      void apply(none, none);
-                      return;
-                    }
-                    const all = new Set(tree.map((c) => c.session_id));
-                    const everyIdea = new Set(tree.flatMap((c) => c.ideas.map((i) => i.idea_id)));
-                    setPickedSessions(all);
-                    setPickedIdeas(everyIdea);
-                    void apply(all, everyIdea);
-                  }}
-                >
-                  {allOn ? "Deselect all" : "Select all"}
-                </button>
-              </div>
-              {([
-                ["Not read yet", tree.filter(isUnread)],
-                ["Read", tree.filter((c) => !isUnread(c))],
-              ] as const).map(([label, list], gi, groups) => {
-                if (list.length === 0) return null;
-                // Headings only when both groups are there: one heading over
-                // the whole list says nothing — and with no heading there is
-                // nothing to unfold it by, so it is always open.
-                const both = groups.every(([, l]) => l.length > 0);
-                const groupOpen = !both || (gi === 0 ? unreadOpen : readOpen);
-                return (
-                  <div key={label} className="pick-group">
-                    {both && (
-                      <button
-                        className="rail-section-head"
-                        aria-expanded={groupOpen}
-                        onClick={gi === 0 ? toggleUnreadOpen : toggleReadOpen}
-                      >
-                        <IconChevron className={groupOpen ? "flip" : undefined} />
-                        {label} ({list.length})
-                      </button>
-                    )}
-                    {groupOpen && (
-              <ul className="pick-tree">
-                {list.map((c) => {
-                  const open = expanded.has(c.session_id);
-                  const on = pickedSessions.has(c.session_id);
-                  const some = c.ideas.some((i) => pickedIdeas.has(i.idea_id));
-                  return (
-                    <li key={c.session_id}>
-                      <div className="pick-row">
-                        <button
-                          className={on ? "tick on" : some ? "tick part" : "tick"}
-                          aria-pressed={on}
-                          onClick={() => toggleSession(c)}
-                        >
-                          {on ? "✓" : some ? "–" : ""}
-                        </button>
-                        <button
-                          className="pick-name"
-                          disabled={c.ideas.length === 0}
-                          onClick={() =>
-                            setExpanded((prev) => {
-                              const next = new Set(prev);
-                              if (!next.delete(c.session_id)) next.add(c.session_id);
-                              return next;
-                            })
-                          }
-                        >
-                          {c.ideas.length > 0 && (
-                            <IconChevron className={open ? "flip" : undefined} />
-                          )}
-                          <span className="row-main">
-                            {c.title || `Conversation ${c.session_id}`}
-                          </span>
-                          <span
-                            className={
-                              c.ideas.length === 0 ? "row-meta idea-count none" : "row-meta idea-count"
-                            }
-                          >
-                            {isUnread(c)
-                              ? "not read yet"
-                              : `${c.ideas.length} ${c.ideas.length === 1 ? "idea" : "ideas"}`}
-                          </span>
-                        </button>
+                  {adding && (
+                    <div className="wb-form">
+                      <input
+                        className="field"
+                        placeholder="What the button says — “A talk”"
+                        value={newName}
+                        onChange={(e) => setNewName(e.target.value)}
+                      />
+                      <textarea
+                        className="field preset-prompt"
+                        rows={3}
+                        placeholder="What it asks for. Write it as an instruction, in full — that is the part you will want to argue with later."
+                        value={newPrompt}
+                        onChange={(e) => setNewPrompt(e.target.value)}
+                      />
+                      <div className="wb-form-row">
+                        <span className="wb-seg" role="group" aria-label="Format">
+                          {OUTPUT_FORMATS.map((f) => (
+                            <button
+                              key={f.value}
+                              className={newFormat === f.value ? "wb-seg-btn on" : "wb-seg-btn"}
+                              aria-pressed={newFormat === f.value}
+                              data-tip={f.blurb}
+                              onClick={() => setNewFormat(f.value)}
+                            >
+                              {f.label}
+                            </button>
+                          ))}
+                        </span>
                       </div>
+                      <div className="wb-form-row">
+                        <button className="btn" disabled={!newName.trim() || !newPrompt.trim()} onClick={() => void addPreset()}>
+                          Keep it
+                        </button>
+                        <span className="row-meta">Editable afterwards in Settings, under Make.</span>
+                      </div>
+                    </div>
+                  )}
 
-                      {open && (
-                        <ul className="pick-ideas">
-                          {c.ideas.map((i) => {
-                            // Its conversation going in whole is what puts it
-                            // in — its transcript already carries the idea, so
-                            // an unticked box under a ticked conversation was
-                            // describing something that was not true.
-                            const ideaOn = on || pickedIdeas.has(i.idea_id);
-                            return (
-                              <li key={i.idea_id} className="pick-row">
-                                <button
-                                  className={ideaOn ? "tick on" : "tick"}
-                                  aria-pressed={ideaOn}
-                                  onClick={() => toggleIdea(c, i.idea_id)}
-                                >
-                                  {ideaOn ? "✓" : ""}
-                                </button>
-                                <span className="pick-idea-name">{i.title}</span>
-                              </li>
-                            );
-                          })}
-                        </ul>
+                  {error && (
+                    <p className="error">
+                      {wantsReasoning(error) ? REASONING_REFUSED : error}
+                      {wantsReasoning(error) && (
+                        <button
+                          className="btn error-action"
+                          onClick={async () => {
+                            const again = failedAsk.current;
+                            failedAsk.current = null;
+                            try {
+                              await saveSettings({ ...(await getSettings()), reasoning: true, reasoning_auto: false });
+                            } catch (e) {
+                              setError(String(e));
+                              return;
+                            }
+                            setError(null);
+                            if (again) void ask(again.text, again.format, again.name);
+                          }}
+                        >
+                          {failedAsk.current ? "Turn reasoning on and ask again" : "Turn reasoning on"}
+                        </button>
                       )}
-                    </li>
-                  );
-                })}
-              </ul>
+                    </p>
+                  )}
+                  {saved && <p className="blurb">{saved}</p>}
+                </div>
+
+                <div className="wb-scroll">
+                  <div className="wb-column">
+                    {thread.length === 0 && packed && (
+                      <div className="wb-empty">
+                        <strong className="wb-empty-title">Ask for something.</strong>
+                        <span className="wb-empty-sub">Everything said in {here} is in front of the model.</span>
+                        {presets.length > 0 && (
+                          <div className="wb-suggest">
+                            {presets.slice(0, 4).map((p) => (
+                              <button
+                                key={p.id}
+                                className="wb-suggest-card"
+                                disabled={askDisabled}
+                                data-tip={nothing ? "Nothing is chosen to make this out of" : p.prompt}
+                                onClick={() => setPreviewing(p)}
+                              >
+                                {p.name}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
                     )}
+
+                    {thread.map((x, i) => (
+                      <div key={i} className="wb-turn">
+                        <p className="wb-asked">{x.asked}</p>
+                        {x.output ? (
+                          // The archive card, not the text: a miniature of the
+                          // document itself, the way the outputs page draws it.
+                          <button
+                            className="wb-output"
+                            data-tip="Open it"
+                            onClick={() => setOpening(x.output)}
+                          >
+                            <span className="wb-output-head">
+                              <span className="wb-output-title">{x.output.title || "Made something"}</span>
+                              <span className="wb-output-meta">
+                                {formatLabel(x.output.format as OutputFormat)} · from{" "}
+                                {x.output.sessions.length === 1
+                                  ? "1 conversation"
+                                  : `${x.output.sessions.length} conversations`}{" "}
+                                · open
+                              </span>
+                            </span>
+                            <DocThumb
+                              content={x.output.content}
+                              format={x.output.format as OutputFormat}
+                              title={x.output.title || "Made something"}
+                            />
+                          </button>
+                        ) : x.raw ? (
+                          // Filing failed; the reply is shown rather than lost.
+                          <div className="wb-answer">
+                            <Markdown>{x.answer}</Markdown>
+                          </div>
+                        ) : (
+                          <div className="wb-answer">
+                            {x.answer ? (
+                              <span className="muted">Filing what came back…</span>
+                            ) : (
+                              <span className="spinner" aria-hidden="true" />
+                            )}
+                          </div>
+                        )}
+                        {/* Files the model's own export command wrote. A file is
+                            the point of the ask; it is named where it went. */}
+                        {x.exportError && <p className="error">{x.exportError}</p>}
+                        <ExportFiles files={x.exports} />
+                        {x.output && !busy && (
+                          <div className="wb-actions">
+                            <button className="btn" onClick={() => void keep(x)}>
+                              Save as {formatLabel(x.output.format as OutputFormat)}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                    <div ref={endRef} />
                   </div>
-                );
-              })}
-            </div>
+                </div>
+
+                <div className="wb-dock">
+                  <div className="wb-column">
+                    <div className="wb-composer">
+                      <textarea
+                        value={draft}
+                        placeholder={
+                          nothing
+                            ? "Nothing is chosen — tick something on the left"
+                            : packed
+                              ? "Or ask for something else"
+                              : "Loading the folder…"
+                        }
+                        disabled={!packed || busy || nothing}
+                        rows={2}
+                        onChange={(e) => setDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (undoDraft(e)) return;
+                          if (e.key === "Enter" && !e.shiftKey) {
+                            e.preventDefault();
+                            void ask(draft);
+                          }
+                        }}
+                      />
+                      <div className="wb-composer-bar">
+                        {/* As in the chat: what is heard goes into the box to be
+                            edited, and nothing is sent until Ask is pressed. */}
+                        <Mic
+                          onPhrase={(text) => setDraft((d) => (d.trim() ? `${d.trimEnd()} ${text}` : text))}
+                          disabled={!packed || busy || nothing}
+                          timeoutSeconds={micTimeout}
+                          onTimeoutChange={(secs) => {
+                            setMicTimeout(secs);
+                            void getSettings().then((s) => saveSettings({ ...s, mic_timeout_seconds: secs }));
+                          }}
+                        />
+                        {thread.length > 0 && (
+                          <button
+                            className="btn"
+                            disabled={busy}
+                            data-tip="Forget this exchange and start again with the same folder"
+                            onClick={() => {
+                              void composeClear();
+                              setThread([]);
+                            }}
+                          >
+                            Start again
+                          </button>
+                        )}
+                        {busy ? (
+                          <button
+                            className="btn grow wb-send"
+                            data-tip="Stop writing and keep what has arrived"
+                            onClick={() => void stopGeneration()}
+                          >
+                            <IconStop />
+                            <span className="btn-label">Stop</span>
+                          </button>
+                        ) : (
+                          <button
+                            className="btn btn-send grow wb-send"
+                            disabled={!draft.trim() || !packed || nothing}
+                            onClick={() => void ask(draft)}
+                          >
+                            <IconSend />
+                            <span className="btn-label">Ask</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
+          </section>
+
+          {/* What the model will actually be reading. A count alone asks to be
+              trusted; this says which, and lets any of it be dropped. Ticking a
+              conversation takes it whole; ticking one idea takes that idea's own
+              material and leaves the rest of the transcript behind. */}
+          {tree.length > 0 && (
+            <aside className="wb-side">
+              <div className="wb-side-head">
+                <button className="mk2-picker-btn" disabled={!compact} onClick={() => setPicking((v) => !v)}>
+                  {compact && <IconChevron className={picking ? "flip" : undefined} />}
+                  <span>
+                    {nothing ? (
+                      // Said plainly rather than left to be inferred from a row
+                      // of empty boxes under a heading claiming the opposite.
+                      <span className="warn">Nothing chosen</span>
+                    ) : everything ? (
+                      <>
+                        Everything in {here}
+                        {packed && ` — ${packed.conversations} ${packed.conversations === 1 ? "conversation" : "conversations"}`}
+                      </>
+                    ) : (
+                      <>
+                        {pickedSessions.size} {pickedSessions.size === 1 ? "conversation" : "conversations"}
+                        {pickedIdeas.size > 0 && `, ${pickedIdeas.size} ideas`} chosen
+                      </>
+                    )}
+                    {packed && packed.dropped > 0 && (
+                      <span className="muted"> · {packed.dropped} too old to fit</span>
+                    )}
+                  </span>
+                </button>
+              </div>
+
+              {(picking || !compact) && (
+                <div className="wb-side-scroll">
+                  <div className="row pick-all">
+                    <button
+                      className="link"
+                      onClick={() => {
+                        if (allOn) {
+                          // Deselecting everything means choosing nothing, which
+                          // is a real state — not the same as "use everything".
+                          const none = new Set<number>();
+                          setPickedSessions(none);
+                          setPickedIdeas(none);
+                          void apply(none, none);
+                          return;
+                        }
+                        const all = new Set(tree.map((c) => c.session_id));
+                        const everyIdea = new Set(tree.flatMap((c) => c.ideas.map((i) => i.idea_id)));
+                        setPickedSessions(all);
+                        setPickedIdeas(everyIdea);
+                        void apply(all, everyIdea);
+                      }}
+                    >
+                      {allOn ? "Deselect all" : "Select all"}
+                    </button>
+                  </div>
+                  {([
+                    ["Not read yet", tree.filter(isUnread)],
+                    ["Read", tree.filter((c) => !isUnread(c))],
+                  ] as const).map(([label, list], gi, groups) => {
+                    if (list.length === 0) return null;
+                    // Headings only when both groups are there: one heading over
+                    // the whole list says nothing — and with no heading there is
+                    // nothing to unfold it by, so it is always open.
+                    const both = groups.every(([, l]) => l.length > 0);
+                    const groupOpen = !both || (gi === 0 ? unreadOpen : readOpen);
+                    return (
+                      <div key={label} className="pick-group">
+                        {both && (
+                          <button
+                            className="rail-section-head"
+                            aria-expanded={groupOpen}
+                            onClick={gi === 0 ? toggleUnreadOpen : toggleReadOpen}
+                          >
+                            <IconChevron className={groupOpen ? "flip" : undefined} />
+                            {label} ({list.length})
+                          </button>
+                        )}
+                        {groupOpen && (
+                          <ul className="pick-tree">
+                            {list.map((c) => {
+                              const open = expanded.has(c.session_id);
+                              const on = pickedSessions.has(c.session_id);
+                              const some = c.ideas.some((i) => pickedIdeas.has(i.idea_id));
+                              return (
+                                <li key={c.session_id}>
+                                  <div className="pick-row">
+                                    <button
+                                      className={on ? "tick on" : some ? "tick part" : "tick"}
+                                      aria-pressed={on}
+                                      onClick={() => toggleSession(c)}
+                                    >
+                                      {on ? "✓" : some ? "–" : ""}
+                                    </button>
+                                    <button
+                                      className="pick-name"
+                                      disabled={c.ideas.length === 0}
+                                      onClick={() =>
+                                        setExpanded((prev) => {
+                                          const next = new Set(prev);
+                                          if (!next.delete(c.session_id)) next.add(c.session_id);
+                                          return next;
+                                        })
+                                      }
+                                    >
+                                      {c.ideas.length > 0 && (
+                                        <IconChevron className={open ? "flip" : undefined} />
+                                      )}
+                                      <span className="row-main">
+                                        {c.title || `Conversation ${c.session_id}`}
+                                      </span>
+                                      <span
+                                        className={
+                                          c.ideas.length === 0 ? "row-meta idea-count none" : "row-meta idea-count"
+                                        }
+                                      >
+                                        {isUnread(c)
+                                          ? "not read yet"
+                                          : `${c.ideas.length} ${c.ideas.length === 1 ? "idea" : "ideas"}`}
+                                      </span>
+                                    </button>
+                                  </div>
+
+                                  {open && (
+                                    <ul className="pick-ideas">
+                                      {c.ideas.map((i) => {
+                                        // Its conversation going in whole is what
+                                        // puts it in — its transcript already
+                                        // carries the idea.
+                                        const ideaOn = on || pickedIdeas.has(i.idea_id);
+                                        return (
+                                          <li key={i.idea_id} className="pick-row">
+                                            <button
+                                              className={ideaOn ? "tick on" : "tick"}
+                                              aria-pressed={ideaOn}
+                                              onClick={() => toggleIdea(c, i.idea_id)}
+                                            >
+                                              {ideaOn ? "✓" : ""}
+                                            </button>
+                                            <span className="pick-idea-name">{i.title}</span>
+                                          </li>
+                                        );
+                                      })}
+                                    </ul>
+                                  )}
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </aside>
           )}
         </div>
-      )}
-
-      </aside>
-      </>
       )}
 
       {previewing && (
