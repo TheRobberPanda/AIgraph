@@ -702,9 +702,19 @@ impl Store {
         // CASCADE rules in the schema are silently decorative.
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
+        // Speed pragmas. All are harmless on an in-memory database (they are
+        // simply ignored there), and NORMAL is crash-safe under WAL.
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
+        conn.pragma_update(None, "cache_size", -65536)?;
+        conn.pragma_update(None, "mmap_size", 268_435_456_i64)?;
+        conn.set_prepared_statement_cache_capacity(64);
         conn.execute_batch(schema::SCHEMA)?;
         schema::migrate(&conn)?;
         conn.pragma_update(None, "user_version", schema::VERSION)?;
+        // Refresh planner statistics for the (possibly just-added) indexes.
+        let _ = conn.execute_batch("PRAGMA optimize");
         Ok(Self { conn })
     }
 
@@ -894,7 +904,7 @@ impl Store {
     /// conversation outside it is out of view as well — otherwise the folders
     /// are labels rather than separations.
     pub fn list_sessions(&self, limit: i64, folder: Option<i64>) -> Result<Vec<SessionSummary>> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             "SELECT s.id, s.started_at, s.ended_at, s.md_path, s.model, s.extract_state,
                     (SELECT COUNT(*) FROM turns t WHERE t.session_id = s.id),
                     (SELECT COUNT(DISTINCT e.idea_id) FROM evidence e JOIN ideas i ON i.id = e.idea_id
@@ -1000,7 +1010,7 @@ impl Store {
     }
 
     pub fn turns(&self, session_id: i64) -> Result<Vec<StoredTurn>> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             "SELECT id, ord, role, text, start_byte, end_byte
              FROM turns WHERE session_id = ?1 ORDER BY ord",
         )?;
@@ -1225,7 +1235,7 @@ impl Store {
         // the ideas above — an idea said in one folder and returned to in
         // another still carries only the quotes from the folder being shown,
         // so it cannot be filed under a conversation that is not on the page.
-        let mut ev = self.conn.prepare(
+        let mut ev = self.conn.prepare_cached(
             "SELECT e.id, e.session_id, e.turn_id, e.quote, e.start_byte, e.end_byte,
                     e.normalized, e.ambiguous
              FROM evidence e JOIN sessions s ON s.id = e.session_id
@@ -1273,7 +1283,7 @@ impl Store {
     /// thing — a claim nothing in the record supports — and both are shown
     /// rather than quietly disappearing.
     pub fn archived_ideas(&self) -> Result<Vec<ArchivedIdea>> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             "SELECT id, title, claim, tag FROM ideas
               WHERE merged_into IS NULL
                 AND (archived = 1
@@ -1404,7 +1414,7 @@ impl Store {
 
         // Offsets on `evidence` are relative to the turn, which is exactly the
         // frame needed here.
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             "SELECT e.turn_id, e.idea_id, i.claim, i.title, e.reasoning, e.start_byte, e.end_byte, i.tag
              FROM evidence e JOIN ideas i ON i.id = e.idea_id
              WHERE e.session_id = ?1
@@ -1552,7 +1562,7 @@ impl Store {
         // produced. One row per relation; the side with evidence here is named
         // first, with the lower id when both sides are here. Unsettled before
         // settled, so an open tension reads above one already dealt with.
-        let mut clash = self.conn.prepare(
+        let mut clash = self.conn.prepare_cached(
             "SELECT r.id, r.idea_a, r.idea_b, r.kind, r.reasoning, r.resolved_at, r.resolution,
                     ia.claim, ia.title, ib.claim, ib.title,
                     EXISTS(SELECT 1 FROM evidence e
@@ -1662,7 +1672,7 @@ impl Store {
         // The turn's own text comes along so the quote can be shown with what
         // surrounded it. `evidence` offsets are relative to `turns.text`,
         // which is exactly the frame needed.
-        let mut ev = self.conn.prepare(
+        let mut ev = self.conn.prepare_cached(
             "SELECT e.id, e.session_id, e.turn_id, s.started_at, e.quote, e.reasoning,
                     e.normalized, t.text, e.start_byte, e.end_byte, COALESCE(s.title, '')
              FROM evidence e
@@ -1690,7 +1700,7 @@ impl Store {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
-        let mut rev = self.conn.prepare(
+        let mut rev = self.conn.prepare_cached(
             "SELECT id, prev_claim, new_claim, confidence, created_at, reverted_at
              FROM idea_revisions WHERE idea_id = ?1 ORDER BY created_at DESC",
         )?;
@@ -1713,7 +1723,7 @@ impl Store {
         // was only apparent is a decision about it, and being unable to take
         // it back made settling a permanent act over something the person
         // might simply have been wrong about that day.
-        let mut con = self.conn.prepare(
+        let mut con = self.conn.prepare_cached(
             "SELECT r.id, i.id, i.claim, i.title, r.reasoning, r.resolved_at, r.resolution
              FROM relations r
              JOIN ideas i ON i.id = CASE WHEN r.idea_a = ?1 THEN r.idea_b ELSE r.idea_a END
@@ -1744,7 +1754,7 @@ impl Store {
         // Walk-backs live as `related` rows whose reason carries the marker.
         // Shown beside the contradictions, with the marker stripped so the
         // person reads the reason and not the plumbing.
-        let mut wb = self.conn.prepare(
+        let mut wb = self.conn.prepare_cached(
             "SELECT r.id, i.id, i.claim, i.title, r.reasoning
              FROM relations r
              JOIN ideas i ON i.id = CASE WHEN r.idea_a = ?1 THEN r.idea_b ELSE r.idea_a END
@@ -2053,7 +2063,7 @@ impl Store {
     pub fn graph(&self, folder: Option<i64>) -> Result<Graph> {
         let mut g = Graph::default();
 
-        let mut sessions = self.conn.prepare(
+        let mut sessions = self.conn.prepare_cached(
             "SELECT s.id, s.started_at,
                     COALESCE((SELECT t.text FROM turns t
                               WHERE t.session_id = s.id AND t.role = 'user'
@@ -2091,7 +2101,7 @@ impl Store {
             g.nodes.push(row?);
         }
 
-        let mut ideas = self.conn.prepare(
+        let mut ideas = self.conn.prepare_cached(
             "SELECT i.id, i.claim,
                     (SELECT COUNT(DISTINCT e.session_id) FROM evidence e WHERE e.idea_id = i.id),
                     i.tag,
@@ -2151,7 +2161,7 @@ impl Store {
         // Bridges: what the person said made two contradicting ideas both
         // stand. It belongs to no conversation, only to the pair, so it is
         // drawn between them with a tether to each.
-        let mut bridges = self.conn.prepare(
+        let mut bridges = self.conn.prepare_cached(
             "SELECT id, idea_a, idea_b, resolution FROM relations
              WHERE kind = 'contradicts' AND resolved_at IS NOT NULL
                AND resolution IS NOT NULL AND trim(resolution) <> ''",
@@ -2203,7 +2213,7 @@ impl Store {
         // the shape: shared ideas are the only thing connecting one stretch of
         // thinking to another. Filtered against `here` so only links between
         // nodes that are actually on this map survive.
-        let mut from = self.conn.prepare("SELECT DISTINCT session_id, idea_id FROM evidence")?;
+        let mut from = self.conn.prepare_cached("SELECT DISTINCT session_id, idea_id FROM evidence")?;
         for row in from.query_map([], |r| {
             let (s, i): (i64, i64) = (r.get(0)?, r.get(1)?);
             Ok(GraphEdge {
@@ -2224,7 +2234,7 @@ impl Store {
         // Faint links between ideas judged related but not the same. Without
         // these a conservative merge threshold leaves the map with no structure
         // at all; with them it has structure without claiming false identity.
-        let mut rel = self.conn.prepare(
+        let mut rel = self.conn.prepare_cached(
             "SELECT id, idea_a, idea_b, kind, confidence, reasoning
              FROM relations WHERE resolved_at IS NULL",
         )?;
@@ -2268,7 +2278,7 @@ impl Store {
         // thoughts are related", so it earns a fainter, cheaper line rather
         // than the one reconciliation draws.
         let mut cat_stmt =
-            self.conn.prepare("SELECT id, tag FROM ideas WHERE tag <> '' ORDER BY tag, id")?;
+            self.conn.prepare_cached("SELECT id, tag FROM ideas WHERE tag <> '' ORDER BY tag, id")?;
         let by_tag: Vec<(i64, String)> = cat_stmt
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
@@ -2486,7 +2496,7 @@ impl Store {
     /// compared — cosine between two models' spaces is meaningless, and would
     /// silently produce nonsense candidates.
     pub fn ideas_with_embeddings(&self) -> Result<Vec<(i64, String, Vec<f32>)>> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             "SELECT i.id, i.claim, e.vec
              FROM ideas i JOIN embeddings e ON e.idea_id = i.id
              WHERE e.model = ?1",
@@ -2742,7 +2752,7 @@ impl Store {
 
     /// Open review items, newest first, for the human queue.
     pub fn list_review(&self) -> Result<Vec<ReviewItem>> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             "SELECT q.id, q.idea_a, q.idea_b, a.claim, b.claim, a.title, b.title,
                     q.kind, q.confidence, q.reason, q.merged_claim, q.votes, q.created_at
              FROM review_queue q
@@ -3034,7 +3044,7 @@ impl Store {
 
     /// Merges that can still be undone, newest first.
     pub fn list_merges(&self, limit: i64) -> Result<Vec<MergeItem>> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             "SELECT m.id, m.kept_id, k.claim, m.absorbed_id, m.claim,
                     m.verdict, m.confidence, m.created_at
              FROM idea_merges m JOIN ideas k ON k.id = m.kept_id
@@ -3182,7 +3192,7 @@ impl Store {
 
     /// Everything kept beside one claim, oldest first.
     pub fn addenda_for(&self, idea_id: i64) -> Result<Vec<Addendum>> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             "SELECT d.id, d.text, d.kind, o.claim
              FROM addenda d
              LEFT JOIN relations r ON r.id = d.relation_id
@@ -4565,7 +4575,7 @@ impl Store {
 
     /// Every folder, Root first, then by name.
     pub fn folders(&self) -> Result<Vec<Folder>> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             "SELECT f.id, f.name,
                     (SELECT COUNT(*) FROM sessions s WHERE s.folder_id = f.id)
              FROM folders f

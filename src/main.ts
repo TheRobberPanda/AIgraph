@@ -2,6 +2,12 @@
 // everything else. All that is left of the frontend outside `ui/`.
 import init, { mountApp } from "./wasm/aigraph_ui";
 import "./styles.css";
+// Surface styles kept apart from the main sheet: Review, and the workbench
+// layout Ask and Make share.
+import "./styles/review.css";
+import "./styles/workbench.css";
+import "./styles/ask.css";
+import "./styles/make.css";
 
 // While the window is in the background, decorative loops stop: nobody is
 // looking, and the webview repaints for each frame.

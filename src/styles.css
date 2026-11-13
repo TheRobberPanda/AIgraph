@@ -534,8 +534,10 @@ input, textarea {
 .statusbar .busy-item { color: var(--accent); }
 .statusbar .read-cost { color: var(--faint); font-variant-numeric: tabular-nums; }
 .statusbar .app-version { color: var(--faint); font-variant-numeric: tabular-nums; }
-/* A dev build says so, beside the version — see scripts/dev.sh. */
-.statusbar .app-version .dev-tag {
+/* A dev build says so, beside the version — see scripts/dev.sh. The rust
+   branch build (start.bat) gets the same tag in the same style. */
+.statusbar .app-version .dev-tag,
+.statusbar .app-version .rust-tag {
   margin-left: 0.4rem;
   padding: 0 0.35rem;
   border: 1px solid currentColor;
@@ -1217,6 +1219,9 @@ input, textarea {
 .import-note svg { width: 0.62rem; height: 0.62rem; }
 /* In the rail the mark is its icon alone — the word said on hover instead. */
 .import-note.compact { padding: 0.05rem 0.3rem; }
+/* Same pill for every mark; only the colour (and icon) differs. */
+.conv-tag.nomodel { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.conv-tag.short { color: var(--muted); border-color: color-mix(in srgb, var(--muted) 45%, transparent); }
 /* The row is a flex with its own gap, so the pill's trailing margin (right
    for a mark followed by a word elsewhere) doubled the space between the
    import and short marks. Inside the rail the gap is the only spacing. */
@@ -7075,16 +7080,6 @@ mark.repeated-word {
   white-space: nowrap;
 }
 
-/* A conversation of only a few turns: the imported mark, in grey, kept to an
-   icon so it takes less than the word ever did. */
-.import-note.short-note {
-  color: var(--muted);
-  border-color: color-mix(in srgb, var(--muted) 45%, transparent);
-  display: inline-flex;
-  align-items: center;
-  padding: 0.05rem 0.3rem;
-}
-.import-note.short-note svg { width: 0.8rem; height: 0.8rem; }
 
 /* Behind a row's actions opened over its title: the rest of the window goes dark. */
 .context-dim { position: fixed; z-index: 119; border-radius: 6px; background: rgba(0, 0, 0, 0.7); }
@@ -7278,34 +7273,6 @@ mark.repeated-word {
 /* The place button is a badge's anchor, so the count can sit on its corner. */
 .place-btn { position: relative; }
 
-.review-card {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  margin-bottom: 0.7rem;
-  padding: 0.7rem 0.8rem;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface-lift);
-}
-
-.review-pair {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 0.6rem;
-}
-
-.review-side { display: flex; flex-direction: column; gap: 0.15rem; }
-.review-side strong { font-size: 0.82rem; }
-
-.review-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 0.4rem;
-}
-
 .review-badge {
   position: absolute;
   top: -0.3rem;
@@ -7321,21 +7288,11 @@ mark.repeated-word {
   font-weight: 600;
 }
 
-@media (max-width: 640px) {
-  .review-pair { grid-template-columns: 1fr; }
-}
 
-
-/* Rail icon tags: one size, a shape each — circle imported, hexagon short,
-   diamond made without a model — so each reads without its colour. */
-.rail-name > .import-note.compact,
-.rail-name > .import-note.short-note,
-.rail-name > .import-note.nomodel-note {
+/* Rail icon tags: one shape, one size; the icon and colour tell them apart. */
+.rail-name > .import-note.compact {
   box-sizing: border-box; width: 1.15rem; height: 1.15rem; padding: 0;
-  justify-content: center; border: none;
+  justify-content: center; border: none; border-radius: 50%;
   background: color-mix(in srgb, currentColor 18%, transparent);
 }
 .rail-name > .import-note svg { width: 0.7rem; height: 0.7rem; }
-.rail-name > .import-note.compact { border-radius: 50%; }
-.rail-name > .import-note.short-note { border-radius: 0; clip-path: polygon(25% 3%, 75% 3%, 100% 50%, 75% 97%, 25% 97%, 0 50%); }
-.rail-name > .import-note.nomodel-note { color: var(--accent); border-radius: 0; clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }

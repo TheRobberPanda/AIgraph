@@ -654,7 +654,12 @@ pub fn migrate(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
          CREATE INDEX IF NOT EXISTS idx_relations_idea_b ON relations(idea_b);
          CREATE INDEX IF NOT EXISTS idx_sessions_folder  ON sessions(folder_id);
          CREATE INDEX IF NOT EXISTS idx_rejected_session ON rejected_ideas(session_id);
-         CREATE INDEX IF NOT EXISTS idx_ideas_archived   ON ideas(archived);",
+         CREATE INDEX IF NOT EXISTS idx_ideas_archived   ON ideas(archived);
+         CREATE INDEX IF NOT EXISTS idx_review_status    ON review_queue(status);
+         CREATE INDEX IF NOT EXISTS idx_review_idea_b    ON review_queue(idea_b);
+         CREATE INDEX IF NOT EXISTS idx_merges_kept      ON idea_merges(kept_id);
+         CREATE INDEX IF NOT EXISTS idx_merges_absorbed  ON idea_merges(absorbed_id);
+         CREATE INDEX IF NOT EXISTS idx_revisions_idea   ON idea_revisions(idea_id);",
     )?;
 
     let session_cols_ai: Vec<String> = conn
