@@ -3943,6 +3943,11 @@ export default function App() {
               dev
             </span>
           )}
+          {import.meta.env.VITE_BUILD_TAG === "rust" && (
+            <span className="rust-tag" title="Built from the rust branch — see start.bat">
+              rust
+            </span>
+          )}
         </span>
       </div>
     </main>

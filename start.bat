@@ -24,5 +24,8 @@ if not exist node_modules (
   )
 )
 
+rem Vite reads VITE_BUILD_TAG and the app shows a "rust" tag bottom-right.
+set "VITE_BUILD_TAG=rust"
+
 call npm run tauri dev -- %*
 if errorlevel 1 pause

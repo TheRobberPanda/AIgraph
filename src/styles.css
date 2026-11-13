@@ -534,8 +534,10 @@ input, textarea {
 .statusbar .busy-item { color: var(--accent); }
 .statusbar .read-cost { color: var(--faint); font-variant-numeric: tabular-nums; }
 .statusbar .app-version { color: var(--faint); font-variant-numeric: tabular-nums; }
-/* A dev build says so, beside the version — see scripts/dev.sh. */
-.statusbar .app-version .dev-tag {
+/* A dev build says so, beside the version — see scripts/dev.sh. The rust
+   branch build (start.bat) gets the same tag in the same style. */
+.statusbar .app-version .dev-tag,
+.statusbar .app-version .rust-tag {
   margin-left: 0.4rem;
   padding: 0 0.35rem;
   border: 1px solid currentColor;
