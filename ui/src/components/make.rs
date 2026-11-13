@@ -15,7 +15,6 @@ use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
 use serde_json::json;
-use wasm_bindgen::JsCast;
 
 use crate::components::book_writer::BookWriter;
 use crate::components::boundary::Boundary;
@@ -26,7 +25,7 @@ use crate::components::outputs::{DocThumb, ExportFiles, MakeOutputs, OutputFile}
 use crate::components::preset_preview::PresetPreview;
 use crate::components::prompt_helper::PromptHelper;
 use crate::icons::{IconBook, IconChevron, IconPlus, IconSend, IconStop};
-use crate::local::{fresh_id, listen_dom};
+use crate::local::fresh_id;
 use crate::on_bus;
 use crate::shared::chat::{wants_reasoning, REASONING_REFUSED};
 use crate::shared::compose::{
@@ -369,9 +368,8 @@ pub fn Make(
     let adding = RwSignal::new(false);
     // The prompt helper is open: an instruction written from an example.
     let ai_writing = RwSignal::new(false);
-    // The "Preset" dropdown: the saved instructions hide behind it.
-    let preset_open = RwSignal::new(false);
-    let preset_ref = NodeRef::<html::Div>::new();
+    // The side panel's open/closed state; only matters when it is folded away.
+    let side_open = RwSignal::new(false);
     let new_name = RwSignal::new(String::new());
     let new_prompt = use_remembered_text(Signal::derive(|| "draft.make.newPrompt".to_string()));
     let new_format = RwSignal::new("markdown".to_string());
@@ -479,28 +477,6 @@ pub fn Make(
                 let _ = threads.try_set(Vec::new());
             }
         }
-    });
-
-    // A preset dropdown closes on a click elsewhere, and on Escape.
-    Effect::new(move |_| {
-        if !preset_open.get() {
-            return;
-        }
-        let doc: web_sys::EventTarget = document().into();
-        listen_dom(&doc, "mousedown", None, move |e| {
-            let inside = preset_ref.try_get_untracked().flatten().is_some_and(|r| {
-                let target = e.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok());
-                r.contains(target.as_ref())
-            });
-            if !inside {
-                let _ = preset_open.try_set(false);
-            }
-        });
-        listen_dom(&doc, "keydown", None, move |e| {
-            if e.dyn_ref::<web_sys::KeyboardEvent>().is_some_and(|k| k.key() == "Escape") {
-                let _ = preset_open.try_set(false);
-            }
-        });
     });
 
     // The reply streams in whole, into the exchange that asked for it.
@@ -715,17 +691,24 @@ pub fn Make(
 
     // ── the page ────────────────────────────────────────────────────────────
 
+    // Nothing can be made while the folder is still loading, is busy, or has
+    // had every tick taken away.
+    let ask_disabled = move || busy.get() || packed.with(Option::is_none) || nothing.get();
+
+    // Make / Outputs, one switch with two faces: a segmented control in the head.
     let make_views = move || {
         view! {
-            <span class="make-views">
+            <span class="wb-seg" role="group" aria-label="Make or Outputs">
                 <button
-                    class=move || if page.get() == Page::Compose { "make-view on" } else { "make-view" }
+                    class=move || if page.get() == Page::Compose { "wb-seg-btn on" } else { "wb-seg-btn" }
+                    aria-pressed=move || (page.get() == Page::Compose).to_string()
                     on:click=move |_| page.set(Page::Compose)
                 >
                     "Make"
                 </button>
                 <button
-                    class=move || if page.get() == Page::Outputs { "make-view on" } else { "make-view" }
+                    class=move || if page.get() == Page::Outputs { "wb-seg-btn on" } else { "wb-seg-btn" }
+                    aria-pressed=move || (page.get() == Page::Outputs).to_string()
                     data-tip="Everything this folder has been made into"
                     on:click=move |_| page.set(Page::Outputs)
                 >
@@ -740,149 +723,133 @@ pub fn Make(
 
     let archive_page = move || {
         view! {
-            <div class="make-main">
-                // The tabs belong to the archive, not the document: opening one
-                // takes the page over, and a Make/Outputs switch floating above a
-                // document being read is two things where there is one.
-                {move || {
-                    (!output_open.get()).then(|| view! { <div class="make-head make-head-right">{make_views()}</div> })
-                }}
-                <MakeOutputs
-                    folder=folder
-                    compact=compact
-                    on_open_change=Callback::new(move |open: bool| output_open.set(open))
-                    open_id=Signal::derive(move || requested_output.get())
-                    on_open_consumed=Callback::new(move |()| requested_output.set(None))
-                    show_archived=false
-                    on_counts=Callback::new(move |(_, current): (i64, i64)| output_count.set(current as usize))
-                    on_retry=Callback::new(move |o: MakeOutput| {
-                        // Ask the same instruction again, from the Make page, so
-                        // the result is a fresh output rather than an overwrite.
-                        page.set(Page::Compose);
-                        let prompt = o.prompt.clone();
-                        let format = o.format.clone();
-                        let title = o.title.clone();
-                        leptos::task::spawn_local(async move {
-                            maker.ask(&prompt, &format, Some(&title)).await;
-                        });
-                    })
-                />
+            <div class="wb-grid wb-single">
+                <section class="wb-main">
+                    // The tabs belong to the archive, not the document: opening one
+                    // takes the page over, and a Make/Outputs switch floating above a
+                    // document being read is two things where there is one.
+                    {move || {
+                        (!output_open.get())
+                            .then(|| {
+                                view! {
+                                    <header class="wb-head">
+                                        <div class="wb-scope">{make_views()}</div>
+                                    </header>
+                                }
+                            })
+                    }}
+                    <div class="mk2-outputs-body">
+                        <MakeOutputs
+                            folder=folder
+                            compact=compact
+                            on_open_change=Callback::new(move |open: bool| output_open.set(open))
+                            open_id=Signal::derive(move || requested_output.get())
+                            on_open_consumed=Callback::new(move |()| requested_output.set(None))
+                            show_archived=false
+                            on_counts=Callback::new(move |(_, current): (i64, i64)| output_count.set(current as usize))
+                            on_retry=Callback::new(move |o: MakeOutput| {
+                                // Ask the same instruction again, from the Make page, so
+                                // the result is a fresh output rather than an overwrite.
+                                page.set(Page::Compose);
+                                let prompt = o.prompt.clone();
+                                let format = o.format.clone();
+                                let title = o.title.clone();
+                                leptos::task::spawn_local(async move {
+                                    maker.ask(&prompt, &format, Some(&title)).await;
+                                });
+                            })
+                        />
+                    </div>
+                </section>
             </div>
         }
     };
 
-    // The saved instructions, behind one button.
-    let preset_picker = move || {
+    // The saved instructions, one chip each. Choosing one opens the preview to
+    // argue over before anything is sent.
+    let preset_chips = move || {
         view! {
-            <div class="make-presets">
-            <div class="pick make-preset-pick" node_ref=preset_ref>
-                <button
-                    class=move || if preset_open.get() { "pick-head open" } else { "pick-head" }
-                    on:click=move |_| preset_open.update(|o| *o = !*o)
-                    aria-haspopup="listbox"
-                    aria-expanded=move || preset_open.get().to_string()
-                    data-tip="A saved instruction — make something from it"
-                >
-                    <span class="pick-label">
-                        {move || {
-                            let n = presets.with(Vec::len);
-                            if n == 0 { "Presets".to_string() } else { format!("Presets ({n})") }
-                        }}
-                    </span>
-                    <span class="pick-caret" aria-hidden="true"></span>
-                </button>
+            <div class="wb-chips">
                 {move || {
-                    preset_open.get()
-                        .then(|| {
+                    presets
+                        .get()
+                        .into_iter()
+                        .map(|p| {
+                            let pick = p.clone();
+                            let wording = p.prompt.clone();
+                            let format = if p.format.is_empty() {
+                                "markdown".to_string()
+                            } else {
+                                p.format.clone()
+                            };
                             view! {
-                                <ul class="pick-list make-preset-list" role="listbox">
-                                    {presets
-                                        .with(Vec::is_empty)
-                                        .then(|| {
-                                            view! {
-                                                <li class="muted make-preset-empty">"No saved instructions yet."</li>
-                                            }
-                                        })}
-                                    {presets
-                                        .get()
-                                        .into_iter()
-                                        .map(|p| {
-                                            let pick = p.clone();
-                                            let wording = p.prompt.clone();
-                                            let format = if p.format.is_empty() {
-                                                "markdown".to_string()
+                                <span class="wb-chip">
+                                    <button
+                                        class="wb-chip-main"
+                                        disabled=ask_disabled
+                                        data-tip=move || {
+                                            if nothing.get() {
+                                                "Nothing is chosen to make this out of".to_string()
                                             } else {
-                                                p.format.clone()
-                                            };
-                                            view! {
-                                                <li>
-                                                    <button
-                                                        class="pick-option"
-                                                        role="option"
-                                                        disabled=move || {
-                                                            busy.get() || packed.with(Option::is_none) || nothing.get()
-                                                        }
-                                                        data-tip=move || {
-                                                            if nothing.get() {
-                                                                "Nothing is chosen to make this out of".to_string()
-                                                            } else {
-                                                                wording.clone()
-                                                            }
-                                                        }
-                                                        on:click=move |_| {
-                                                            preset_open.set(false);
-                                                            previewing.set(Some(pick.clone()));
-                                                        }
-                                                    >
-                                                        <span class="pick-label">{p.name.clone()}</span>
-                                                        <span class="make-format">{format_label(&format)}</span>
-                                                    </button>
-                                                </li>
+                                                wording.clone()
                                             }
-                                        })
-                                        .collect::<Vec<_>>()}
-                                </ul>
+                                        }
+                                        on:click=move |_| previewing.set(Some(pick.clone()))
+                                    >
+                                        <span class="wb-chip-label">{p.name.clone()}</span>
+                                        <span class="wb-chip-tag">{format_label(&format)}</span>
+                                    </button>
+                                </span>
                             }
                         })
+                        .collect::<Vec<_>>()
                 }}
-            </div>
-
-            // One preset ships. This is how the rest arrive — written by whoever
-            // is going to press them, which is the only way the wording ends up
-            // sounding like anything in particular.
-            <button
-                class=move || if adding.get() { "icon-btn on" } else { "icon-btn" }
-                data-tip=move || if adding.get() { "Cancel" } else { "Write another instruction" }
-                on:click=move |_| {
-                    ai_writing.set(false);
-                    adding.update(|v| *v = !*v);
-                }
-            >
-                <IconPlus />
-            </button>
-            // The same thing the other way round: show what you want back and let
-            // the model write the instruction for it.
-            <button
-                class=move || if ai_writing.get() { "btn on" } else { "btn" }
-                data-tip=move || {
-                    if ai_writing.get() {
-                        "Cancel"
-                    } else {
-                        "Have AI write an instruction from an example"
-                    }
-                }
-                on:click=move |_| {
-                    adding.set(false);
-                    ai_writing.update(|v| *v = !*v);
-                }
-            >
-                "AI"
-            </button>
+                // One preset ships. This is how the rest arrive — written by
+                // whoever is going to press them, which is the only way the
+                // wording ends up sounding like anything in particular.
+                <span class=move || if adding.get() { "wb-chip new on" } else { "wb-chip new" }>
+                    <button
+                        class="wb-chip-main"
+                        title=move || presets.with(Vec::is_empty).then_some("No saved instructions yet.")
+                        aria-description=move || {
+                            presets.with(Vec::is_empty).then_some("No saved instructions yet.")
+                        }
+                        data-tip=move || if adding.get() { "Cancel" } else { "Write another instruction" }
+                        on:click=move |_| {
+                            ai_writing.set(false);
+                            adding.update(|v| *v = !*v);
+                        }
+                    >
+                        <IconPlus />
+                        <span class="wb-chip-label">"Write an instruction"</span>
+                    </button>
+                </span>
+                // The same thing the other way round: show what you want back and
+                // let the model write the instruction for it.
+                <span class=move || if ai_writing.get() { "wb-chip new on" } else { "wb-chip new" }>
+                    <button
+                        class="wb-chip-main"
+                        data-tip=move || {
+                            if ai_writing.get() {
+                                "Cancel"
+                            } else {
+                                "Have AI write an instruction from an example"
+                            }
+                        }
+                        on:click=move |_| {
+                            adding.set(false);
+                            ai_writing.update(|v| *v = !*v);
+                        }
+                    >
+                        <span class="wb-chip-label">"AI"</span>
+                    </button>
+                </span>
             </div>
         }
     };
 
-    // The book is one more thing a folder can be made into.
+    // The book is one more thing a folder can be made into: the chat turns into
+    // the writer, and back, with the material still chosen at the side.
     let book_toggle = move || {
         view! {
             <button
@@ -906,12 +873,12 @@ pub fn Make(
     // Lines of thought the folder keeps coming back to.
     let thread_cards = move || {
         view! {
-            <section class="make-threads">
+            <section class="mk2-threads">
                 <h3 class="section">"Keeps coming back"</h3>
-                <p class="muted make-threads-blurb">
+                <p class="muted mk2-threads-blurb">
                     "Ideas brought up again and again, and together. Pick one to write the book from it."
                 </p>
-                <div class="make-threads-list">
+                <ul class="wb-rows">
                     {threads
                         .get()
                         .into_iter()
@@ -930,22 +897,24 @@ pub fn Make(
                             let card = t.clone();
                             let talks = t.sessions.len();
                             view! {
-                                <button
-                                    class=if on { "make-thread-card on" } else { "make-thread-card" }
-                                    data-tip=tip
-                                    on:click=move |_| pick_thread(card.clone())
-                                >
-                                    <span class="make-thread-name">{t.title.clone()}</span>
-                                    <span class="make-thread-meta">
-                                        {t.ideas.len()} " ideas · " {talks} " "
-                                        {if talks == 1 { "conversation" } else { "conversations" }}
-                                        " · score " {format!("{:.1}", t.score)}
-                                    </span>
-                                </button>
+                                <li>
+                                    <button
+                                        class=if on { "wb-row on" } else { "wb-row" }
+                                        data-tip=tip
+                                        on:click=move |_| pick_thread(card.clone())
+                                    >
+                                        <span class="wb-row-main">{t.title.clone()}</span>
+                                        <span class="wb-row-meta">
+                                            {t.ideas.len()} " ideas · " {talks} " "
+                                            {if talks == 1 { "conversation" } else { "conversations" }}
+                                            " · score " {format!("{:.1}", t.score)}
+                                        </span>
+                                    </button>
+                                </li>
                             }
                         })
                         .collect::<Vec<_>>()}
-                </div>
+                </ul>
             </section>
         }
     };
@@ -953,7 +922,7 @@ pub fn Make(
     // A new instruction, written by hand.
     let new_preset_form = move || {
         view! {
-            <div class="make-new">
+            <div class="wb-form">
                 <input
                     class="field"
                     placeholder="What the button says — “A talk”"
@@ -967,27 +936,31 @@ pub fn Make(
                     prop:value=move || new_prompt.get()
                     on:input=move |e| new_prompt.set(event_target_value(&e))
                 ></textarea>
-                <div class="row">
-                    {OUTPUT_FORMATS
-                        .iter()
-                        .map(|f| {
-                            let value = f.value.to_string();
-                            let chosen = value.clone();
-                            view! {
-                                <button
-                                    class=move || {
-                                        if new_format.get() == chosen { "btn on" } else { "btn" }
-                                    }
-                                    data-tip=f.blurb
-                                    on:click=move |_| new_format.set(value.clone())
-                                >
-                                    {f.label}
-                                </button>
-                            }
-                        })
-                        .collect::<Vec<_>>()}
+                <div class="wb-form-row">
+                    <span class="wb-seg" role="group" aria-label="Format">
+                        {OUTPUT_FORMATS
+                            .iter()
+                            .map(|f| {
+                                let value = f.value.to_string();
+                                let chosen = value.clone();
+                                let pressed = value.clone();
+                                view! {
+                                    <button
+                                        class=move || {
+                                            if new_format.get() == chosen { "wb-seg-btn on" } else { "wb-seg-btn" }
+                                        }
+                                        aria-pressed=move || (new_format.get() == pressed).to_string()
+                                        data-tip=f.blurb
+                                        on:click=move |_| new_format.set(value.clone())
+                                    >
+                                        {f.label}
+                                    </button>
+                                }
+                            })
+                            .collect::<Vec<_>>()}
+                    </span>
                 </div>
-                <div class="row">
+                <div class="wb-form-row">
                     <button
                         class="btn"
                         disabled=move || new_name.with(|n| n.trim().is_empty()) || new_prompt.with(|p| p.trim().is_empty())
@@ -1003,124 +976,161 @@ pub fn Make(
 
     // The exchange so far: what was asked, and the archive card it left.
     let turns = move || {
-        view! {
-            <div class="make-thread">
-                {move || {
-                    (thread.with(Vec::is_empty) && packed.with(Option::is_some))
-                        .then(|| {
-                            view! {
-                                <p class="empty">
-                                    <strong>"Ask for something."</strong>
-                                    <span class="muted">
-                                        " Everything said in " {here.get()} " is in front of the model."
-                                    </span>
-                                </p>
-                            }
-                        })
-                }}
-
-                {thread
-                    .get()
-                    .into_iter()
-                    .map(|x| {
-                        let card = x.output.clone();
-                        let asked = x.asked.clone();
-                        let raw = x.raw;
-                        let answer = x.answer.clone();
-                        let exports = x.exports.clone();
-                        let export_error = x.export_error.clone();
-                        let mine = x.clone();
-                        let for_save = x.clone();
-                        view! {
-                            <div class="make-turn">
-                                <p class="make-asked">{asked}</p>
-                                {match card {
-                                    Some(o) => {
-                                        let title = if o.title.is_empty() {
-                                            "Made something".to_string()
-                                        } else {
-                                            o.title.clone()
-                                        };
-                                        let talks = o.sessions.len();
-                                        let opens = o.clone();
-                                        view! {
-                                            <button
-                                                class="make-output-card"
-                                                data-tip="Open it"
-                                                on:click=move |_| opening.set(Some(opens.clone()))
-                                            >
-                                                <DocThumb
-                                                    content=o.content.clone()
-                                                    format=o.format.clone()
-                                                    title=title.clone()
-                                                />
-                                                <span class="make-output-title">{title}</span>
-                                                <span class="make-output-meta">
-                                                    {format_label(&o.format)} " · from "
-                                                    {if talks == 1 {
-                                                        "1 conversation".to_string()
-                                                    } else {
-                                                        format!("{talks} conversations")
-                                                    }}
-                                                    " · open"
-                                                </span>
-                                            </button>
-                                        }
-                                            .into_any()
-                                    }
-                                    None if raw => {
-                                        view! {
-                                            <div class="make-answer">
-                                                <Markdown text=answer />
-                                            </div>
-                                        }
-                                            .into_any()
-                                    }
-                                    None => {
-                                        view! {
-                                            <div class="make-answer">
-                                                {if answer.is_empty() {
-                                                    view! { <span class="spinner" aria-hidden="true"></span> }.into_any()
+        thread
+            .get()
+            .into_iter()
+            .map(|x| {
+                let card = x.output.clone();
+                let asked = x.asked.clone();
+                let raw = x.raw;
+                let answer = x.answer.clone();
+                let exports = x.exports.clone();
+                let export_error = x.export_error.clone();
+                let mine = x.clone();
+                let for_save = x.clone();
+                view! {
+                    <div class="wb-turn">
+                        <p class="wb-asked">{asked}</p>
+                        {match card {
+                            Some(o) => {
+                                let title = if o.title.is_empty() {
+                                    "Made something".to_string()
+                                } else {
+                                    o.title.clone()
+                                };
+                                let talks = o.sessions.len();
+                                let opens = o.clone();
+                                // The archive card, not the text: a miniature of the
+                                // document itself, the way the outputs page draws it.
+                                view! {
+                                    <button
+                                        class="wb-output"
+                                        data-tip="Open it"
+                                        on:click=move |_| opening.set(Some(opens.clone()))
+                                    >
+                                        <span class="wb-output-head">
+                                            <span class="wb-output-title">{title.clone()}</span>
+                                            <span class="wb-output-meta">
+                                                {format_label(&o.format)} " · from "
+                                                {if talks == 1 {
+                                                    "1 conversation".to_string()
                                                 } else {
-                                                    view! { <span class="muted">"Filing what came back…"</span> }.into_any()
+                                                    format!("{talks} conversations")
                                                 }}
-                                            </div>
-                                        }
-                                            .into_any()
+                                                " · open"
+                                            </span>
+                                        </span>
+                                        <DocThumb
+                                            content=o.content.clone()
+                                            format=o.format.clone()
+                                            title=title
+                                        />
+                                    </button>
+                                }
+                                    .into_any()
+                            }
+                            // Filing failed; the reply is shown rather than lost.
+                            None if raw => {
+                                view! {
+                                    <div class="wb-answer">
+                                        <Markdown text=answer />
+                                    </div>
+                                }
+                                    .into_any()
+                            }
+                            None => {
+                                view! {
+                                    <div class="wb-answer">
+                                        {if answer.is_empty() {
+                                            view! { <span class="spinner" aria-hidden="true"></span> }.into_any()
+                                        } else {
+                                            view! { <span class="muted">"Filing what came back…"</span> }.into_any()
+                                        }}
+                                    </div>
+                                }
+                                    .into_any()
+                            }
+                        }}
+                        // Files the model's own export command wrote. A file is the
+                        // point of the ask; it is named where it went.
+                        {export_error.map(|e| view! { <p class="error">{e}</p> })}
+                        <ExportFiles files=exports />
+                        {move || {
+                            let made = for_save.clone();
+                            let label = mine
+                                .output
+                                .as_ref()
+                                .map(|o| format_label(&o.format))
+                                .unwrap_or("Markdown");
+                            (!busy.get() && made.output.is_some())
+                                .then(|| {
+                                    view! {
+                                        <div class="wb-actions">
+                                            <button class="btn" on:click=move |_| keep(made.clone())>
+                                                "Save as " {label}
+                                            </button>
+                                        </div>
                                     }
-                                }}
-                                {export_error.map(|e| view! { <p class="error">{e}</p> })}
-                                <ExportFiles files=exports />
-                                {move || {
-                                    let made = for_save.clone();
-                                    let label = mine
-                                        .output
-                                        .as_ref()
-                                        .map(|o| format_label(&o.format))
-                                        .unwrap_or("Markdown");
-                                    (!busy.get() && made.output.is_some())
-                                        .then(|| {
-                                            view! {
-                                                <div class="row">
-                                                    <button class="btn" on:click=move |_| keep(made.clone())>
-                                                        "Save as " {label}
-                                                    </button>
-                                                </div>
-                                            }
-                                        })
-                                }}
-                            </div>
-                        }
-                    })
-                    .collect::<Vec<_>>()}
-                <div node_ref=end></div>
-            </div>
-        }
+                                })
+                        }}
+                    </div>
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+
+    // Nothing asked yet: say so, and offer the first few saved instructions.
+    let empty_state = move || {
+        (thread.with(Vec::is_empty) && packed.with(Option::is_some))
+            .then(|| {
+                view! {
+                    <div class="wb-empty">
+                        <strong class="wb-empty-title">"Ask for something."</strong>
+                        <span class="wb-empty-sub">
+                            "Everything said in " {move || here.get()} " is in front of the model."
+                        </span>
+                        {move || {
+                            (!presets.with(Vec::is_empty))
+                                .then(|| {
+                                    view! {
+                                        <div class="wb-suggest">
+                                            {presets
+                                                .get()
+                                                .into_iter()
+                                                .take(4)
+                                                .map(|p| {
+                                                    let pick = p.clone();
+                                                    let wording = p.prompt.clone();
+                                                    view! {
+                                                        <button
+                                                            class="wb-suggest-card"
+                                                            disabled=ask_disabled
+                                                            data-tip=move || {
+                                                                if nothing.get() {
+                                                                    "Nothing is chosen to make this out of".to_string()
+                                                                } else {
+                                                                    wording.clone()
+                                                                }
+                                                            }
+                                                            on:click=move |_| previewing.set(Some(pick.clone()))
+                                                        >
+                                                            {p.name.clone()}
+                                                        </button>
+                                                    }
+                                                })
+                                                .collect::<Vec<_>>()}
+                                        </div>
+                                    }
+                                })
+                        }}
+                    </div>
+                }
+            })
     };
 
     let composer = move || {
         view! {
-            <div class="composer-box make-box">
+            <div class="wb-composer">
                 <textarea
                     prop:value=move || draft.get()
                     placeholder=move || {
@@ -1148,7 +1158,7 @@ pub fn Make(
                         }
                     }
                 ></textarea>
-                <div class="bar">
+                <div class="wb-composer-bar">
                     // As in the chat: what is heard goes into the box to be
                     // edited, and nothing is sent until Ask is pressed.
                     {view! {
@@ -1202,7 +1212,7 @@ pub fn Make(
                         if busy.get() {
                             view! {
                                 <button
-                                    class="btn grow"
+                                    class="btn grow wb-send"
                                     data-tip="Stop writing and keep what has arrived"
                                     on:click=move |_| {
                                         leptos::task::spawn_local(async move {
@@ -1218,7 +1228,7 @@ pub fn Make(
                         } else {
                             view! {
                                 <button
-                                    class="btn btn-send grow"
+                                    class="btn btn-send grow wb-send"
                                     disabled=move || {
                                         draft.with(|d| d.trim().is_empty())
                                             || packed.with(Option::is_none)
@@ -1245,11 +1255,13 @@ pub fn Make(
 
     let book_panel = move || {
         view! {
-            <div class="make-book">
-                {move || threads.with(|t| !t.is_empty()).then(thread_cards)}
-                <Boundary what="The book writer">
-                    <BookWriter folder=folder ideas=Signal::derive(move || book_ideas.get()) />
-                </Boundary>
+            <div class="wb-scroll">
+                <div class="wb-column mk2-book">
+                    {move || threads.with(|t| !t.is_empty()).then(thread_cards)}
+                    <Boundary what="The book writer">
+                        <BookWriter folder=folder ideas=Signal::derive(move || book_ideas.get()) />
+                    </Boundary>
+                </div>
             </div>
         }
     };
@@ -1417,55 +1429,62 @@ pub fn Make(
 
     let picker = move || {
         view! {
-            <div class="make-picker">
-                // Standing open in its own column, so the header is a heading. The
-                // narrow advanced panel has no room for that and keeps the toggle.
-                <button class="make-picker-head" disabled=!compact on:click=move |_| picking.update(|v| *v = !*v)>
-                    {compact.then(|| view! { <IconChevron /> })}
-                    {move || {
-                        if nothing.get() {
-                            view! { <span class="warn">"Nothing chosen"</span> }.into_any()
-                        } else if everything.get() {
-                            view! {
-                                "Everything in " {here.get()}
-                                {packed
+            <aside class="wb-side">
+                <div class="wb-side-head">
+                    // Standing open in its own column, so the header is a heading. The
+                    // narrow advanced panel has no room for that and keeps the toggle.
+                    <button class="mk2-picker-btn" disabled=!compact on:click=move |_| picking.update(|v| *v = !*v)>
+                        {compact.then(|| view! { <IconChevron /> })}
+                        <span>
+                            {move || {
+                                if nothing.get() {
+                                    // Said plainly rather than left to be inferred from a
+                                    // row of empty boxes under a heading claiming the
+                                    // opposite.
+                                    view! { <span class="warn">"Nothing chosen"</span> }.into_any()
+                                } else if everything.get() {
+                                    view! {
+                                        "Everything in " {here.get()}
+                                        {packed
+                                            .get()
+                                            .map(|p| {
+                                                format!(
+                                                    " — {} {}",
+                                                    p.conversations,
+                                                    if p.conversations == 1 { "conversation" } else { "conversations" },
+                                                )
+                                            })}
+                                    }
+                                        .into_any()
+                                } else {
+                                    view! {
+                                        {picked_sessions.with(HashSet::len)}
+                                        " "
+                                        {if picked_sessions.with(HashSet::len) == 1 { "conversation" } else { "conversations" }}
+                                        {move || {
+                                            let n = picked_ideas.with(HashSet::len);
+                                            (n > 0).then(|| format!(", {n} ideas"))
+                                        }}
+                                        " chosen"
+                                    }
+                                        .into_any()
+                                }
+                            }}
+                            {move || {
+                                packed
                                     .get()
-                                    .map(|p| {
-                                        format!(
-                                            " — {} {}",
-                                            p.conversations,
-                                            if p.conversations == 1 { "conversation" } else { "conversations" },
-                                        )
-                                    })}
-                            }
-                                .into_any()
-                        } else {
-                            view! {
-                                {picked_sessions.with(HashSet::len)}
-                                " "
-                                {if picked_sessions.with(HashSet::len) == 1 { "conversation" } else { "conversations" }}
-                                {move || {
-                                    let n = picked_ideas.with(HashSet::len);
-                                    (n > 0).then(|| format!(", {n} ideas"))
-                                }}
-                                " chosen"
-                            }
-                                .into_any()
-                        }
-                    }}
-                    {move || {
-                        packed
-                            .get()
-                            .filter(|p| p.dropped > 0)
-                            .map(|p| view! { <span class="muted">" · " {p.dropped} " too old to fit"</span> })
-                    }}
-                </button>
+                                    .filter(|p| p.dropped > 0)
+                                    .map(|p| view! { <span class="muted">" · " {p.dropped} " too old to fit"</span> })
+                            }}
+                        </span>
+                    </button>
+                </div>
 
                 {move || {
                     (picking.get() || !compact)
                         .then(|| {
                             view! {
-                                <div class="make-picker-body">
+                                <div class="wb-side-scroll">
                                     <div class="row pick-all">
                                         <button
                                             class="link"
@@ -1507,107 +1526,162 @@ pub fn Make(
                             }
                         })
                 }}
+            </aside>
+        }
+    };
+
+    // The head's button for the side panel: what is chosen, said in a line.
+    let side_button = move || {
+        view! {
+            <button
+                class="wb-sidebtn"
+                aria-expanded=move || side_open.get().to_string()
+                aria-label="What it is made from"
+                data-tip="What it is made from"
+                on:click=move |_| {
+                    side_open.update(|o| *o = !*o);
+                    picking.set(true);
+                }
+            >
+                <span class="wb-sidebtn-icon">
+                    <IconChevron />
+                </span>
+                {move || {
+                    if nothing.get() {
+                        "Nothing chosen".to_string()
+                    } else {
+                        let convs = if everything.get() {
+                            tree.with(Vec::len)
+                        } else {
+                            picked_sessions.with(HashSet::len)
+                        };
+                        let ideas = match book_ideas.get() {
+                            Some(chosen) => chosen.len(),
+                            None => tree.with(|t| t.iter().map(|c| c.ideas.len()).sum::<usize>()),
+                        };
+                        format!(
+                            "{convs} {} · {ideas} {}",
+                            if convs == 1 { "conversation" } else { "conversations" },
+                            if ideas == 1 { "idea" } else { "ideas" },
+                        )
+                    }
+                }}
+            </button>
+        }
+    };
+
+    // Asking, with the instructions in the strip above it and the material
+    // beside it.
+    let chat_page = move || {
+        view! {
+            <div class=move || {
+                format!(
+                    "wb-grid{}{}",
+                    if tree.with(Vec::is_empty) { " wb-single" } else { "" },
+                    if side_open.get() { " side-open" } else { "" },
+                )
+            }>
+                <section class="wb-main">
+                    <header class="wb-head">
+                        <div class="wb-scope">
+                            {make_views()} <span class="row-meta">{move || here.get()}</span>
+                        </div>
+                        <div class="wb-head-end">
+                            {book_toggle()} {move || tree.with(|t| !t.is_empty()).then(side_button)}
+                        </div>
+                    </header>
+
+                    <Show
+                        when=move || book_mode.get()
+                        fallback=move || {
+                            view! {
+                                {preset_chips()}
+
+                                <div class="wb-column wb-top">
+                                    <Show when=move || ai_writing.get()>
+                                        <div class="wb-form">
+                                            <PromptHelper on_add=Callback::new(move |p: Preset| add_written_preset(p)) />
+                                        </div>
+                                    </Show>
+                                    <Show when=move || adding.get()>{new_preset_form()}</Show>
+
+                                    {move || {
+                                        error
+                                            .get()
+                                            .map(|e| {
+                                                let refused = wants_reasoning(&e);
+                                                let again = failed_ask.get_value();
+                                                let shown = if refused {
+                                                    REASONING_REFUSED.to_string()
+                                                } else {
+                                                    e.clone()
+                                                };
+                                                view! {
+                                                    <p class="error">
+                                                        {shown}
+                                                        {refused
+                                                            .then(|| {
+                                                                view! {
+                                                                    <button
+                                                                        class="btn error-action"
+                                                                        on:click=move |_| {
+                                                                            let ask_again = again.clone();
+                                                                            failed_ask.set_value(None);
+                                                                            leptos::task::spawn_local(async move {
+                                                                                let Ok(mut s) = get_settings().await else {
+                                                                                    return;
+                                                                                };
+                                                                                s.reasoning = true;
+                                                                                s.reasoning_auto = false;
+                                                                                if let Err(e) = save_settings(&s).await {
+                                                                                    let _ = error.try_set(Some(e));
+                                                                                    return;
+                                                                                }
+                                                                                let _ = error.try_set(None);
+                                                                                if let Some((text, format, name)) = ask_again {
+                                                                                    maker.ask(&text, &format, name.as_deref()).await;
+                                                                                }
+                                                                            });
+                                                                        }
+                                                                    >
+                                                                        {if again.is_some() {
+                                                                            "Turn reasoning on and ask again"
+                                                                        } else {
+                                                                            "Turn reasoning on"
+                                                                        }}
+                                                                    </button>
+                                                                }
+                                                            })}
+                                                    </p>
+                                                }
+                                            })
+                                    }}
+                                    {move || saved.get().map(|s| view! { <p class="blurb">{s}</p> })}
+                                </div>
+
+                                <div class="wb-scroll">
+                                    <div class="wb-column">
+                                        {empty_state} {move || turns()} <div node_ref=end></div>
+                                    </div>
+                                </div>
+
+                                <div class="wb-dock">
+                                    <div class="wb-column">{composer()}</div>
+                                </div>
+                            }
+                        }
+                    >
+                        {book_panel()}
+                    </Show>
+                </section>
+
+                {move || tree.with(|t| !t.is_empty()).then(picker)}
             </div>
         }
     };
 
-
-    // Asking, with the instructions in its header and the material beside it.
-    let chat_page = move || {
-        view! {
-            <aside class="make-chat">
-                <div class="make-head">
-                    // The instructions, at the top left of the chat. Pressing one
-                    // fills the box below with its wording and sends it.
-                    {move || (!book_mode.get()).then(preset_picker)}
-                    {book_toggle()}
-                </div>
-
-                <Show
-                    when=move || book_mode.get()
-                    fallback=move || {
-                        view! {
-                            <Show when=move || ai_writing.get()>
-                                <div class="make-new">
-                                    <PromptHelper on_add=Callback::new(move |p: Preset| add_written_preset(p)) />
-                                </div>
-                            </Show>
-                            <Show when=move || adding.get()>{new_preset_form()}</Show>
-
-                            {move || {
-                                error
-                                    .get()
-                                    .map(|e| {
-                                        let refused = wants_reasoning(&e);
-                                        let again = failed_ask.get_value();
-                                        let shown = if refused {
-                                            REASONING_REFUSED.to_string()
-                                        } else {
-                                            e.clone()
-                                        };
-                                        view! {
-                                            <p class="error">
-                                                {shown}
-                                                {refused
-                                                    .then(|| {
-                                                        view! {
-                                                            <button
-                                                                class="btn error-action"
-                                                                on:click=move |_| {
-                                                                    let ask_again = again.clone();
-                                                                    failed_ask.set_value(None);
-                                                                    leptos::task::spawn_local(async move {
-                                                                        let Ok(mut s) = get_settings().await else {
-                                                                            return;
-                                                                        };
-                                                                        s.reasoning = true;
-                                                                        s.reasoning_auto = false;
-                                                                        if let Err(e) = save_settings(&s).await {
-                                                                            let _ = error.try_set(Some(e));
-                                                                            return;
-                                                                        }
-                                                                        let _ = error.try_set(None);
-                                                                        if let Some((text, format, name)) = ask_again {
-                                                                            maker.ask(&text, &format, name.as_deref()).await;
-                                                                        }
-                                                                    });
-                                                                }
-                                                            >
-                                                                {if again.is_some() {
-                                                                    "Turn reasoning on and ask again"
-                                                                } else {
-                                                                    "Turn reasoning on"
-                                                                }}
-                                                            </button>
-                                                        }
-                                                    })}
-                                            </p>
-                                        }
-                                    })
-                            }}
-                            {move || saved.get().map(|s| view! { <p class="blurb">{s}</p> })}
-
-                            {turns()}
-                            {composer()}
-                        }
-                    }
-                >
-                    {book_panel()}
-                </Show>
-            </aside>
-
-            <aside class="make-side">
-                // Make / Outputs at the top right, above and inside this column.
-                <div class="make-side-head">{make_views()}</div>
-                {move || tree.with(|t| !t.is_empty()).then(picker)}
-            </aside>
-        }
-    };
-
     view! {
-        <div class=if compact { "pane-inner make" } else { "pane-inner make roomy" }>
-            // Two columns where there is room: the asking on the left with the
-            // instructions in its header, what it is being made from on the right.
+        <div class=if compact { "wb-shell wb-compact" } else { "wb-shell" }>
             {move || {
                 if page.get() == Page::Outputs {
                     archive_page().into_any()

@@ -239,7 +239,8 @@
 .rv-toast {
   position: fixed;
   left: 50%;
-  bottom: 1.5rem;
+  /* Above the action bar, inside the sheet, not under its bottom edge. */
+  bottom: 5.5rem;
   z-index: 90;
   transform: translateX(-50%);
   display: flex;
@@ -276,3 +277,6 @@
   .rv-pair { grid-template-columns: 1fr; }
   .rv-question h2 { font-size: 1.2rem; }
 }
+
+/* The head is a tight row: its buttons keep to one line. */
+.head .head-end > .btn { white-space: nowrap; }

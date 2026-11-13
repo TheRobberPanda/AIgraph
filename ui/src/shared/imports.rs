@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::local::{now_iso, now_ms, store, stored, Bus};
+use crate::shared::chat::SessionSummary;
 use crate::tauri::{call, invoke};
 
 type R<T> = Result<T, String>;
@@ -52,6 +53,28 @@ pub fn is_import_conversation(model: &str) -> bool {
 
 pub fn is_no_model_conversation(model: &str) -> bool {
     model == "imported/nomodel"
+}
+
+/// At or under this many turns a conversation may be marked short…
+const SHORT_TURNS: i64 = 3;
+/// …if it also says no more than this: one long pasted message is not short.
+const SHORT_CHARS: f64 = 600.0;
+
+pub fn is_short(s: &SessionSummary) -> bool {
+    s.turn_count <= SHORT_TURNS && s.text_chars <= SHORT_CHARS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_short_needs_both_brief_and_small() {
+        let mut s = SessionSummary { turn_count: 2, text_chars: 200.0, ..Default::default() };
+        assert!(is_short(&s));
+        s.text_chars = 900.0;
+        assert!(!is_short(&s));
+    }
 }
 
 /// One markdown note in an Obsidian vault, as an import.

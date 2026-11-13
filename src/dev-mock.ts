@@ -155,6 +155,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
   load_draft: () => "",
   save_draft: () => null,
   compose_load: () => packed,
+  ask_load: () => packed,
   compose_select: () => packed,
   compose_selectable: () => [],
   compose_clear: () => null,

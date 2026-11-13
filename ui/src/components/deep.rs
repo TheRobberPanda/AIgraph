@@ -9,7 +9,7 @@ use leptos::html;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
-use crate::components::definitions::{Addenda, ImportNote};
+use crate::components::definitions::{Addenda, ConvTag, ConvTagKind};
 use crate::components::kit::Sheet;
 use crate::components::markdown::Markdown;
 use crate::components::resolve::{Resolve, Side};
@@ -21,7 +21,7 @@ use crate::shared::chat::list_sessions;
 use crate::shared::ideas::{
     extract_session, extraction_progress, unresolve_relation, ExtractionProgress, EXTRACTION_PROGRESS,
 };
-use crate::shared::imports::is_import_conversation;
+use crate::shared::imports::{is_import_conversation, is_no_model_conversation};
 use crate::shared::labels::label_color;
 use crate::shared::recall::recall_sentences;
 use crate::shared::similarity::{mark_words, repeated_sentences};
@@ -778,7 +778,9 @@ pub fn ConversationFile(
                             <span class="deep-title">
                                 // The same marks the rail gives it, so it
                                 // reads as the same thing.
-                                {is_import_conversation(&v.model).then(|| view! { <ImportNote /> })}
+                                {is_import_conversation(&v.model).then(|| view! { <ConvTag kind=ConvTagKind::Import /> })}
+                                {is_no_model_conversation(&v.model)
+                                    .then(|| view! { <ConvTag kind=ConvTagKind::NoModel /> })}
                                 <span class="muted">{name}</span>
                                 // The group rides as a dot in its colour, as
                                 // in the rail — not a word chip. The dot

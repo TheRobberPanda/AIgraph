@@ -16,7 +16,7 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
 use crate::components::deep::{ConversationFile, IdeaFile};
-use crate::components::definitions::{Addenda, ImportNote};
+use crate::components::definitions::{Addenda, ConvTag, ConvTagKind};
 use crate::components::folders::MoveTo;
 use crate::components::import_chat::ImportChat;
 use crate::components::kit::{ArmedButton, Confirm, Sheet};
@@ -33,7 +33,7 @@ use crate::shared::ideas::{
     extraction_progress, keep_progress, list_ideas, on_ideas_changed, reextract_session, Evidence,
     ExtractionProgress, Idea, EXTRACTION_PROGRESS,
 };
-use crate::shared::imports::is_import_conversation;
+use crate::shared::imports::{is_import_conversation, is_no_model_conversation, is_short};
 use crate::shared::labels::label_color;
 use crate::shared::similarity::{
     dismissed_repeats, later_repeats, repeated_among, REPEATS_CHANGED,
@@ -320,6 +320,8 @@ fn CurrentGroup(
     let label = label_of(&session);
     let tip = head_tip(&session, count);
     let imported = is_import_conversation(&session.model);
+    let no_model = is_no_model_conversation(&session.model);
+    let short = !session.started_at.is_empty() && is_short(&session);
     let tags = session.tags.clone();
     let needs_digest =
         session.digested_turns < session.turn_count || session.extract_state != "done";
@@ -343,7 +345,9 @@ fn CurrentGroup(
             >
                 <span class="selected-mark" aria-hidden="true">"Selected"</span>
                 <button class="tree-title" on:click=move |_| open_conversation(panel, sid, None)>
-                    {imported.then(|| view! { <ImportNote /> })}
+                    {imported.then(|| view! { <ConvTag kind=ConvTagKind::Import /> })}
+                    {no_model.then(|| view! { <ConvTag kind=ConvTagKind::NoModel /> })}
+                    {short.then(|| view! { <ConvTag kind=ConvTagKind::Short /> })}
                     {label.clone()}
                     {(!tags.is_empty()).then(|| tag_swatches(tags.clone()))}
                 </button>
@@ -421,6 +425,8 @@ fn GroupRow(
     let label = label_of(&session);
     let tip = head_tip(&session, count);
     let imported = is_import_conversation(&session.model);
+    let no_model = is_no_model_conversation(&session.model);
+    let short = !session.started_at.is_empty() && is_short(&session);
     let tags = session.tags.clone();
     let needs_digest =
         session.digested_turns < session.turn_count || session.extract_state != "done";
@@ -520,7 +526,9 @@ fn GroupRow(
                         class="tree-title"
                         on:click=move |_| open_conversation(panel, sid, None)
                     >
-                        {imported.then(|| view! { <ImportNote /> })}
+                        {imported.then(|| view! { <ConvTag kind=ConvTagKind::Import /> })}
+                        {no_model.then(|| view! { <ConvTag kind=ConvTagKind::NoModel /> })}
+                        {short.then(|| view! { <ConvTag kind=ConvTagKind::Short /> })}
                         {label.clone()}
                         {(!tags.is_empty()).then(|| tag_swatches(tags.clone()))}
                     </button>
@@ -1180,6 +1188,8 @@ pub fn Ideas(
                                                         let sid = session.id;
                                                         let label = short_title(&label_of(&session), SHORT);
                                                         let imported = is_import_conversation(&session.model);
+                                                        let no_model = is_no_model_conversation(&session.model);
+                                                        let short = !session.started_at.is_empty() && is_short(&session);
                                                         let turns = session.turn_count;
                                                         let archived = session.archived;
                                                         let to_drop = session.clone();
@@ -1197,7 +1207,9 @@ pub fn Ideas(
                                                                 >
                                                                     <span class="dot" aria-hidden="true"></span>
                                                                     <span class="row-main">
-                                                                        {imported.then(|| view! { <ImportNote /> })}
+                                                                        {imported.then(|| view! { <ConvTag kind=ConvTagKind::Import /> })}
+                                                                        {no_model.then(|| view! { <ConvTag kind=ConvTagKind::NoModel /> })}
+                                                                        {short.then(|| view! { <ConvTag kind=ConvTagKind::Short /> })}
                                                                         {label}
                                                                     </span>
                                                                     <span class="row-meta">

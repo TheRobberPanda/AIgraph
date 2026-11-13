@@ -18,7 +18,6 @@ use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
-use wasm_bindgen::JsCast;
 
 use crate::components::kit::{Select, SelectOption};
 use crate::components::markdown::Markdown;
@@ -26,7 +25,7 @@ use crate::format::long_date;
 use crate::icons::{
     IconCheck, IconClose, IconFolder, IconPencil, IconPlus, IconRepeat, IconSend, IconStop,
 };
-use crate::local::{fresh_id, listen_dom, now_iso, now_ms, store, stored};
+use crate::local::{fresh_id, now_iso, now_ms, store, stored};
 use crate::shared::chat::{wants_reasoning, REASONING_REFUSED};
 use crate::shared::compose::{
     ask_clear, ask_load, ask_send, stop_generation, Packed, Token, ASK_REASONING, ASK_TOKEN,
@@ -321,9 +320,8 @@ pub fn Ask(initial_folder: i64, local: bool) -> impl IntoView {
     let editing = RwSignal::new(None::<Preset>);
     let edit_name = RwSignal::new(String::new());
     let edit_prompt = RwSignal::new(String::new());
-    // The "Preset" dropdown: which kept questions hide behind it.
-    let preset_open = RwSignal::new(false);
-    let preset_ref = NodeRef::<html::Div>::new();
+    // The side panel of questions asked before, closed until wanted.
+    let side_open = RwSignal::new(false);
     let new_name = RwSignal::new(String::new());
     let new_prompt = use_remembered_text(Signal::stored("draft.ask.newPrompt".to_string()));
     let end = NodeRef::<html::Div>::new();
@@ -344,25 +342,6 @@ pub fn Ask(initial_folder: i64, local: bool) -> impl IntoView {
         let _ = presets.try_set(s.ask_presets);
     });
 
-    // The kept questions close on a press elsewhere or on Escape, not only on
-    // their own button.
-    {
-        let doc: web_sys::EventTarget = document().into();
-        listen_dom(&doc, "mousedown", None, move |e| {
-            let outside = preset_ref.try_get_untracked().flatten().is_some_and(|root| {
-                let target = e.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok());
-                !root.contains(target.as_ref())
-            });
-            if outside {
-                let _ = preset_open.try_set(false);
-            }
-        });
-        listen_dom(&doc, "keydown", None, move |e| {
-            if e.dyn_ref::<web_sys::KeyboardEvent>().is_some_and(|k| k.key() == "Escape") {
-                let _ = preset_open.try_set(false);
-            }
-        });
-    }
 
     // A different folder is different material, so the answers about the last
     // one go with it.
@@ -564,501 +543,540 @@ pub fn Ask(initial_folder: i64, local: bool) -> impl IntoView {
     // token.
     let turns = move || (0..kept_thread().with(Vec::len)).collect::<Vec<usize>>();
 
+    // A kept question asked from a chip or a suggestion card alike.
+    let chip_ask = Callback::new(move |prompt: String| {
+        adding.set(false);
+        ask_question.run(prompt);
+    });
+    let ask_disabled = move || kept_busy().get() || !has_packed() || empty_folder();
+
     view! {
-        <div class="ask-layout">
-            <div class="pane-inner ask">
-                <div class="ask-head">
-                    <Select
-                        value=pick_value
-                        options=pick_options
-                        icon=|| view! { <IconFolder /> }
-                        tip="Which conversations the question is asked of"
-                        on_change=Callback::new(move |v: String| {
-                            kept_folder().set(if v == ALL { None } else { v.parse::<i64>().ok() });
-                        })
-                    />
-                    // The kept questions hide behind this until wanted, so the
-                    // folder bar is only the folder. Clicking one asks it
-                    // straight away.
-                    <div class="pick ask-preset-pick" node_ref=preset_ref>
-                        <button
-                            class=move || {
-                                if preset_open.get() { "pick-head open" } else { "pick-head" }
-                            }
-                            aria-haspopup="listbox"
-                            aria-expanded=move || preset_open.get().to_string()
-                            data-tip="A question you have kept — ask it again, whole"
-                            on:click=move |_| preset_open.update(|o| *o = !*o)
-                        >
-                            <span class="pick-label">
-                                {move || {
-                                    let n = presets.with(Vec::len);
-                                    if n == 0 {
-                                        "Presets".to_string()
-                                    } else {
-                                        format!("Presets ({n})")
-                                    }
-                                }}
-                            </span>
-                            <span class="pick-caret" aria-hidden="true"></span>
-                        </button>
-                        <Show when=move || preset_open.get()>
-                            <ul class="pick-list ask-preset-list" role="listbox">
-                                <Show when=move || presets.with(Vec::is_empty)>
-                                    <li class="muted ask-preset-empty">"No saved questions yet."</li>
-                                </Show>
-                                <For each=move || presets.get() key=|p| p.id.clone() let:p>
-                                    {
-                                        let (pid, pname, pprompt) = (p.id.clone(), p.name.clone(), p.prompt.clone());
-                                        let ask_prompt = p.prompt.clone();
-                                        let edit_me = p.clone();
+        <div class="wb-shell">
+            <div class=move || if side_open.get() { "wb-grid side-open" } else { "wb-grid" }>
+                <section class="wb-main">
+                    <header class="wb-head">
+                        <div class="wb-scope">
+                            <Select
+                                value=pick_value
+                                options=pick_options
+                                icon=|| view! { <IconFolder /> }
+                                tip="Which conversations the question is asked of"
+                                on_change=Callback::new(move |v: String| {
+                                    kept_folder().set(if v == ALL { None } else { v.parse::<i64>().ok() });
+                                })
+                            />
+                            {move || {
+                                kept_packed()
+                                    .get()
+                                    .map(|p| {
+                                        let word = if p.conversations == 1 { "conversation" } else { "conversations" };
+                                        let old = if p.dropped > 0 {
+                                            format!(" · {} too old to fit", p.dropped)
+                                        } else {
+                                            String::new()
+                                        };
                                         view! {
-                                            <li class="ask-preset">
-                                                <button
-                                                    class="pick-option"
-                                                    role="option"
-                                                    disabled=move || {
-                                                        kept_busy().get() || !has_packed() || empty_folder()
-                                                    }
-                                                    data-tip=pprompt
-                                                    on:click=move |_| {
-                                                        preset_open.set(false);
-                                                        adding.set(false);
-                                                        ask_question.run(ask_prompt.clone());
-                                                    }
-                                                >
-                                                    <span class="pick-label">{pname.clone()}</span>
-                                                </button>
-                                                <button
-                                                    class="icon-btn ask-preset-remove"
-                                                    data-tip="Edit this question"
-                                                    aria-label=format!("Edit {pname}")
-                                                    on:click=move |e: ev::MouseEvent| {
-                                                        e.stop_propagation();
-                                                        preset_open.set(false);
-                                                        adding.set(false);
-                                                        editing.set(Some(edit_me.clone()));
-                                                        edit_name.set(edit_me.name.clone());
-                                                        edit_prompt.set(edit_me.prompt.clone());
-                                                    }
-                                                >
-                                                    <IconPencil />
-                                                </button>
-                                                <button
-                                                    class="icon-btn ask-preset-remove"
-                                                    data-tip="Remove this question"
-                                                    aria-label=format!("Remove {}", p.name)
-                                                    on:click=move |e: ev::MouseEvent| {
-                                                        e.stop_propagation();
-                                                        let next: Vec<Preset> = presets
-                                                            .with_untracked(|all| {
-                                                                all.iter()
-                                                                    .filter(|x| x.id != pid)
-                                                                    .cloned()
-                                                                    .collect()
-                                                            });
-                                                        save_presets.run(next);
-                                                    }
-                                                >
-                                                    <IconClose />
-                                                </button>
-                                            </li>
+                                            <span class="row-meta">
+                                                {p.conversations} " " {word} {old}
+                                            </span>
                                         }
-                                    }
-                                </For>
-                                <li>
-                                    <button
-                                        class="pick-option ask-preset-new"
-                                        on:click=move |_| {
-                                            preset_open.set(false);
-                                            editing.set(None);
-                                            adding.update(|v| *v = !*v);
-                                        }
-                                    >
-                                        <IconPlus />
-                                        <span class="pick-label">"Keep a new question"</span>
-                                    </button>
-                                </li>
-                            </ul>
-                        </Show>
-                    </div>
-                    {move || {
-                        kept_packed()
-                            .get()
-                            .map(|p| {
-                                let word = if p.conversations == 1 { "conversation" } else { "conversations" };
-                                let old = if p.dropped > 0 {
-                                    format!(" · {} too old to fit", p.dropped)
-                                } else {
-                                    String::new()
-                                };
+                                    })
+                            }}
+                        </div>
+                        <div class="wb-head-end">
+                            <button
+                                class="wb-sidebtn"
+                                aria-expanded=move || side_open.get().to_string()
+                                aria-label="Questions asked before"
+                                data-tip="Questions asked before"
+                                on:click=move |_| side_open.update(|o| *o = !*o)
+                            >
+                                <svg
+                                    class="wb-sidebtn-icon"
+                                    width="12"
+                                    height="12"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    stroke-width="1.6"
+                                    stroke-linecap="round"
+                                    stroke-linejoin="round"
+                                >
+                                    <path d="M5 8.5 10 13.5 15 8.5" />
+                                </svg>
+                                {move || kept_asked().with(Vec::len)} " asked"
+                            </button>
+                        </div>
+                    </header>
+
+                    // The kept questions, one click each. Hovering one shows edit
+                    // and remove.
+                    <div class="wb-chips">
+                        <For each=move || presets.get() key=|p| p.id.clone() let:p>
+                            {
+                                let (pid, pname, pprompt) = (p.id.clone(), p.name.clone(), p.prompt.clone());
+                                let ask_prompt = p.prompt.clone();
+                                let edit_me = p.clone();
                                 view! {
-                                    <span class="row-meta">
-                                        {p.conversations} " " {word} {old}
+                                    <span class="wb-chip">
+                                        <button
+                                            class="wb-chip-main"
+                                            disabled=ask_disabled
+                                            data-tip=pprompt
+                                            on:click=move |_| chip_ask.run(ask_prompt.clone())
+                                        >
+                                            <span class="wb-chip-label">{pname.clone()}</span>
+                                        </button>
+                                        <span class="wb-chip-actions">
+                                            <button
+                                                class="icon-btn"
+                                                data-tip="Edit this question"
+                                                aria-label=format!("Edit {pname}")
+                                                on:click=move |e: ev::MouseEvent| {
+                                                    e.stop_propagation();
+                                                    adding.set(false);
+                                                    editing.set(Some(edit_me.clone()));
+                                                    edit_name.set(edit_me.name.clone());
+                                                    edit_prompt.set(edit_me.prompt.clone());
+                                                }
+                                            >
+                                                <IconPencil />
+                                            </button>
+                                            <button
+                                                class="icon-btn"
+                                                data-tip="Remove this question"
+                                                aria-label=format!("Remove {}", p.name)
+                                                on:click=move |e: ev::MouseEvent| {
+                                                    e.stop_propagation();
+                                                    let next: Vec<Preset> = presets
+                                                        .with_untracked(|all| {
+                                                            all.iter()
+                                                                .filter(|x| x.id != pid)
+                                                                .cloned()
+                                                                .collect()
+                                                        });
+                                                    save_presets.run(next);
+                                                }
+                                            >
+                                                <IconClose />
+                                            </button>
+                                        </span>
                                     </span>
                                 }
-                            })
-                    }}
-                </div>
-
-                <Show when=move || adding.get()>
-                    <div class="make-new">
-                        <input
-                            class="field"
-                            autofocus=true
-                            placeholder="What the button says — “Who do I keep mentioning?”"
-                            prop:value=move || new_name.get()
-                            on:input=move |e| new_name.set(event_target_value(&e))
-                        />
-                        <textarea
-                            class="field preset-prompt"
-                            rows="3"
-                            placeholder="The question itself, in full."
-                            prop:value=move || new_prompt.get()
-                            on:input=move |e| new_prompt.set(event_target_value(&e))
-                        ></textarea>
-                        <div class="row">
-                            <button
-                                class="btn"
-                                disabled=move || {
-                                    new_name.with(|n| n.trim().is_empty())
-                                        || new_prompt.with(|p| p.trim().is_empty())
-                                }
-                                on:click=move |_| add_preset()
-                            >
-                                "Keep it"
-                            </button>
-                        </div>
-                    </div>
-                </Show>
-
-                <Show when=move || editing.get().is_some()>
-                    <div class="make-new">
-                        <input
-                            class="field"
-                            placeholder="What the button says — “Who do I keep mentioning?”"
-                            prop:value=move || edit_name.get()
-                            on:input=move |e| edit_name.set(event_target_value(&e))
-                        />
-                        <textarea
-                            class="field preset-prompt"
-                            rows="3"
-                            placeholder="The question itself, in full."
-                            prop:value=move || edit_prompt.get()
-                            on:input=move |e| edit_prompt.set(event_target_value(&e))
-                        ></textarea>
-                        <div class="row">
-                            <button
-                                class="btn"
-                                disabled=move || {
-                                    edit_name.with(|n| n.trim().is_empty())
-                                        || edit_prompt.with(|p| p.trim().is_empty())
-                                }
-                                on:click=move |_| save_edit_preset()
-                            >
-                                "Save"
-                            </button>
-                            <button class="btn subtle" on:click=move |_| editing.set(None)>
-                                "Cancel"
-                            </button>
-                        </div>
-                    </div>
-                </Show>
-
-                {move || {
-                    kept_error()
-                        .get()
-                        .map(|e| {
-                            let refuses = wants_reasoning(&e);
-                            let words = if refuses { REASONING_REFUSED.to_string() } else { e };
-                            view! {
-                                <p class="error">
-                                    {words}
-                                    {refuses
-                                        .then(|| {
-                                            view! {
-                                                <button
-                                                    class="btn error-action"
-                                                    on:click=move |_| {
-                                                        let again = FAILED.with(RefCell::take);
-                                                        leptos::task::spawn_local(async move {
-                                                            let mut next = match get_settings().await {
-                                                                Ok(c) => c,
-                                                                Err(e) => {
-                                                                    let _ = kept_error().try_set(Some(e));
-                                                                    return;
-                                                                }
-                                                            };
-                                                            next.reasoning = true;
-                                                            if let Err(e) = save_settings(&next).await {
-                                                                let _ = kept_error().try_set(Some(e));
-                                                                return;
-                                                            }
-                                                            let _ = kept_error().try_set(None);
-                                                            if let Some(again) = again {
-                                                                ask(again, draft);
-                                                            }
-                                                        });
-                                                    }
-                                                >
-                                                    "Turn reasoning on and ask again"
-                                                </button>
-                                            }
-                                        })}
-                                </p>
                             }
-                        })
-                }}
+                        </For>
+                        <span class=move || if adding.get() { "wb-chip new on" } else { "wb-chip new" }>
+                            <button
+                                class="wb-chip-main"
+                                title=move || presets.with(Vec::is_empty).then_some("No saved questions yet.")
+                                aria-description=move || {
+                                    presets.with(Vec::is_empty).then_some("No saved questions yet.")
+                                }
+                                on:click=move |_| {
+                                    editing.set(None);
+                                    adding.update(|v| *v = !*v);
+                                }
+                            >
+                                <IconPlus />
+                                <span class="wb-chip-label">"Keep a new question"</span>
+                            </button>
+                        </span>
+                    </div>
 
-                <div class="make-thread">
-                    {move || {
-                        if !kept_thread().with(Vec::is_empty) || !has_packed() {
-                            return None;
-                        }
-                        let where_ = where_now();
-                        if empty_folder() {
-                            Some(
-                                view! {
-                                    <p class="empty">
-                                        <strong>"Nothing has been said in " {where_} " yet."</strong>
-                                    </p>
-                                }
-                                    .into_any(),
-                            )
-                        } else {
-                            Some(
-                                view! {
-                                    <p class="empty">
-                                        <strong>"Ask anything."</strong>
-                                        <span class="muted">
-                                            " Everything said in " {where_} " is in front of the model."
-                                        </span>
-                                    </p>
-                                }
-                                    .into_any(),
-                            )
-                        }
-                    }}
-                    <For
-                        each=turns
-                        key=|i| *i
-                        let:item
-                    >
-                        {
-                            let i = item;
-                            let answer = Memo::new(move |_| {
-                                kept_thread().with(|t| t.get(i).map_or_else(String::new, |x| x.answer.clone()))
-                            });
-                            let asked_now = move || {
-                                kept_thread().with(|t| t.get(i).map_or_else(String::new, |x| x.asked.clone()))
-                            };
-                            view! {
-                                <div class="make-turn">
-                                    <p class="make-asked">{move || asked_now()}</p>
-                                    <div class="make-answer">
-                                        <Show
-                                            when=move || !answer.get().is_empty()
-                                            fallback=move || {
-                                                view! { <span class="spinner" aria-hidden="true"></span> }
-                                            }
-                                        >
-                                            <Markdown
-                                                plain=true
-                                                text=Signal::derive(move || answer.get())
-                                            />
-                                        </Show>
-                                    </div>
-                                    // Only under an answer: a turn still arriving has
-                                    // nothing to repeat or keep yet.
-                                    <Show when=move || !answer.get().is_empty()>
-                                        <div class="make-turn-actions">
-                                            <button
-                                                class="btn subtle"
-                                                disabled=move || {
-                                                    kept_busy().get() || !has_packed() || empty_folder()
-                                                }
-                                                data-tip="Ask this question again"
-                                                on:click=move |_| ask_question.run(asked_now())
-                                            >
-                                                <IconRepeat />
-                                                <span class="btn-label">"Ask again"</span>
-                                            </button>
-                                            {move || {
-                                                if kept_as_preset(&asked_now()) {
-                                                    view! {
-                                                        <button
-                                                            class="btn subtle"
-                                                            disabled=true
-                                                            data-tip="This question is already one of your presets"
-                                                        >
-                                                            <IconCheck />
-                                                            <span class="btn-label">"Already a preset"</span>
-                                                        </button>
-                                                    }
-                                                        .into_any()
-                                                } else {
-                                                    view! {
-                                                        <button
-                                                            class="btn subtle"
-                                                            data-tip="Keep this question as a one-click preset"
-                                                            on:click=move |_| keep_question(asked_now())
-                                                        >
-                                                            <IconPlus />
-                                                            <span class="btn-label">"Add to preset"</span>
-                                                        </button>
-                                                    }
-                                                        .into_any()
-                                                }
-                                            }}
-                                        </div>
-                                    </Show>
+                    <div class="wb-column wb-top">
+                        <Show when=move || adding.get()>
+                            <div class="wb-form">
+                                <input
+                                    class="field"
+                                    autofocus=true
+                                    placeholder="What the button says — “Who do I keep mentioning?”"
+                                    prop:value=move || new_name.get()
+                                    on:input=move |e| new_name.set(event_target_value(&e))
+                                />
+                                <textarea
+                                    class="field preset-prompt"
+                                    rows="3"
+                                    placeholder="The question itself, in full."
+                                    prop:value=move || new_prompt.get()
+                                    on:input=move |e| new_prompt.set(event_target_value(&e))
+                                ></textarea>
+                                <div class="wb-form-row">
+                                    <button
+                                        class="btn"
+                                        disabled=move || {
+                                            new_name.with(|n| n.trim().is_empty())
+                                                || new_prompt.with(|p| p.trim().is_empty())
+                                        }
+                                        on:click=move |_| add_preset()
+                                    >
+                                        "Keep it"
+                                    </button>
                                 </div>
-                            }
-                        }
-                    </For>
-                    <div node_ref=end></div>
-                </div>
+                            </div>
+                        </Show>
 
-                <div class="composer-box make-box">
-                    <textarea
-                        prop:value=move || draft.get()
-                        placeholder=move || {
-                            if has_packed() {
-                                format!("Ask {} something", where_now())
-                            } else {
-                                "Loading the folder…".to_string()
-                            }
-                        }
-                        disabled=move || !has_packed() || kept_busy().get() || empty_folder()
-                        rows="2"
-                        on:input=move |e| draft.set(event_target_value(&e))
-                        on:keydown=move |e: ev::KeyboardEvent| {
-                            if undo(&e) {
-                                return;
-                            }
-                            if e.key() == "Enter" && !e.shift_key() {
-                                e.prevent_default();
-                                ask_question.run(draft.get_untracked());
-                            }
-                        }
-                    ></textarea>
-                    <div class="bar">
+                        <Show when=move || editing.get().is_some()>
+                            <div class="wb-form">
+                                <input
+                                    class="field"
+                                    placeholder="What the button says — “Who do I keep mentioning?”"
+                                    prop:value=move || edit_name.get()
+                                    on:input=move |e| edit_name.set(event_target_value(&e))
+                                />
+                                <textarea
+                                    class="field preset-prompt"
+                                    rows="3"
+                                    placeholder="The question itself, in full."
+                                    prop:value=move || edit_prompt.get()
+                                    on:input=move |e| edit_prompt.set(event_target_value(&e))
+                                ></textarea>
+                                <div class="wb-form-row">
+                                    <button
+                                        class="btn"
+                                        disabled=move || {
+                                            edit_name.with(|n| n.trim().is_empty())
+                                                || edit_prompt.with(|p| p.trim().is_empty())
+                                        }
+                                        on:click=move |_| save_edit_preset()
+                                    >
+                                        "Save"
+                                    </button>
+                                    <button class="btn subtle" on:click=move |_| editing.set(None)>
+                                        "Cancel"
+                                    </button>
+                                </div>
+                            </div>
+                        </Show>
+
                         {move || {
-                            (!kept_thread().with(Vec::is_empty))
-                                .then(|| {
+                            kept_error()
+                                .get()
+                                .map(|e| {
+                                    let refuses = wants_reasoning(&e);
+                                    let words = if refuses { REASONING_REFUSED.to_string() } else { e };
                                     view! {
-                                        <button
-                                            class="btn"
-                                            disabled=move || kept_busy().get()
-                                            data-tip="Forget these questions and start again with the same folder"
-                                            on:click=move |_| {
-                                                leptos::task::spawn_local(async move {
-                                                    let _ = ask_clear().await;
-                                                });
-                                                kept_thread().set(Vec::new());
-                                            }
-                                        >
-                                            "Start again"
-                                        </button>
+                                        <p class="error">
+                                            {words}
+                                            {refuses
+                                                .then(|| {
+                                                    view! {
+                                                        <button
+                                                            class="btn error-action"
+                                                            on:click=move |_| {
+                                                                let again = FAILED.with(RefCell::take);
+                                                                leptos::task::spawn_local(async move {
+                                                                    let mut next = match get_settings().await {
+                                                                        Ok(c) => c,
+                                                                        Err(e) => {
+                                                                            let _ = kept_error().try_set(Some(e));
+                                                                            return;
+                                                                        }
+                                                                    };
+                                                                    next.reasoning = true;
+                                                                    if let Err(e) = save_settings(&next).await {
+                                                                        let _ = kept_error().try_set(Some(e));
+                                                                        return;
+                                                                    }
+                                                                    let _ = kept_error().try_set(None);
+                                                                    if let Some(again) = again {
+                                                                        ask(again, draft);
+                                                                    }
+                                                                });
+                                                            }
+                                                        >
+                                                            "Turn reasoning on and ask again"
+                                                        </button>
+                                                    }
+                                                })}
+                                        </p>
                                     }
                                 })
                         }}
-                        {move || {
-                            if kept_busy().get() {
-                                view! {
-                                    <button
-                                        class="btn grow"
-                                        data-tip="Stop and keep what has arrived"
-                                        on:click=move |_| {
-                                            leptos::task::spawn_local(async move {
-                                                let _ = stop_generation().await;
-                                            });
+                    </div>
+
+                    <div class="wb-scroll">
+                        <div class="wb-column">
+                            {move || {
+                                if !kept_thread().with(Vec::is_empty) || !has_packed() {
+                                    return None;
+                                }
+                                let where_ = where_now();
+                                if empty_folder() {
+                                    Some(
+                                        view! {
+                                            <div class="wb-empty">
+                                                <strong class="wb-empty-title">
+                                                    "Nothing has been said in " {where_} " yet."
+                                                </strong>
+                                            </div>
                                         }
-                                    >
-                                        <IconStop />
-                                        <span class="btn-label">"Stop"</span>
-                                    </button>
+                                            .into_any(),
+                                    )
+                                } else {
+                                    Some(
+                                        view! {
+                                            <div class="wb-empty">
+                                                <strong class="wb-empty-title">"Ask anything."</strong>
+                                                <span class="wb-empty-sub">
+                                                    "Everything said in " {where_} " is in front of the model."
+                                                </span>
+                                                <Show when=move || presets.with(|p| !p.is_empty())>
+                                                    <div class="wb-suggest">
+                                                        <For
+                                                            each=move || {
+                                                                presets.with(|p| p.iter().take(4).cloned().collect::<Vec<_>>())
+                                                            }
+                                                            key=|p| p.id.clone()
+                                                            let:p
+                                                        >
+                                                            {
+                                                                let ask_prompt = p.prompt.clone();
+                                                                view! {
+                                                                    <button
+                                                                        class="wb-suggest-card"
+                                                                        disabled=ask_disabled
+                                                                        data-tip=p.prompt.clone()
+                                                                        on:click=move |_| chip_ask.run(ask_prompt.clone())
+                                                                    >
+                                                                        {p.name.clone()}
+                                                                    </button>
+                                                                }
+                                                            }
+                                                        </For>
+                                                    </div>
+                                                </Show>
+                                            </div>
+                                        }
+                                            .into_any(),
+                                    )
+                                }
+                            }}
+                            <For
+                                each=turns
+                                key=|i| *i
+                                let:item
+                            >
+                                {
+                                    let i = item;
+                                    let answer = Memo::new(move |_| {
+                                        kept_thread().with(|t| t.get(i).map_or_else(String::new, |x| x.answer.clone()))
+                                    });
+                                    let asked_now = move || {
+                                        kept_thread().with(|t| t.get(i).map_or_else(String::new, |x| x.asked.clone()))
+                                    };
+                                    view! {
+                                        <div class="wb-turn">
+                                            <p class="wb-asked">{move || asked_now()}</p>
+                                            <div class="wb-answer">
+                                                <Show
+                                                    when=move || !answer.get().is_empty()
+                                                    fallback=move || {
+                                                        view! { <span class="spinner" aria-hidden="true"></span> }
+                                                    }
+                                                >
+                                                    <Markdown
+                                                        plain=true
+                                                        text=Signal::derive(move || answer.get())
+                                                    />
+                                                </Show>
+                                            </div>
+                                            // Only under an answer: a turn still arriving has
+                                            // nothing to repeat or keep yet.
+                                            <Show when=move || !answer.get().is_empty()>
+                                                <div class="wb-actions">
+                                                    <button
+                                                        class="btn subtle"
+                                                        disabled=ask_disabled
+                                                        data-tip="Ask this question again"
+                                                        on:click=move |_| ask_question.run(asked_now())
+                                                    >
+                                                        <IconRepeat />
+                                                        <span class="btn-label">"Ask again"</span>
+                                                    </button>
+                                                    {move || {
+                                                        if kept_as_preset(&asked_now()) {
+                                                            view! {
+                                                                <button
+                                                                    class="btn subtle"
+                                                                    disabled=true
+                                                                    data-tip="This question is already one of your presets"
+                                                                >
+                                                                    <IconCheck />
+                                                                    <span class="btn-label">"Already a preset"</span>
+                                                                </button>
+                                                            }
+                                                                .into_any()
+                                                        } else {
+                                                            view! {
+                                                                <button
+                                                                    class="btn subtle"
+                                                                    data-tip="Keep this question as a one-click preset"
+                                                                    on:click=move |_| keep_question(asked_now())
+                                                                >
+                                                                    <IconPlus />
+                                                                    <span class="btn-label">"Add to preset"</span>
+                                                                </button>
+                                                            }
+                                                                .into_any()
+                                                        }
+                                                    }}
+                                                </div>
+                                            </Show>
+                                        </div>
+                                    }
+                                }
+                            </For>
+                            <div node_ref=end></div>
+                        </div>
+                    </div>
+
+                    <div class="wb-dock">
+                        <div class="wb-column">
+                            <div class="wb-composer">
+                                <textarea
+                                    prop:value=move || draft.get()
+                                    placeholder=move || {
+                                        if has_packed() {
+                                            format!("Ask {} something", where_now())
+                                        } else {
+                                            "Loading the folder…".to_string()
+                                        }
+                                    }
+                                    disabled=move || !has_packed() || kept_busy().get() || empty_folder()
+                                    rows="2"
+                                    on:input=move |e| draft.set(event_target_value(&e))
+                                    on:keydown=move |e: ev::KeyboardEvent| {
+                                        if undo(&e) {
+                                            return;
+                                        }
+                                        if e.key() == "Enter" && !e.shift_key() {
+                                            e.prevent_default();
+                                            ask_question.run(draft.get_untracked());
+                                        }
+                                    }
+                                ></textarea>
+                                <div class="wb-composer-bar">
+                                    {move || {
+                                        (!kept_thread().with(Vec::is_empty))
+                                            .then(|| {
+                                                view! {
+                                                    <button
+                                                        class="btn"
+                                                        disabled=move || kept_busy().get()
+                                                        data-tip="Forget these questions and start again with the same folder"
+                                                        on:click=move |_| {
+                                                            leptos::task::spawn_local(async move {
+                                                                let _ = ask_clear().await;
+                                                            });
+                                                            kept_thread().set(Vec::new());
+                                                        }
+                                                    >
+                                                        "Start again"
+                                                    </button>
+                                                }
+                                            })
+                                    }}
+                                    {move || {
+                                        if kept_busy().get() {
+                                            view! {
+                                                <button
+                                                    class="btn grow wb-send"
+                                                    data-tip="Stop and keep what has arrived"
+                                                    on:click=move |_| {
+                                                        leptos::task::spawn_local(async move {
+                                                            let _ = stop_generation().await;
+                                                        });
+                                                    }
+                                                >
+                                                    <IconStop />
+                                                    <span class="btn-label">"Stop"</span>
+                                                </button>
+                                            }
+                                                .into_any()
+                                        } else {
+                                            view! {
+                                                <button
+                                                    class="btn btn-send grow wb-send"
+                                                    disabled=move || {
+                                                        draft.with(|d| d.trim().is_empty()) || !has_packed()
+                                                            || empty_folder()
+                                                    }
+                                                    on:click=move |_| ask_question.run(draft.get_untracked())
+                                                >
+                                                    <IconSend />
+                                                    <span class="btn-label">"Ask"</span>
+                                                </button>
+                                            }
+                                                .into_any()
+                                        }
+                                    }}
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                // What has been asked, so an answer is not lost with the thread.
+                <aside class="wb-side">
+                    <div class="wb-side-head">
+                        <span class="wb-side-title">"Asked before"</span>
+                    </div>
+                    <div class="wb-side-scroll">
+                        {move || {
+                            if kept_asked().with(Vec::is_empty) {
+                                view! {
+                                    <p class="muted wb-side-empty">"Questions you ask appear here."</p>
                                 }
                                     .into_any()
                             } else {
                                 view! {
-                                    <button
-                                        class="btn btn-send grow"
-                                        disabled=move || {
-                                            draft.with(|d| d.trim().is_empty()) || !has_packed()
-                                                || empty_folder()
-                                        }
-                                        on:click=move |_| ask_question.run(draft.get_untracked())
-                                    >
-                                        <IconSend />
-                                        <span class="btn-label">"Ask"</span>
-                                    </button>
+                                    <ul class="wb-rows">
+                                        <For each=move || kept_asked().get() key=|a| a.id.clone() let:a>
+                                            {
+                                                let row = a.clone();
+                                                let row_folder = a.folder;
+                                                let when = long_date(&a.at);
+                                                view! {
+                                                    <li>
+                                                        <button
+                                                            class="wb-row"
+                                                            disabled=move || kept_busy().get()
+                                                            data-tip="Bring this question back into the chat"
+                                                            on:click=move |_| {
+                                                                if row.folder != kept_folder().get_untracked() {
+                                                                    // Another folder's question: the
+                                                                    // folder is switched, and the
+                                                                    // answer put back once it loads.
+                                                                    RESTORING.with(|r| *r.borrow_mut() = Some(row.clone()));
+                                                                    kept_folder().set(row.folder);
+                                                                } else {
+                                                                    kept_thread()
+                                                                        .update(|t| {
+                                                                            t.push(Turn {
+                                                                                asked: row.asked.clone(),
+                                                                                answer: row.answer.clone(),
+                                                                            });
+                                                                        });
+                                                                }
+                                                            }
+                                                        >
+                                                            <span class="wb-row-main">{a.asked.clone()}</span>
+                                                            <span class="wb-row-meta">
+                                                                {move || folder_name(row_folder)} " · " {when.clone()}
+                                                            </span>
+                                                        </button>
+                                                    </li>
+                                                }
+                                            }
+                                        </For>
+                                    </ul>
                                 }
                                     .into_any()
                             }
                         }}
                     </div>
-                </div>
+                </aside>
             </div>
-
-            // What has been asked, so an answer is not lost with the thread.
-            <aside class="rail ask-rail">
-                <div class="rail-head">
-                    <span class="rail-title">"Asked"</span>
-                </div>
-                {move || {
-                    if kept_asked().with(Vec::is_empty) {
-                        view! {
-                            <p class="muted rail-empty">"Questions you ask appear here."</p>
-                        }
-                            .into_any()
-                    } else {
-                        view! {
-                            <ul class="rail-list">
-                                <For each=move || kept_asked().get() key=|a| a.id.clone() let:a>
-                                    {
-                                        let row = a.clone();
-                                        let row_folder = a.folder;
-                                        let when = long_date(&a.at);
-                                        view! {
-                                            <li class="rail-item">
-                                                <button
-                                                    class="rail-row"
-                                                    disabled=move || kept_busy().get()
-                                                    data-tip="Bring this question back into the chat"
-                                                    on:click=move |_| {
-                                                        if row.folder != kept_folder().get_untracked() {
-                                                            // Another folder's question: the
-                                                            // folder is switched, and the
-                                                            // answer put back once it loads.
-                                                            RESTORING.with(|r| *r.borrow_mut() = Some(row.clone()));
-                                                            kept_folder().set(row.folder);
-                                                        } else {
-                                                            kept_thread()
-                                                                .update(|t| {
-                                                                    t.push(Turn {
-                                                                        asked: row.asked.clone(),
-                                                                        answer: row.answer.clone(),
-                                                                    });
-                                                                });
-                                                        }
-                                                    }
-                                                >
-                                                    <span class="rail-name">{a.asked.clone()}</span>
-                                                    <span class="rail-meta">
-                                                        {move || folder_name(row_folder)} " · " {when.clone()}
-                                                    </span>
-                                                </button>
-                                            </li>
-                                        }
-                                    }
-                                </For>
-                            </ul>
-                        }
-                            .into_any()
-                    }
-                }}
-            </aside>
         </div>
     }
 }

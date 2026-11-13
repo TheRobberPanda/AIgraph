@@ -16,7 +16,8 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
 use crate::components::conversations_rail::ConversationsRail;
-use crate::components::definitions::ImportNote;
+use crate::components::definitions::{ConvTag, ConvTagKind};
+use crate::shared::imports::{is_no_model_conversation, is_short};
 use crate::components::folders::FolderMismatch;
 use crate::components::folders::MoveTo;
 use crate::components::fork_map::ForkMap;
@@ -276,11 +277,14 @@ fn resumed_head(sh: Shell) -> AnyView {
                 }}
                 {move || {
                     let sh = sh_running.clone();
-                    sh.resumed
-                        .get()
-                        .map(|r| sh.is_import(&r.model))
-                        .unwrap_or(false)
-                        .then(|| view! { <ImportNote /> })
+                    sh.resumed.get().map(|r| {
+                        view! {
+                            {sh.is_import(&r.model).then(|| view! { <ConvTag kind=ConvTagKind::Import /> })}
+                            {is_no_model_conversation(&r.model)
+                                .then(|| view! { <ConvTag kind=ConvTagKind::NoModel /> })}
+                            {is_short(&r).then(|| view! { <ConvTag kind=ConvTagKind::Short /> })}
+                        }
+                    })
                 }}
                 // The read's retrieval labels — two-word keys the model
                 // composes with, kept visible here so a person can look for

@@ -12,7 +12,7 @@ use wasm_bindgen::JsCast;
 use crate::components::kit::{ArmedButton, Confirm, Sheet};
 use crate::components::markdown::near_end;
 use crate::format::long_date;
-use crate::icons::{IconArchive, IconClose, IconDownload, IconPencil, IconTrash};
+use crate::icons::{IconArchive, IconClose, IconDownload, IconPencil, IconShort, IconStomach, IconTrash};
 use crate::shared::chat::{delete_session, set_session_archived, SessionSummary};
 use crate::shared::i18n::{t, tv};
 use crate::shared::ideas::{on_ideas_changed, Addendum};
@@ -59,22 +59,38 @@ pub fn Addenda(addenda: Vec<Addendum>) -> impl IntoView {
 /// listed.
 #[component]
 pub fn ImportNote(#[prop(optional)] compact: bool) -> impl IntoView {
-    let tip = "Imported — a document or transcript brought in, not a conversation that was lived";
-    if compact {
-        view! {
-            <span class="import-note compact" data-tip=tip aria-label="Imported">
-                <IconDownload />
-            </span>
-        }
-        .into_any()
-    } else {
-        view! {
-            <span class="import-note" data-tip=tip>
-                <IconDownload />
-                "imported"
-            </span>
-        }
-        .into_any()
+    view! { <ConvTag kind=ConvTagKind::Import compact=compact /> }
+}
+
+/// The three marks a conversation can carry.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ConvTagKind {
+    Import,
+    Short,
+    NoModel,
+}
+
+/// One small mark on a conversation: one look, told apart by icon and colour.
+/// The word rides beside the icon unless the mark is compact, in which case
+/// the tooltip carries it.
+#[component]
+pub fn ConvTag(kind: ConvTagKind, #[prop(optional)] compact: bool) -> impl IntoView {
+    let (class, label, word) = match kind {
+        ConvTagKind::Import => ("import", "Imported", "Imported"),
+        ConvTagKind::Short => ("short", "Short conversation", "Short"),
+        ConvTagKind::NoModel => ("nomodel", "Made without a model", "No model"),
+    };
+    let icon = match kind {
+        ConvTagKind::Import => view! { <IconDownload /> }.into_any(),
+        ConvTagKind::Short => view! { <IconShort /> }.into_any(),
+        ConvTagKind::NoModel => view! { <IconStomach /> }.into_any(),
+    };
+    let full = format!("import-note conv-tag {class}{}", if compact { " compact" } else { "" });
+    view! {
+        <span class=full data-tip=compact.then_some(label) aria-label=label>
+            {icon}
+            {(!compact).then_some(word)}
+        </span>
     }
 }
 

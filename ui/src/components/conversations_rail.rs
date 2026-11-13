@@ -34,7 +34,7 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
 use crate::components::deep::ConversationFile;
-use crate::components::definitions::ImportNote;
+use crate::components::definitions::{ConvTag, ConvTagKind};
 use crate::components::folders::MoveTo;
 use crate::components::kit::{Select, SelectOption, Sheet};
 use crate::components::lists::{icon_for, Bounds, ContextMenu, MenuItem, WindowedList};
@@ -43,7 +43,7 @@ use crate::components::session_menu::{session_menu_items, SessionChange};
 use crate::format::{auto_name, long_date, parse_ms, when_ago};
 use crate::icons::{
     IconArchive, IconArrowUp, IconChevron, IconClock, IconClose, IconGroup, IconIdeas, IconRepeat,
-    IconSearch, IconShort, IconStomach, IconTag,
+    IconSearch, IconTag,
 };
 use crate::local::listen_dom;
 use crate::on_bus;
@@ -55,7 +55,7 @@ use crate::shared::chat::{
 use crate::shared::hooks::use_remembered_open;
 use crate::shared::i18n::{t, tv};
 use crate::shared::ideas::on_ideas_changed;
-use crate::shared::imports::{is_import_conversation, is_no_model_conversation};
+use crate::shared::imports::{is_import_conversation, is_no_model_conversation, is_short};
 use crate::shared::labels::label_color;
 use crate::shared::settings::setting;
 use crate::shared::similarity::{
@@ -67,11 +67,6 @@ use crate::shared::small::{
 };
 use crate::shared::talks::{by_newest, file_talk_for_digest, forget_talk, Talk, TALKS_CHANGED};
 use crate::tauri::listen_scoped;
-
-/// At or under this many turns a conversation may be marked short…
-const SHORT_TURNS: i64 = 3;
-/// …if it also says no more than this: one long pasted message is not short.
-const SHORT_CHARS: f64 = 600.0;
 
 /// How long a deleted row sits behind its restore notice before it goes. Long
 /// enough to catch a slip, short enough that the row does not linger as a hole.
@@ -89,10 +84,6 @@ fn is_unread(s: &SessionSummary) -> bool {
 /// adds to what the first one found rather than starting over.
 fn is_continued(s: &SessionSummary) -> bool {
     is_unread(s) && s.digested_turns > 0 && s.turn_count > s.digested_turns
-}
-
-fn is_short(s: &SessionSummary) -> bool {
-    s.turn_count <= SHORT_TURNS && s.text_chars <= SHORT_CHARS
 }
 
 /// "3 ideas", or "1 idea" — never "1 ideas".
@@ -1096,29 +1087,9 @@ pub fn ConversationsRail(
                             >
                                 <span class="rail-name">
                                     {category_mark}
-                                    {imported.then(|| view! { <ImportNote compact=true /> })}
-                                    {no_model.then(|| {
-                                        view! {
-                                            <span
-                                                class="import-note nomodel-note"
-                                                data-tip="Made without a model"
-                                                aria-label="Made without a model"
-                                            >
-                                                <IconStomach />
-                                            </span>
-                                        }
-                                    })}
-                                    {short.then(|| {
-                                        view! {
-                                            <span
-                                                class="import-note short-note"
-                                                data-tip="Short conversation"
-                                                aria-label="Short conversation"
-                                            >
-                                                <IconShort />
-                                            </span>
-                                        }
-                                    })}
+                                    {imported.then(|| view! { <ConvTag kind=ConvTagKind::Import compact=true /> })}
+                                    {no_model.then(|| view! { <ConvTag kind=ConvTagKind::NoModel compact=true /> })}
+                                    {short.then(|| view! { <ConvTag kind=ConvTagKind::Short compact=true /> })}
                                     <span class="rail-title-text">{name.clone()}</span>
                                     {recent_note}
                                     {reread.then(|| {
@@ -2275,15 +2246,6 @@ mod tests {
         assert!(is_continued(&summary("pending", 5, 3)));
         // Read and not carried on: nothing waits.
         assert!(!is_continued(&summary("pending", 3, 3)));
-    }
-
-    #[test]
-    fn a_short_conversation_is_both_brief_and_small() {
-        let mut s = summary("done", 2, 2);
-        s.text_chars = 200.0;
-        assert!(is_short(&s));
-        s.text_chars = 900.0;
-        assert!(!is_short(&s));
     }
 
     #[test]
