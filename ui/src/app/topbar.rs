@@ -326,6 +326,7 @@ fn making_chip(sh: Shell) -> AnyView {
 /// are one page there.
 fn tab_for_place(kind: Place) -> Tab {
     match kind {
+        Place::Notes => Tab::Notes,
         Place::Conversations | Place::Archive | Place::Trash | Place::Chat => Tab::Chat,
         Place::Make => Tab::Make,
         Place::Map => Tab::Map,
@@ -458,9 +459,11 @@ fn setup_button(sh: Shell, tab: Tab) -> AnyView {
 /// reading its label.
 fn tab_icon(tab: Tab) -> AnyView {
     use crate::icons::{
-        IconAsk, IconBook, IconDefinitions, IconIdeas, IconMap, IconSettings, IconThink,
+        IconAsk, IconBook, IconDefinitions, IconIdeas, IconMap, IconPencil, IconSettings,
+        IconThink,
     };
     match tab {
+        Tab::Notes => view! { <IconPencil attr:class="nav-icon" /> }.into_any(),
         Tab::Chat => view! { <IconThink attr:class="nav-icon" /> }.into_any(),
         Tab::Map => view! { <IconMap attr:class="nav-icon" /> }.into_any(),
         Tab::Ideas => view! { <IconIdeas attr:class="nav-icon" /> }.into_any(),

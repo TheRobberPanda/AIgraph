@@ -91,6 +91,7 @@ pub(super) const STOPPED_READ: &str = "stopped before it finished";
 /// conversations reduced to headings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tab {
+    Notes,
     Chat,
     Map,
     Ideas,
@@ -100,7 +101,8 @@ pub(super) enum Tab {
     Settings,
 }
 
-pub(super) const TABS: [Tab; 7] = [
+pub(super) const TABS: [Tab; 8] = [
+    Tab::Notes,
     Tab::Chat,
     Tab::Map,
     Tab::Ideas,
@@ -120,6 +122,7 @@ pub(super) const SETUP: [Tab; 1] = [Tab::Settings];
 impl Tab {
     pub(super) fn slug(self) -> &'static str {
         match self {
+            Tab::Notes => "notes",
             Tab::Chat => "chat",
             Tab::Map => "map",
             Tab::Ideas => "ideas",
@@ -355,7 +358,8 @@ fn tab_from_hash() -> Tab {
         "conversation" | "said" => Tab::Chat,
         // The book moved into Make.
         "book" => Tab::Make,
-        other => Tab::from_slug(other).unwrap_or(Tab::Chat),
+        // The window opens on the notes: nothing in the address says otherwise.
+        other => Tab::from_slug(other).unwrap_or(Tab::Notes),
     }
 }
 
@@ -402,7 +406,9 @@ fn load_sides() -> Sides {
                 && all.contains(&s.right)
                 && s.left != s.right
                 && s.left != Place::Chat
-                && s.right != Place::Chat =>
+                && s.right != Place::Chat
+                && s.left != Place::Notes
+                && s.right != Place::Notes =>
         {
             s
         }
@@ -622,7 +628,8 @@ impl Shell {
             advanced_swap: RwSignal::new(false),
             expanded: RwSignal::new(None),
             popup: RwSignal::new(None),
-            center_place: RwSignal::new(None),
+            // Notes is home: the middle starts on it, and the chat is one click away.
+            center_place: RwSignal::new(Some(Place::Notes)),
             sides: RwSignal::new(load_sides()),
             panel_drag: RwSignal::new(None),
 
@@ -1535,7 +1542,8 @@ impl Shell {
         self.deep.get().is_some()
             || self.expanded.get().is_some()
             || self.view.get() == Tab::Settings
-            || self.center_place.get().is_some()
+            || (self.layout.get() != Layout::Simple
+                && self.center_place.get() != Some(Place::Notes))
     }
 
     pub(super) fn back_to_main(&self) {
@@ -1543,10 +1551,12 @@ impl Shell {
             self.deep.set(None);
         } else if self.expanded.get().is_some() {
             self.expanded.set(None);
-        } else if self.center_place.get().is_some() {
-            self.center_place.set(None);
+        } else if self.layout.get() != Layout::Simple
+            && self.center_place.get() != Some(Place::Notes)
+        {
+            self.center_place.set(Some(Place::Notes));
         } else {
-            self.view.set(Tab::Chat);
+            self.view.set(Tab::Notes);
         }
     }
 
@@ -1668,6 +1678,9 @@ impl Shell {
             return;
         }
         let here = if side == Side::Left { now.left } else { now.right };
+        if self.center_place.get_untracked() == Some(kind) {
+            self.center_place.set(if here == Place::Chat { None } else { Some(here) });
+        }
         if side == Side::Left {
             next.left = kind;
         } else {
@@ -1783,7 +1796,7 @@ impl Shell {
         {
             self.deep.set(None);
             self.expanded.set(None);
-            self.view.set(Tab::Chat);
+            self.view.set(Tab::Notes);
             return;
         }
         // Already present and selected — the button is doing its job already,

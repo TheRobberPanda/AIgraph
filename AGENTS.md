@@ -120,6 +120,10 @@ Respect each stage's invariant:
 - `reconcile/` — new idea or change to an existing one (under-merge, never over-merge)
 - `embed/` — local vectors for shortlisting and layout (never leaves the machine)
 - `store/` — SQLite, plus markdown the user owns (no lock-in)
+- `notes/` — the notebook, now the app's home screen: pages the user writes. The
+  model's words are marked `<span class="ai">` and only ever inserted, never
+  written over the user's. A conversation becomes a note once (`sync_session_notes`)
+  and is never rewritten from the transcript afterwards.
 
 Command names, arguments and return shapes are a contract with `ui/src/shared/`
 — change both sides together. Hot read queries in `store/mod.rs` use

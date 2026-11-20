@@ -348,6 +348,36 @@ CREATE TABLE IF NOT EXISTS make_outputs (
 
 CREATE INDEX IF NOT EXISTS idx_outputs_folder ON make_outputs(folder_id);
 
+-- A page in the notebook: a document the person writes in, with the model's own
+-- words marked inside it so the editor can draw them differently. `body` is a
+-- small sanitised HTML subset (see `notes::sanitise`), never markdown.
+--
+-- Every conversation also becomes a note, once, with the assistant's replies
+-- marked as the model's. After that the note belongs to the person and is never
+-- rewritten from the conversation — they may have edited it, and the transcript
+-- it came from must stay untouched because evidence offsets point into it.
+-- `source_session_id` remembers which conversation that was; the unique index
+-- below is what keeps a second sync from making a second copy. It is cleared,
+-- not cascaded, when the conversation goes to the bin: the note is theirs.
+CREATE TABLE IF NOT EXISTS notes (
+    id                INTEGER PRIMARY KEY,
+    folder_id         INTEGER NOT NULL DEFAULT 1 REFERENCES folders(id),
+    title             TEXT NOT NULL DEFAULT '',
+    body              TEXT NOT NULL DEFAULT '',
+    source_session_id INTEGER REFERENCES sessions(id) ON DELETE SET NULL,
+    -- 0..1, written by a later feature. Null until the note has been rated, so
+    -- "not rated" and "rated badly" are not the same thing.
+    quality           REAL,
+    quality_why       TEXT NOT NULL DEFAULT '',
+    -- Put out of the way without being thrown away.
+    archived          INTEGER NOT NULL DEFAULT 0,
+    created_at        TEXT NOT NULL,
+    updated_at        TEXT NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS notes_source_session
+    ON notes(source_session_id) WHERE source_session_id IS NOT NULL;
+
 -- Deleted on purpose, destroyed by accident. Every delete of a conversation,
 -- an idea or an output moves its rows here whole, in one JSON snapshot, until
 -- it is restored or the bin is emptied. No foreign keys: a bin entry stands

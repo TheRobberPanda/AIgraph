@@ -84,6 +84,86 @@ const turns = [
 // count render their "nothing yet" state instead of an error.
 const packed = { conversations: 2, dropped: 0, shortened: 0, characters: 1840, titles: ["On rest", "Habits"] };
 
+// Notes. A body is the sanitised HTML subset the backend keeps: p, h1-h3,
+// blockquote, em, strong, br, and span.ai around what a model wrote.
+type MockNote = {
+  id: number;
+  folder_id: number;
+  title: string;
+  body: string;
+  source_session_id: number | null;
+  quality: number | null;
+  quality_why: string;
+  archived: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+const mockNote = (id: number, title: string, body: string, over: Partial<MockNote> = {}): MockNote => ({
+  id,
+  folder_id: 1,
+  title,
+  body,
+  source_session_id: null,
+  quality: null,
+  quality_why: "",
+  archived: false,
+  created_at: iso(id),
+  updated_at: iso(id / 4),
+  ...over,
+});
+
+const notes: MockNote[] = [
+  mockNote(1, "", "<p>Ideas for the Tuesday review: keep it to twenty minutes, one decision per item, and nobody presents slides.</p>"),
+  mockNote(
+    2,
+    "On rest",
+    '<p><span class="ai">You said rest is part of the work, not a break from it. Later you described discipline as doing it on the days you do not want to.</span></p>' +
+      '<p><span class="ai">The two sit together: rest is what makes the discipline last.</span></p>' +
+      "<p>My own addition: I should plan the rest days the way I plan the hard ones.</p>",
+    { source_session_id: 9, quality: 0.82, quality_why: "Clear claims, each said more than once." },
+  ),
+  mockNote(
+    3,
+    "Reading list",
+    "<h2>This autumn</h2><p>Start with <em>The Overstory</em>, then something short. <strong>Finish</strong> one before buying the next.</p>",
+  ),
+];
+let nextNote = 4;
+
+const plainText = (html: string) => new DOMParser().parseFromString(html.replace(/<\/(p|h[1-3]|blockquote)>/g, " "), "text/html").body.textContent ?? "";
+const noteSummary = (n: MockNote) => {
+  const text = plainText(n.body).replace(/\s+/g, " ").trim();
+  return {
+    id: n.id,
+    folder_id: n.folder_id,
+    title: n.title,
+    preview: text.slice(0, 160),
+    source_session_id: n.source_session_id,
+    quality: n.quality,
+    words: text ? text.split(" ").length : 0,
+    archived: n.archived,
+    updated_at: n.updated_at,
+  };
+};
+const findNote = (id: unknown) => {
+  const n = notes.find((n) => n.id === id);
+  if (!n) throw `no note ${String(id)}`;
+  return n;
+};
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+// Live event subscriptions, so a command can announce what it changed the way
+// the backend does.
+const listeners: Record<string, { id: number; handler: number }[]> = {};
+let nextListener = 1;
+function emit(event: string, payload: unknown = null): void {
+  const w = window as unknown as Record<string, unknown>;
+  setTimeout(() => {
+    for (const l of listeners[event] ?? []) (w[`_${l.handler}`] as (e: unknown) => void)?.({ event, id: l.id, payload });
+  }, 0);
+}
+
 const handlers: Record<string, (a: Args) => unknown> = {
   // Every field the backend's `Settings` has: a missing one is a deserialisation
   // error, and the app then draws its error line instead of the window.
@@ -244,6 +324,48 @@ const handlers: Record<string, (a: Args) => unknown> = {
       request: { model: "local/model", streamed: true, prompt_chars: 12345, started_ms: now - 9000, first_byte_ms: now - 8000, first_token_ms: now - 4000, last_token_ms: now - 200, bytes: 9000, content: 800, reasoning: 300, pings: 4, outcome: null, ended_ms: null, output: '{"language":"english","title":"On rest","ideas":[{"title":"Rest is work","claim":"Rest is part of', thinking: "Considering what was said…", reasoning_forced: false },
     };
   },
+  list_notes: (a) =>
+    notes
+      .filter((n) => n.archived === Boolean(a.archived) && (a.folder == null || n.folder_id === a.folder))
+      .sort((x, y) => y.updated_at.localeCompare(x.updated_at))
+      .map(noteSummary),
+  get_note: (a) => ({ ...findNote(a.noteId) }),
+  create_note: (a) => {
+    const n = mockNote(nextNote++, "", "", { folder_id: typeof a.folder === "number" ? a.folder : 1, updated_at: iso(0) });
+    notes.push(n);
+    emit("notes:changed");
+    return { ...n };
+  },
+  save_note: (a) => {
+    const n = findNote(a.noteId);
+    Object.assign(n, { title: String(a.title ?? ""), body: String(a.body ?? ""), updated_at: iso(0) });
+    emit("notes:changed");
+    return noteSummary(n);
+  },
+  archive_note: (a) => {
+    findNote(a.noteId).archived = Boolean(a.archived);
+    emit("notes:changed");
+  },
+  sync_session_notes: () => 0,
+  // Canned, after a pause like a model's.
+  note_ai: async (a) => {
+    await wait(600);
+    const chosen = typeof a.selection === "string" ? a.selection.slice(0, 60) : "";
+    switch (a.action) {
+      case "ask":
+        return { text: `What makes "${chosen}" matter to you now?\n\nWhat would you say to someone who disagreed?` };
+      case "reorganise":
+        return { text: `Starting from "${chosen}":\n\nThe claim first, then the reason, then what follows from it.` };
+      case "custom":
+        return { text: `On "${String(a.prompt ?? "")}":\n\nHere is one way to take it. It keeps what you wrote and adds a second angle.` };
+      default:
+        return { text: "The next part follows from that: say what changes once it is true.\n\nThen name the first small thing you would do about it." };
+    }
+  },
+  note_suggest_prompts: async () => {
+    await wait(400);
+    return ["What is the strongest objection?", "Say it more simply", "Give me an example"];
+  },
 };
 
 const calls: string[] = [];
@@ -259,6 +381,16 @@ export function installDevMock(): void {
     },
     async invoke(cmd: string, args: Args = {}) {
       calls.push(cmd);
+      if (cmd === "plugin:event|listen") {
+        const id = nextListener++;
+        (listeners[String(args.event)] ??= []).push({ id, handler: Number(args.handler) });
+        return id;
+      }
+      if (cmd === "plugin:event|unlisten") {
+        const list = listeners[String(args.event)];
+        if (list) listeners[String(args.event)] = list.filter((l) => l.id !== args.eventId);
+        return null;
+      }
       if (cmd.startsWith("plugin:event|")) return 1;
       const handler = handlers[cmd];
       if (!handler) {
@@ -268,5 +400,10 @@ export function installDevMock(): void {
       return handler(args) ?? null;
     },
   };
-  w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+  w.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+    unregisterListener(event: string, id: number) {
+      const list = listeners[event];
+      if (list) listeners[event] = list.filter((l) => l.id !== id);
+    },
+  };
 }

@@ -279,6 +279,13 @@ pub async fn detect_local() -> Result<Vec<Detected>, String> {
 /// Probe for local servers and, when the choice is unambiguous, make it.
 #[tauri::command]
 pub async fn startup(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Startup, String> {
+    // Conversations filed before notes existed, or while the app was closed,
+    // get theirs now. First rather than last because this function has two
+    // ways out, and so the first list of notes already has them.
+    if let Err(e) = sync_notes(&app, &state).await {
+        tracing::warn!(error = %e, "could not make notes of the filed conversations");
+    }
+
     let servers = detect::probe_local().await;
 
     // A saved choice wins over anything detected. Without this, picking a model
@@ -1653,6 +1660,9 @@ pub async fn continue_session(
 ) -> Result<usize, String> {
     if let Some(a) = end_session_inner(&state, EndReason::Done).await? {
         let _ = app.emit("session:archived", a);
+        if let Err(e) = sync_notes(&app, &state).await {
+            tracing::warn!(error = %e, "could not make a note of the conversation just filed");
+        }
     }
 
     let (turns, spans) = {
@@ -1843,6 +1853,10 @@ pub async fn end_session(
     let out = end_session_inner(&state, reason).await?;
     if let Some(a) = &out {
         announce_archived(&app, a);
+        // Filed means it is a page in the notebook too.
+        if let Err(e) = sync_notes(&app, &state).await {
+            tracing::warn!(error = %e, "could not make a note of the conversation just filed");
+        }
     }
     Ok(out)
 }
@@ -7231,6 +7245,201 @@ pub async fn export_everything(state: State<'_, AppState>, path: String) -> Resu
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+// ---------------------------------------------------------------------------
+// Notes
+//
+// The notebook: pages of rich text, some of it written by the model. The rules
+// for what a page may hold, and the prompts, are in `crate::notes`; the rows are
+// in `store::notes`. These stay thin because they need `AppState`, whose
+// `md_dir` is private to this module.
+// ---------------------------------------------------------------------------
+
+/// Where the markdown copies of notes go: `notes`, beside the transcripts and
+/// anchored on the same `md_dir` the conversation copies are written to.
+fn notes_dir(state: &AppState) -> PathBuf {
+    state.md_dir.with_file_name("notes")
+}
+
+/// Give every finished conversation its note, and tell the window if any were
+/// made. Safe to run as often as is convenient: a conversation gets one note,
+/// once.
+pub async fn sync_notes(app: &tauri::AppHandle, state: &AppState) -> Result<usize, String> {
+    let dir = notes_dir(state);
+    let made = state
+        .store
+        .lock()
+        .await
+        .sync_session_notes(Some(&dir))
+        .map_err(|e| e.to_string())?;
+    if made > 0 {
+        let _ = app.emit("notes:changed", ());
+    }
+    Ok(made)
+}
+
+/// One request to whichever model is loaded, with nothing else around it: not
+/// the chat, not the digest, and nothing said here is kept. `reasoning` is the
+/// setting's unless the caller wants it off.
+async fn note_model(
+    state: &AppState,
+    system: String,
+    user: String,
+    reasoning: Option<bool>,
+) -> Result<String, String> {
+    let (provider, model) = {
+        let active = state.active.lock().await;
+        let a = active.as_ref().ok_or("No model is loaded. Pick one first.")?;
+        (a.provider.clone(), a.model.clone())
+    };
+    let reasoning = match reasoning {
+        Some(r) => r,
+        None => state.settings.lock().await.reasoning,
+    };
+    let request = ChatRequest {
+        model,
+        messages: vec![Message { role: Role::User, content: user }],
+        system: Some(system),
+        reasoning,
+    };
+    provider.chat_stream(&request, &|_, _| {}).await.map_err(|e| e.to_string())
+}
+
+/// Notes, newest edit first. `folder` of `None` means every folder.
+#[tauri::command]
+pub async fn list_notes(
+    state: State<'_, AppState>,
+    folder: Option<i64>,
+    archived: bool,
+) -> Result<Vec<crate::store::NoteSummary>, String> {
+    state.store.lock().await.list_notes(folder, archived).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_note(
+    state: State<'_, AppState>,
+    note_id: i64,
+) -> Result<crate::store::Note, String> {
+    state.store.lock().await.get_note(note_id).map_err(|e| e.to_string())
+}
+
+/// An empty note, in Root unless a folder is given.
+#[tauri::command]
+pub async fn create_note(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    folder: Option<i64>,
+) -> Result<crate::store::Note, String> {
+    let note = state.store.lock().await.create_note(folder).map_err(|e| e.to_string())?;
+    let _ = app.emit("notes:changed", ());
+    Ok(note)
+}
+
+/// Store what the editor holds. The body is sanitised on the way in, and the
+/// markdown copy is rewritten.
+#[tauri::command]
+pub async fn save_note(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    note_id: i64,
+    title: String,
+    body: String,
+) -> Result<crate::store::NoteSummary, String> {
+    let dir = notes_dir(&state);
+    let summary = state
+        .store
+        .lock()
+        .await
+        .save_note(note_id, &title, &body, Some(&dir))
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit("notes:changed", ());
+    Ok(summary)
+}
+
+#[tauri::command]
+pub async fn archive_note(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    note_id: i64,
+    archived: bool,
+) -> Result<(), String> {
+    state.store.lock().await.archive_note(note_id, archived).map_err(|e| e.to_string())?;
+    let _ = app.emit("notes:changed", ());
+    Ok(())
+}
+
+/// Make a note of every finished conversation that has none, and say how many.
+#[tauri::command]
+pub async fn sync_session_notes(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<usize, String> {
+    sync_notes(&app, &state).await
+}
+
+/// Ask the model for words to put in a note.
+///
+/// `action` is `continue` (what comes next after `before`), or `ask`,
+/// `reorganise` or `custom`, which work on `selection` with `before` and
+/// `after` as the page around it. Returns plain text for the editor to insert
+/// as the model's own.
+#[tauri::command]
+pub async fn note_ai(
+    state: State<'_, AppState>,
+    action: String,
+    before: String,
+    selection: Option<String>,
+    after: Option<String>,
+    prompt: Option<String>,
+) -> Result<crate::notes::NoteAiReply, String> {
+    use crate::notes;
+    let action = notes::Action::parse(&action)?;
+    notes::check(action, &before, selection.as_deref(), prompt.as_deref())?;
+    let system = notes::system(action);
+    let user = notes::request(
+        action,
+        &before,
+        selection.as_deref(),
+        after.as_deref(),
+        prompt.as_deref(),
+    );
+    let text = notes::clean_reply(&note_model(&state, system, user, None).await?);
+    if text.is_empty() {
+        return Err("The model came back with nothing. Try again.".into());
+    }
+    Ok(notes::NoteAiReply { text })
+}
+
+/// A few things the writer might ask for, given what they have selected.
+///
+/// Never fails: with no model, or one that errs or says nothing usable, the
+/// standing three are returned instead. Reasoning is off whatever the setting
+/// says — this is a menu that appears under the cursor, not an essay.
+#[tauri::command]
+pub async fn note_suggest_prompts(
+    state: State<'_, AppState>,
+    selection: String,
+    context: String,
+) -> Result<Vec<String>, String> {
+    use crate::notes;
+    if selection.trim().is_empty() {
+        return Ok(notes::fallback_prompts());
+    }
+    let reply = note_model(
+        &state,
+        notes::suggest_system(),
+        notes::suggest_request(&selection, &context),
+        Some(false),
+    )
+    .await;
+    Ok(match reply {
+        Ok(text) => notes::finish_prompts(&text),
+        Err(e) => {
+            tracing::debug!(error = %e, "no suggested prompts from the model; using the standing ones");
+            notes::fallback_prompts()
+        }
+    })
 }
 
 #[cfg(test)]

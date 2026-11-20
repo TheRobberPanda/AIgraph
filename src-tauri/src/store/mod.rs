@@ -2,6 +2,9 @@
 
 pub mod schema;
 
+mod notes;
+pub use notes::{Note, NoteSummary};
+
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -4630,6 +4633,10 @@ impl Store {
             "UPDATE make_outputs SET folder_id = ?2 WHERE folder_id = ?1",
             params![folder_id, ROOT_FOLDER],
         )?;
+        tx.execute(
+            "UPDATE notes SET folder_id = ?2 WHERE folder_id = ?1",
+            params![folder_id, ROOT_FOLDER],
+        )?;
         tx.execute("DELETE FROM folders WHERE id = ?1", [folder_id])?;
         tx.commit()?;
         Ok(())
@@ -4694,6 +4701,7 @@ impl Store {
             "UPDATE make_outputs SET folder_id = ?2 WHERE folder_id = ?1",
             params![from, into],
         )?;
+        tx.execute("UPDATE notes SET folder_id = ?2 WHERE folder_id = ?1", params![from, into])?;
         tx.execute("DELETE FROM folders WHERE id = ?1", [from])?;
         tx.commit()?;
         Ok(())

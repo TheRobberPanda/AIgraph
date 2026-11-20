@@ -1,7 +1,7 @@
 //! The places the window can show, and what each one draws.
 //!
 //! Was the `PanelKind` half of `App.tsx`: the four layouts all show the same
-//! nine things, and what differs is only where a place is put — a tab, a side
+//! ten things, and what differs is only where a place is put — a tab, a side
 //! panel, the middle, or a sheet over everything.
 //!
 //! A place's icon and name are properties of the place rather than of the
@@ -18,9 +18,10 @@ use crate::components::definitions::Definitions;
 use crate::components::graph::Graph;
 use crate::components::ideas::Ideas;
 use crate::components::make::Make;
+use crate::components::notes::Notes;
 use crate::icons::{
     IconArchive, IconAsk, IconBook, IconChats, IconDefinitions, IconIdeas, IconList, IconMap,
-    IconTrash,
+    IconPencil, IconTrash,
 };
 use crate::local::cb;
 use crate::shared::ideas::extraction_progress;
@@ -37,6 +38,7 @@ pub(super) fn maybe_prop<T: Clone + Send + Sync + 'static>(m: Memo<Option<T>>) -
 /// A place the workspace can show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Place {
+    Notes,
     Chat,
     Make,
     Conversations,
@@ -49,7 +51,8 @@ pub(super) enum Place {
 }
 
 /// The places advanced mode can show, in toolbar order.
-pub(super) const PLACES: [Place; 7] = [
+pub(super) const PLACES: [Place; 8] = [
+    Place::Notes,
     Place::Chat,
     Place::Make,
     Place::Conversations,
@@ -63,7 +66,8 @@ pub(super) const PLACES: [Place; 7] = [
 pub(super) const BINS: [Place; 2] = [Place::Archive, Place::Trash];
 
 /// Classic's ribbon puts Make just above Ask.
-pub(super) const RIBBON_PLACES: [Place; 7] = [
+pub(super) const RIBBON_PLACES: [Place; 8] = [
+    Place::Notes,
     Place::Chat,
     Place::Conversations,
     Place::Map,
@@ -78,6 +82,7 @@ impl Place {
     /// in every layout, so this is not translated.
     pub(super) fn name(self) -> &'static str {
         match self {
+            Place::Notes => "Notes",
             Place::Chat => "Chat",
             Place::Make => "Make",
             Place::Conversations => "Conversations",
@@ -93,6 +98,7 @@ impl Place {
     /// The word the layout file and the hash use for it.
     pub(super) fn slug(self) -> &'static str {
         match self {
+            Place::Notes => "notes",
             Place::Chat => "chat",
             Place::Make => "make",
             Place::Conversations => "conversations",
@@ -107,6 +113,7 @@ impl Place {
 
     pub(super) fn from_slug(slug: &str) -> Option<Self> {
         Some(match slug {
+            "notes" => Place::Notes,
             "chat" => Place::Chat,
             "make" => Place::Make,
             "conversations" => Place::Conversations,
@@ -125,6 +132,7 @@ impl Place {
     /// ambiguous until it has been memorised.
     pub(super) fn icon(self) -> AnyView {
         match self {
+            Place::Notes => view! { <IconPencil /> }.into_any(),
             Place::Chat => view! { <IconChats /> }.into_any(),
             Place::Make => view! { <IconBook /> }.into_any(),
             Place::Conversations => view! { <IconList /> }.into_any(),
@@ -145,6 +153,7 @@ pub(super) fn render_place(sh: &Shell, kind: Place, compact: bool) -> AnyView {
     match kind {
         // The chat itself, when a swap has moved it into a panel.
         Place::Chat => view! { <super::chat::ChatPane sh=sh.clone() /> }.into_any(),
+        Place::Notes => view! { <Notes folder=sh.folder_sig compact=compact /> }.into_any(),
         Place::Make => {
             // `folder` is a plain value on the ported component, so the panel
             // is rebuilt when the folder moves rather than reading it again.

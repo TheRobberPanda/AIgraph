@@ -1,0 +1,394 @@
+/* Notes: the list beside a small rich-text editor.
+
+   The page is read in a centred column; the model's own words (span.ai) are
+   set in the accent colour and a serif, so the page always shows who wrote
+   what. Colours are the theme's own variables, nothing else. */
+
+/* Not a container query: containment would make this the containing block of
+   the floating menu, which is placed in window coordinates. The panes stack
+   in a narrow window, and in a side panel, which says so with `compact`. */
+.nt-shell {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  background: var(--bg);
+}
+.nt-grid {
+  display: grid;
+  grid-template-columns: 16.25rem minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+}
+@media (max-width: 760px) {
+  .nt-grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(7rem, 34%) minmax(0, 1fr);
+  }
+  .nt-list-col { border-right: none; border-bottom: 1px solid var(--line); }
+}
+.nt-compact .nt-grid {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(7rem, 34%) minmax(0, 1fr);
+}
+.nt-compact .nt-list-col { border-right: none; border-bottom: 1px solid var(--line); }
+.nt-compact .nt-ed-head { padding-left: 0.8rem; padding-right: 0.8rem; }
+.nt-compact .nt-scroll { padding-left: 0.8rem; padding-right: 0.8rem; }
+
+/* ---- The list ---- */
+
+.nt-list-col {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  border-right: 1px solid var(--line);
+  background: var(--surface);
+}
+.nt-list-head {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.7rem 0.7rem 0.5rem;
+}
+.nt-search { position: relative; display: block; }
+.nt-search svg {
+  position: absolute;
+  left: 0.6rem;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  transform: translateY(-50%);
+  color: var(--faint);
+  pointer-events: none;
+}
+.nt-search-input { padding-left: 1.9rem; }
+.nt-new { justify-content: center; }
+.nt-new svg, .nt-aside-toggle svg { width: 14px; height: 14px; }
+
+.nt-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  padding: 0.1rem 0.45rem 0.6rem;
+}
+.nt-list-note { margin: 0.6rem 0.4rem; font-size: 0.78rem; color: var(--muted); }
+
+.nt-row {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  width: 100%;
+  min-width: 0;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.nt-row:hover { background: var(--surface-lift); }
+.nt-row.on {
+  background: var(--bg);
+  border-color: var(--line);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.nt-row-top { display: flex; align-items: center; gap: 0.4rem; min-width: 0; }
+.nt-row-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.84rem;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.nt-row-chat { flex: none; display: inline-flex; color: var(--accent); }
+.nt-row-chat svg { width: 13px; height: 13px; }
+.nt-row-preview {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-size: 0.76rem;
+  line-height: 1.35;
+  color: var(--muted);
+}
+.nt-row-meta { font-family: var(--mono); font-size: 0.62rem; color: var(--faint); }
+
+.nt-list-foot {
+  flex: none;
+  padding: 0.5rem 0.7rem;
+  border-top: 1px solid var(--line);
+}
+.nt-aside-toggle { width: 100%; justify-content: center; }
+
+/* ---- The pane ---- */
+
+.nt-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg);
+}
+.nt-empty {
+  margin: auto;
+  max-width: 24rem;
+  padding: 2rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.7rem;
+  text-align: center;
+}
+.nt-empty-title { margin: 0; font-size: 1.05rem; font-weight: 600; }
+.nt-empty-hint { margin: 0; font-size: 0.84rem; color: var(--muted); }
+.nt-empty .btn svg { width: 14px; height: 14px; }
+
+.nt-editor {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* The head sits in the same column as the page, so the title and the first
+   line of the text start at the same edge. */
+.nt-ed-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: min(100%, 45rem);
+  margin: 0 auto;
+  padding: 0.9rem 1.2rem 0.2rem;
+}
+.nt-title {
+  flex: 1;
+  min-width: 0;
+  padding: 0.2rem 0;
+  border: none;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 1.55rem;
+  font-weight: 650;
+  line-height: 1.3;
+}
+.nt-title::placeholder { color: var(--faint); }
+/* The caret says where you are; the global ring around a title is noise. */
+.nt-title:focus-visible { outline: none; }
+.nt-chat-mark { flex: none; display: inline-flex; color: var(--accent); }
+.nt-chat-mark svg { width: 15px; height: 15px; }
+.nt-status { flex: none; font-family: var(--mono); font-size: 0.64rem; color: var(--faint); }
+.nt-status.busy { color: var(--muted); }
+.nt-status.failed { color: var(--danger); }
+
+/* Quiet: nothing here wants to be looked at until it is needed. */
+.nt-toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 0.15rem;
+  padding: 0.3rem 0.8rem;
+  border-bottom: 1px solid var(--line);
+  /* Wrap rather than scroll: in the three-panel layout the page is narrow, and
+     a scrolling toolbar hid Quote and "Set aside" off its right edge. */
+  flex-wrap: wrap;
+}
+.nt-tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex: none;
+  min-width: 1.9rem;
+  height: 1.9rem;
+  padding: 0 0.55rem;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.78rem;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.nt-tool:hover:not(:disabled) { color: var(--fg); background: var(--surface); }
+.nt-tool.on {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.nt-tool:disabled { opacity: 0.4; cursor: default; }
+.nt-tool svg { width: 14px; height: 14px; }
+.nt-tool-sep { flex: none; width: 1px; height: 1.1rem; margin: 0 0.35rem; background: var(--line); }
+.nt-tool-grow { flex: 1; }
+.nt-load-error { margin: 1rem 1.2rem; font-size: 0.84rem; color: var(--danger); }
+
+/* ---- The page ---- */
+
+.nt-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 1.4rem 1.2rem 6rem;
+}
+.nt-page { position: relative; width: min(100%, 45rem); margin: 0 auto; }
+
+.nt-doc {
+  position: relative;
+  min-height: 55vh;
+  outline: none;
+  /* The app turns selection off everywhere; a page of writing is the one
+     place it is the whole point. */
+  -webkit-user-select: text;
+  user-select: text;
+  caret-color: var(--accent);
+  font-size: 1.02rem;
+  line-height: 1.7;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+/* Room under each paragraph for the Continue button to sit in. */
+.nt-doc p { margin: 0 0 1.45em; }
+.nt-doc h1, .nt-doc h2, .nt-doc h3 { margin: 1.3em 0 0.45em; line-height: 1.25; font-weight: 700; }
+.nt-doc h1 { font-size: 1.9rem; }
+.nt-doc h2 { font-size: 1.4rem; }
+.nt-doc h3 { font-size: 1.15rem; }
+.nt-doc > :first-child { margin-top: 0; }
+.nt-doc blockquote {
+  margin: 0 0 1.45em;
+  padding-left: 1rem;
+  border-left: 3px solid var(--line);
+  color: var(--muted);
+}
+.nt-doc strong, .nt-doc b { font-weight: 700; }
+.nt-doc em, .nt-doc i { font-style: italic; }
+.nt-doc.blank::before {
+  content: attr(data-placeholder);
+  position: absolute;
+  top: 0;
+  left: 0;
+  color: var(--faint);
+  pointer-events: none;
+}
+
+/* The model's words: its own colour and its own type. */
+.nt-doc .ai {
+  color: var(--accent);
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 1.05em;
+}
+
+/* ---- Floating pieces ---- */
+
+/* Above the editor; under the sheets and the top bar, which are 70. */
+.nt-continue {
+  position: absolute;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  height: 1.45rem;
+  padding: 0 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-lift);
+  color: var(--accent);
+  font: inherit;
+  font-size: 0.7rem;
+  white-space: nowrap;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+  opacity: 0.85;
+  cursor: pointer;
+}
+.nt-continue svg { width: 12px; height: 12px; }
+.nt-continue:hover:not(:disabled), .nt-continue:focus-visible { opacity: 1; border-color: var(--accent); }
+.nt-continue:disabled { cursor: progress; color: var(--muted); }
+
+.nt-menu {
+  position: fixed;
+  z-index: 60;
+  width: min(24rem, 92vw);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-lift);
+  color: var(--fg);
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.3);
+}
+/* What was selected, since taking focus into the input hides the highlight. */
+.nt-menu-quote {
+  font-size: 0.72rem;
+  font-style: italic;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.nt-menu-row { display: flex; gap: 0.4rem; }
+.nt-menu-btn {
+  flex: 1;
+  padding: 0.35rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+.nt-menu-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.nt-menu-btn:disabled, .nt-chip:disabled, .nt-menu-input:disabled { opacity: 0.5; cursor: default; }
+.nt-chips { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.nt-chips:empty { display: none; }
+.nt-chip {
+  padding: 0.25rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.72rem;
+  text-align: left;
+  cursor: pointer;
+}
+.nt-chip:hover:not(:disabled) { color: var(--accent); border-color: var(--accent); }
+/* Standing in for the suggestions while the model thinks of them. */
+.nt-chip.loading {
+  width: 5.5rem;
+  height: 1.45rem;
+  padding: 0;
+  border-color: transparent;
+  background: var(--line);
+  opacity: 0.5;
+  cursor: default;
+  animation: nt-pulse 1.1s ease-in-out infinite;
+}
+@keyframes nt-pulse { 50% { opacity: 0.22; } }
+@media (prefers-reduced-motion: reduce) { .nt-chip.loading { animation: none; } }
+.nt-menu-input {
+  width: 100%;
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: inherit;
+  font: inherit;
+  font-size: 0.8rem;
+  outline: none;
+}
+.nt-menu-input:focus { border-color: var(--accent); }
+.nt-menu-wait { font-size: 0.7rem; color: var(--accent); }
+
+/* Notes is home: the middle belongs to the page, with no title bar over it. */
+.center-place.is-home > .center-place-head { display: none; }

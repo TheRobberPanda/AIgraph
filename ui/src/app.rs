@@ -25,11 +25,12 @@ use crate::components::graph::Graph;
 use crate::components::ideas::Ideas;
 use crate::components::lists::FolderMark;
 use crate::components::make::Make;
+use crate::components::notes::Notes;
 use crate::components::settings::Settings;
 use crate::icons::IconClose;
 use crate::shared::folders::folder_color;
 
-use self::places::{render_place, side_panel};
+use self::places::{render_place, side_panel, Place};
 use self::shell::{Layout, Shell, Side, Tab};
 use self::topbar::{Ribbon, StatusBar, Topbar};
 
@@ -79,7 +80,7 @@ fn pane(sh: Shell) -> AnyView {
             let shows_scope = sh_scope.layout.get() == Layout::Simple
                 && matches!(
                     sh_scope.view.get(),
-                    Tab::Map | Tab::Ideas | Tab::Definitions | Tab::Make
+                    Tab::Notes | Tab::Map | Tab::Ideas | Tab::Definitions | Tab::Make
                 );
             if !shows_scope {
                 return ().into_any();
@@ -119,6 +120,14 @@ fn page(sh: Shell) -> AnyView {
         Tab::Settings => view! {
             <Boundary what="Settings">
                 <Settings />
+            </Boundary>
+        }
+        .into_any(),
+        // Where the window opens: a page of its own in simple mode; the other
+        // layouts start with it in the middle (`Shell::center_place`).
+        Tab::Notes if sh.layout.get() == Layout::Simple => view! {
+            <Boundary what="Notes">
+                <Notes folder=sh.folder_sig />
             </Boundary>
         }
         .into_any(),
@@ -225,8 +234,11 @@ fn workspace(sh: Shell) -> AnyView {
                         return ().into_any();
                     }
                     let sh = sh_center.clone();
+                    // Notes is home, not somewhere visited: its title bar, and
+                    // the way "back" to the chat, are hidden by CSS so the page
+                    // has the middle to itself.
                     view! {
-                        <div class="center-place">
+                        <div class=if kind == Place::Notes { "center-place is-home" } else { "center-place" }>
                             <div class="center-place-head">
                                 <h2 class="center-place-title">{kind.name()}</h2>
                                 <div class="center-place-actions">

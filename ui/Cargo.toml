@@ -39,6 +39,8 @@ features = [
   "ScrollToOptions", "Selection", "Storage", "SvgElement", "Text", "WheelEvent", "Window",
   "SpeechSynthesis", "SpeechSynthesisUtterance",
   "Clipboard", "HtmlCanvasElement", "CanvasRenderingContext2d", "Performance",
+  # Notes: the editor is a contenteditable page driven through execCommand.
+  "ClipboardEvent", "HtmlDocument",
 ]
 
 [profile.release]

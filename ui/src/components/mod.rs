@@ -39,6 +39,7 @@ pub mod make;
 pub mod mic;
 pub mod models;
 pub mod no_ideas;
+pub mod notes;
 pub mod outputs;
 pub mod preset_preview;
 pub mod prompt_helper;

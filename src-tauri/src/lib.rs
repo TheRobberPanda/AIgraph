@@ -22,6 +22,7 @@ pub mod intake;
 pub mod journal;
 pub mod llm;
 pub mod mcp;
+pub mod notes;
 pub mod reconcile;
 pub mod secrets;
 pub mod session;
@@ -264,6 +265,14 @@ pub fn run() {
             commands::set_definition_archived,
             commands::archived_definitions,
             commands::edit_definition,
+            commands::list_notes,
+            commands::get_note,
+            commands::create_note,
+            commands::save_note,
+            commands::archive_note,
+            commands::sync_session_notes,
+            commands::note_ai,
+            commands::note_suggest_prompts,
         ])
         .setup(|app| {
             use tauri::Manager;
@@ -309,6 +318,9 @@ pub fn run() {
                         Ok(Some(archived)) => {
                             tracing::info!(session = archived.session_id, "archived idle session");
                             let _ = tauri::Emitter::emit(&handle, "session:archived", archived);
+                            if let Err(e) = commands::sync_notes(&handle, &state).await {
+                                tracing::warn!(error = %e, "could not make a note of the idle session");
+                            }
                         }
                         Ok(None) => {}
                         Err(e) => tracing::error!(error = %e, "failed to archive idle session"),

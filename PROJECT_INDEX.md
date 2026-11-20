@@ -43,6 +43,13 @@ Modules are the pipeline stages; each holds an invariant. Order matters.
                    `ollama.rs`, `claude_cli.rs`, `embedded.rs`, `wire.rs`,
                    `types.rs`, `meter.rs`, `detect.rs`, `pulse.rs`, `cancel.rs`.
 - `mcp.rs`       — model context protocol integration.
+- `notes/`       — the notebook: pages of rich text, a sanitised HTML subset where
+                   `<span class="ai">` marks the model's own words. `mod.rs` =
+                   sanitiser, plain/markdown renderers, prompts and reply cleaning
+                   for `note_ai` / `note_suggest_prompts`. Rows, and the one-off
+                   conversation -> note sync, are in `store/notes.rs`. A markdown
+                   mirror is written to `<app data>/notes/<id>.md` (AI spans as
+                   `<ai>…</ai>`). The Tauri commands sit at the end of `commands.rs`.
 - `secrets.rs`   — API keys in the system keychain.
 - `settings.rs`  — persisted app/model settings.
 - `stt/`         — speech-to-text. `parakeet.rs` (NVIDIA Parakeet TDT 0.6B, local),
@@ -89,7 +96,7 @@ it first. `ui/PORTING.md` is the porting contract.
   (+ `live_settings`), `folders`, `forks`, `categories`, `labels`, `graph`,
   `views` (+ review), `compose` (+ outputs, book, ask), `imports`, `notice`
   (+ intake), `helper` (Bubik; prompt text in `shared/prompts/*.txt`), `talks`,
-  `recall`, `similarity` (+ repeats), `voice`, `i18n` (+ generated
+  `notes` (types, command wrappers, list label/filter, AI paragraph html), `recall`, `similarity` (+ repeats), `voice`, `i18n` (+ generated
   `i18n_table.rs`), `minimap`, `live_read`, `document`, `escape`, `hooks`,
   `small` (sessions, trash, definitions, dictation, recents, making, waiting).
 - `ui/src/components/` — one module per React file, all ported: `kit`
@@ -97,7 +104,8 @@ it first. `ui/PORTING.md` is the porting contract.
   Tooltip, Notice), `lists`, `markdown`, `bin`, `deep` (conversation and idea
   files), `definitions`, `folders`, `queue`, `review`, `wire_log`, `credits`,
   `graph` (hand-rolled force simulation — no d3), `fork_map` / `fork_minimap`,
-  `conversations_rail`, `ideas`, `ask`, `make`, `outputs`, `book_writer`,
+  `conversations_rail`, `ideas`, `notes` (the home screen: note list, a
+  contenteditable page, selection menu, Continue button), `ask`, `make`, `outputs`, `book_writer`,
   `settings`, `models`, `engine`, `runtime`, `route_picker`, `helper`, `mic`,
   `call`, `speak_into`, `vitals`, `quick_tune`, `preset_preview`,
   `prompt_helper`, `file_panel`, `boundary`, `crash_notice`, `first_run`,
