@@ -15,6 +15,11 @@ Stack: Tauri v2 · Rust everywhere.
 ## Must do, every session
 
 - Reply in caveman style (terse, no filler). Code, commands, paths stay exact.
+- **Read the technical vault before changing the app.** `docs/vault/00-start-here.md`
+  routes you to the note for your task. Read `docs/vault/invariants.md` before touching
+  any pipeline stage. When a change alters a contract (command name or shape, event,
+  table, CSS class, module boundary), update its vault note in the same change.
+  `docs/vault/drift-log.md` lists notes already known to be wrong.
 - When changing code through Claude: Fable writes the detailed task
   instructions, Sonnet subagents execute them. Claude then reviews the diff and
   runs the build/tests before reporting back. Design decisions (layout,

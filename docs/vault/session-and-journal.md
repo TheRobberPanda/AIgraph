@@ -1,0 +1,90 @@
+---
+title: Sessions, journal and crash recovery
+tags: [aigraph, backend, session, journal]
+---
+
+# Sessions, journal and crash recovery
+
+Stage invariant: a session boundary archives and never discards. Everything said is on disk
+before it is anywhere else. See [[invariants]] #8 and #9.
+
+## Code
+
+| Piece | Where |
+|---|---|
+| Session boundaries, `EndReason` (`Done`, `Idle`, `AppClosing`), `ActiveSession` | `src-tauri/src/session/mod.rs` |
+| Transcript rendering: text and offsets produced together, once | `src-tauri/src/session/transcript.rs` — `render`, `absolute`, `TurnSpan` |
+| Reading a conversation from another assistant (roles, human detection) | `src-tauri/src/session/import.rs` |
+| Journal: live file, draft, filed copies, running marker, readable copies | `src-tauri/src/journal.rs` |
+| End of session | `commands.rs` — `end_session`, `end_session_inner` (around line 1729) |
+| Idle check | `commands.rs` — `is_session_idle`; ticker in `lib.rs` `setup` |
+| Crash recovery at start | `commands.rs` — `recover_live` (around line 1554); `journal::mark_running`; `AppState::note_crash` |
+| UI | `ui/src/components/crash_notice.rs`, `ui/src/components/queue.rs` (waiting page), `ui/src/app/read_button.rs` |
+
+## On-disk layout
+
+Under the app data directory:
+
+```
+journal/
+  live.json        the live conversation; rewritten on every change
+  draft.txt        typed but not yet sent
+  running          marker: present while the app runs, so a crash is noticed
+  filed/           every filed journal, kept; never deleted
+conversations/     readable copies a person can open without the app
+transcripts/       plain markdown transcripts (the archive)
+```
+
+Every write goes to a temporary file, is flushed, and is renamed over the old one. A crash
+mid-write leaves the previous copy whole (`journal.rs` module doc).
+
+## Life of a conversation
+
+1. **Start.** The first message creates the live conversation.
+2. **Every change.** `journal::save_live` writes `live.json`. `save_readable` writes the copy
+   in `conversations/`. Typing (not sent) goes to `draft.txt`.
+3. **Ending.** `end_session_inner` takes an `EndReason`:
+   - `Done` — the person pressed Done.
+   - `Idle` — no activity for `Settings.idle_minutes`; the 60 s ticker calls this.
+   - `AppClosing` — the window is closing.
+
+   All three archive. The transcript is rendered once (`transcript::render`), forks are split
+   off (`journal::split_forks`, stored by `set_session_forks`), recall mentions are filed
+   (`file_recall_mentions`), and the live journal is moved to `filed/` (`retire_live`). The
+   session row now exists in `sessions`. `session:archived` is emitted and the note is made
+   (`sync_notes`). Reading back is not started; the session waits under "waiting to be read".
+4. **Reading.** Extraction is the person's call ([[extraction]]). See `extract_session`,
+   `extract_now` and the queue.
+
+## Recovery
+
+At start, before the window opens, `recover_live`:
+
+1. loads `live.json` if it exists;
+2. saves the draft, if any, so typed words survive;
+3. renders the transcript, applies forks, files it as a session, and retires the live file;
+4. if the `running` marker says the last run did not shut down, `note_crash` tells the window,
+   and the crash notice offers to open the conversations folder.
+
+Sessions interrupted mid-extraction keep `extracting` in the database. `reset_stale_extractions`
+turns them back to pending at start, so the queue does not skip them forever.
+
+## Forks
+
+A conversation can be branched by editing or regenerating a turn. `journal::with_forks` lays
+out main and branch turns; `split_forks` separates them on filing. The fork map is
+`ui/src/components/fork_map.rs`, the forks data `ui/src/shared/forks.rs`.
+
+## Rules to keep
+
+- Do not write the journal after the model call. It must come first ([[chat-pipeline]]).
+- Do not delete from `filed/` or `conversations/` in code paths. Those are the promise.
+- Idle archiving must never start a read on its own.
+- Filing a session never rewrites its turns. Turn text is what evidence offsets point into
+  ([[extraction]]).
+- The app data directory must be inspected from a real terminal on Windows, not from an agent
+  sandbox (the view is virtualised; see `AGENTS.md`).
+
+## Read next
+
+[[chat-pipeline]] · [[extraction]] · [[settings-secrets-data]]

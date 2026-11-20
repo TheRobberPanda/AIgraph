@@ -1,6 +1,9 @@
 # AIGraph — Project Index
 
-Map of where things live. **Read only the section you need** (use offset/limit on
+Map of where things live. For deep reference (invariants, command and event contracts, change recipes, one
+note per subsystem) see the Obsidian-compatible vault in `docs/vault/00-start-here.md`.
+
+**Read only the section you need** (use offset/limit on
 this file, or Grep for the topic). Frontend is Rust (Leptos → WASM) in `ui/`; backend is Rust
 in `src-tauri/src/`; the split matches the pipeline below.
 

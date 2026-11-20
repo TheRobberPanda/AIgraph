@@ -1,0 +1,122 @@
+---
+title: Backend code map (src-tauri)
+tags: [aigraph, backend, map]
+---
+
+# Backend code map — `src-tauri/`
+
+One line per file. Read the file's module doc comment (`//!` at the top) for the reasoning. Find a
+symbol with Grep before opening a whole file; several files are very large.
+
+Sizes (lines, approximate): `commands.rs` ~7,600 · `store/mod.rs` ~7,200 · `chat/mod.rs` ~890 ·
+`extract/mod.rs` ~445 · `mcp.rs` ~356.
+
+## Entry and wiring
+
+- `src/main.rs` — binary entry. `--mcp` runs the MCP server; otherwise `aigraph_lib::run()`. Sets the
+  WebKit DMA-BUF workaround on Linux.
+- `src/lib.rs` — module list; `carry_over_old_data`; `run()` with the plugins, the `generate_handler!`
+  command table, `setup` (state, recovery, idle ticker, MCP model adoption, queue requeue).
+- `src/commands.rs` — every Tauri command body, `AppState`, `Active`/`Extractor` (the two model
+  objects), the send, end, extract and reconcile drivers. See [[tauri-contract]].
+- `src/settings.rs` — `Settings` and its nested types (`ModelChoice`, `Runtime`, `Preset`, `ChatStance`,
+  `AnswerStyle`, `Theme`, `Layout`…). See [[settings-secrets-data]].
+- `src/secrets.rs` — API keys in the OS keychain (service `dev.ideagraph.app`).
+- `src/journal.rs` — the live conversation on disk, draft, filed copies, running marker. See
+  [[session-and-journal]].
+- `src/mcp.rs` — the MCP server (JSON-RPC over stdio). See [[mcp-server]].
+- `src/intake.rs` — drop anything, get conversations: sniffs each input and files it. See
+  [[export-import-intake]].
+
+## Pipeline stages
+
+- `src/chat/mod.rs` — the live conversation; purity rule; recall markers. See [[chat-pipeline]].
+- `src/chat/style.rs` — the house voice constants (`SYSTEM_PROMPT`, `ORGANIZE_SYSTEM_PROMPT`), recall
+  block text.
+- `src/session/mod.rs` — `EndReason`, `ActiveSession`, boundaries and archiving.
+- `src/session/transcript.rs` — `render`, `absolute`, `TurnSpan`: the one place a transcript is made.
+- `src/session/import.rs` — roles and human detection for a conversation from another assistant.
+- `src/extract/mod.rs` — `run`, `run_with_progress`; `Extraction`, `VerifiedIdea`, `Rejected`, `Phase`.
+  See [[extraction]].
+- `src/extract/prompt.rs` — extraction prompt and JSON schema (`RawIdea`, `RawDefinition`).
+- `src/extract/verify.rs` — locating quotes; `Located`; `Rejection`.
+- `src/extract/paragraphs.rs` — paragraph starts, located like quotes.
+- `src/extract/replies.rs` — condensed assistant replies.
+- `src/extract/style.rs` — house style appended to generating prompts.
+- `src/extract/closing.rs` — book opening and closing (generated, marked).
+- `src/extract/clash.rs` — the longer account of a contradiction.
+- `src/reconcile/mod.rs` — `Verdict`, `Decision`, `Candidate`, `judge`, `outcome`, constants. See
+  [[reconciliation]].
+- `src/reconcile/policy.rs` — pure voting rules: `class_of`, `nli_vote`, `decide_pair`. No I/O.
+- `src/reconcile/prompt.rs` — the language-model judge prompt for one pair.
+- `src/reconcile/recall.rs` — candidate shortlist (embedding, shared words, recency).
+- `src/embed/mod.rs` — sentence embeddings (`multilingual-e5-small`). See [[embeddings-and-nli]].
+- `src/embed/nli.rs` — NLI cross-encoder, the second judge.
+
+## Storage
+
+- `src/store/mod.rs` — `Store`: every query and row struct. See [[store-and-schema]].
+- `src/store/schema.rs` — schema, `migrate`, sync tracking triggers.
+- `src/store/notes.rs` — note rows and conversation-to-note sync.
+
+## Model access
+
+- `src/llm/mod.rs` — `ChatProvider` and `IdeaExtractor` traits; `LlmError`; `ChunkKind`. See
+  [[llm-providers]].
+- `src/llm/types.rs` — `Role`, `Message`, `ChatRequest`, `RawIdea`.
+- `src/llm/detect.rs` — `LocalKind`, port probing for local servers.
+- `src/llm/openai_compat.rs` — OpenAI-compatible chat (LM Studio, llama.cpp, OpenAI, OpenRouter, Groq).
+- `src/llm/ollama.rs` — Ollama, the local default. `DEFAULT_HOST`.
+- `src/llm/anthropic.rs` — Anthropic Messages API over HTTP.
+- `src/llm/embedded.rs` — the app's own `llama-server` child process; `EMBEDDED_HOST`.
+- `src/llm/claude_cli.rs` — the `claude` command-line tool as a provider. Never the default.
+- `src/llm/cancel.rs` — stop tickets and the watermark.
+- `src/llm/meter.rs` — measured tokens and rates from llama.cpp timings.
+- `src/llm/pulse.rs` — is a read still going: how much came back, and when the last of it did.
+- `src/llm/wire.rs` — per-second buckets for the debug log.
+
+## Notes, documents and output
+
+- `src/notes/mod.rs` — note body grammar, sanitiser, plain and markdown views, AI prompts and reply
+  cleaning. See [[notes-subsystem]].
+- `src/compose/mod.rs` — folder-wide model context for Make and Ask. Reads conversations, not ideas.
+- `src/compose/helper.rs` — writes a Make instruction from an example of the result.
+- `src/book/mod.rs` — a folder's ideas set as a book (PDF, A5).
+- `src/writer/mod.rs` — the book writer (beta): chapter-at-a-time writing in the person's voice.
+- `src/writer/typeset.rs` — a written book set for print.
+- `src/export/mod.rs` — format dispatch for what a model wrote.
+- `src/export/markdown.rs` — the narrow markdown reader every export starts from.
+- `src/export/pdf.rs` — A4 report or essay as PDF.
+- `src/export/ooxml.rs` — Word documents and slide decks as hand-written OOXML.
+- `src/export/vault.rs` — the Obsidian vault export (`file_stem`, `build`).
+
+## Speech and voice
+
+- `src/stt/mod.rs` — speech recognition (Parakeet TDT via sherpa-onnx).
+- `src/stt/parakeet.rs` — the Parakeet recogniser.
+- `src/stt/capture.rs` — microphone capture, silence detection, transcription on its own thread.
+- `src/stt/capture_android.rs` — dictation on the phone.
+- `src/stt/model.rs` — fetching and locating the speech models.
+- `src/tts.rs` — reading a reply aloud in a downloaded voice; the system voice is the fallback.
+
+## Tests and examples
+
+- `tests/chat_purity.rs` — the chat carries only the person's words and the house voice (recall off).
+- `tests/reconcile_fixtures.rs` — live pair-judge cases (ignored).
+- `tests/real_session.rs` — extraction on a copy of a real archived session (ignored).
+- `tests/speech.rs` — speech round trip with the real model (ignored; downloads about 488 MB).
+- `tests/lmstudio_live.rs`, `tests/openrouter_live.rs` — live model tests (ignored; the OpenRouter one
+  spends money).
+- `examples/engine_probe.rs` — grade pairs from a TSV; calibrate the NLI judge.
+- `examples/import-claude.rs` — one-off Claude JSONL import (app closed).
+- `examples/voice-previews.rs` — render the sample line for each voice.
+
+## Build inputs
+
+- `Cargo.toml` — crate `aigraph` (bin) and `aigraph_lib`. Key dependencies: `tauri` 2, `rusqlite` 0.32
+  (bundled), `reqwest` (rustls), `tokio`, `keyring`, `printpdf`, `ttf-parser`.
+- `build.rs`, `tauri.conf.json`, `tauri.windows-bundle.conf.json`, `capabilities/default.json` — Tauri
+  build and permissions.
+- `.cargo/config.toml` — rpath for the speech libraries on Linux.
+- `rustfmt.toml` — formatting.
+- `assets/fonts/` — Noto Serif (book typesetting).
