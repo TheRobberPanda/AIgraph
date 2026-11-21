@@ -47,9 +47,9 @@ const state = {
     { id: 3, kind: "idea", label: "Rest is work", detail: "", deleted_at: iso(3) },
   ] as { id: number; kind: string; label: string; detail: string; deleted_at: string }[],
   definitions: [
-    { id: 1, term: "Discipline", definition: "Doing it on the days you don't want to.", quote: "by discipline I mean doing it on the days you don't want to", session_id: 9, started_at: iso(5), session_title: "On rest" },
-    { id: 2, term: "Freedom", definition: "Choosing your own constraints.", quote: "freedom is choosing your own constraints", session_id: 9, started_at: iso(6), session_title: "On rest" },
-    { id: 3, term: "discipline", definition: "A habit that survives a bad mood.", quote: "a habit that survives a bad mood", session_id: 10, started_at: iso(2), session_title: "Habits" },
+    { id: 1, term: "Discipline", definition: "Doing it on the days you don't want to.", quote: "by discipline I mean doing it on the days you don't want to", session_id: 9, started_at: iso(5), session_title: "On rest", origin: "said", note_ids: [] as number[] },
+    { id: 2, term: "Freedom", definition: "Choosing your own constraints.", quote: "freedom is choosing your own constraints", session_id: 9, started_at: iso(6), session_title: "On rest", origin: "said", note_ids: [] as number[] },
+    { id: 3, term: "discipline", definition: "A habit that survives a bad mood.", quote: "a habit that survives a bad mood", session_id: 10, started_at: iso(2), session_title: "Habits", origin: "said", note_ids: [] as number[] },
   ],
   pending: [
     session(20, "", { extract_state: "pending", idea_count: 0 }),
@@ -140,6 +140,7 @@ const notes: MockNote[] = [
 ];
 let nextNote = 5;
 let nextTrash = 100;
+let chatNotes: number[] = [];
 
 const plainText = (html: string) => new DOMParser().parseFromString(html.replace(/<\/(p|h[1-3]|blockquote)>/g, " "), "text/html").body.textContent ?? "";
 const noteSummary = (n: MockNote) => {
@@ -151,6 +152,7 @@ const noteSummary = (n: MockNote) => {
     preview: text.slice(0, 160),
     source_session_id: n.source_session_id,
     quality: n.quality,
+    quality_why: n.quality_why,
     words: text ? text.split(" ").length : 0,
     archived: n.archived,
     updated_at: n.updated_at,
@@ -162,6 +164,154 @@ const findNote = (id: unknown) => {
   return n;
 };
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+// Ideas, and the hierarchy over them. An extracted idea carries the quote it
+// came from; a main idea has none, only the ideas that sparked it. The links are
+// kept as (parent, child) pairs and read out per idea, the way the backend sends
+// `parents` and `children`.
+type MockIdea = {
+  id: number;
+  claim: string;
+  title: string;
+  tag: string;
+  kind: "extracted" | "main";
+  made_by: "model" | "person";
+  folder_id: number;
+  quality: number | null;
+  quality_why: string;
+  session_id: number;
+  quote: string;
+};
+
+const mockIdea = (id: number, title: string, claim: string, tag: string, session_id: number, quote: string, over: Partial<MockIdea> = {}): MockIdea => ({
+  id,
+  claim,
+  title,
+  tag,
+  kind: "extracted",
+  made_by: "model",
+  folder_id: 1,
+  quality: null,
+  quality_why: "",
+  session_id,
+  quote,
+  ...over,
+});
+
+const ideas: MockIdea[] = [
+  mockIdea(5, "Rest is work", "Rest is part of the work.", "work", 9, "rest is part of the work", { quality: 0.78, quality_why: "Said plainly, and again in a later conversation." }),
+  mockIdea(6, "Resting is a kind of working", "Resting is a kind of working.", "work", 9, "not a break from it", { quality: 0.35, quality_why: "Close to the first one said again." }),
+  mockIdea(7, "Output only", "Only output counts.", "work", 9, "only output counts", { quality: 0.5, quality_why: "A claim, but nothing yet says why." }),
+  mockIdea(8, "Discipline is doing it anyway", "Discipline is doing it on the days you don't want to.", "habits", 10, "doing it on the days you don't want to", { quality: 0.74, quality_why: "A definition you gave and kept to." }),
+  mockIdea(9, "A habit survives a bad mood", "A habit is something that survives a bad mood.", "habits", 10, "a habit that survives a bad mood"),
+  mockIdea(11, "Small enough for the worst day", "A habit has to be small enough to do on the worst day.", "habits", 10, "small enough to do on the worst day"),
+  mockIdea(20, "Rest is part of the work", "Rest is not a pause from the work. It is one of its parts, and the hard days depend on it.", "work", 0, "", {
+    kind: "main",
+    made_by: "person",
+    quality: 0.82,
+    quality_why: "Two of your ideas say it and it accounts for a third.",
+  }),
+  mockIdea(21, "Making things last means planning the slow parts", "What lasts is what was planned for the slow days as carefully as the fast ones.", "work", 0, "", {
+    kind: "main",
+    made_by: "model",
+  }),
+];
+// (parent, child). Idea 6 sits under two main ideas, to show it under each.
+const ideaLinks: [number, number][] = [
+  [20, 5],
+  [20, 6],
+  [21, 20],
+  [21, 9],
+  [21, 6],
+];
+let nextIdea = 30;
+
+const findIdea = (id: unknown) => {
+  const i = ideas.find((i) => i.id === id);
+  if (!i) throw `no idea ${String(id)}`;
+  return i;
+};
+const kidsOf = (id: number) => ideaLinks.filter(([p]) => p === id).map(([, c]) => c);
+const parentsOf = (id: number) => ideaLinks.filter(([, c]) => c === id).map(([p]) => p);
+// Whether `to` is somewhere beneath `from`.
+const reaches = (from: number, to: number, seen = new Set<number>()): boolean => {
+  if (seen.has(from)) return false;
+  seen.add(from);
+  return kidsOf(from).some((c) => c === to || reaches(c, to, seen));
+};
+const evidenceOf = (i: MockIdea) =>
+  i.kind === "main"
+    ? []
+    : [{ id: i.id, session_id: i.session_id, turn_id: 1, quote: i.quote, start_byte: 0, end_byte: i.quote.length, normalized: false, ambiguous: false }];
+const ideaOut = (i: MockIdea) => ({
+  id: i.id,
+  claim: i.claim,
+  title: i.title,
+  tag: i.tag,
+  evidence: evidenceOf(i),
+  addenda: [],
+  kind: i.kind,
+  made_by: i.made_by,
+  parents: parentsOf(i.id),
+  children: kidsOf(i.id),
+  quality: i.quality,
+  quality_why: i.quality_why,
+});
+const link = (parent: number, child: number) => {
+  if (parent === child) throw "an idea cannot sit under itself";
+  if (findIdea(parent).kind !== "main") throw "only a main idea can have ideas under it";
+  findIdea(child);
+  if (reaches(child, parent)) throw "that would put an idea under something it already holds, which makes a loop";
+  if (!ideaLinks.some(([p, c]) => p === parent && c === child)) ideaLinks.push([parent, child]);
+};
+
+// The map: conversations, ideas and main ideas, with a line from each spark to
+// the main idea it sits under.
+const mockGraph = () => {
+  const live = ideas.filter((i) => i.kind === "extracted");
+  const mains = ideas.filter((i) => i.kind === "main");
+  const sessionIds = [...new Set(live.map((i) => i.session_id))];
+  return {
+    nodes: [
+      ...sessionIds.map((sid) => ({
+        id: `c${sid}`,
+        kind: "conversation",
+        label: sessions.find((s) => s.id === sid)?.title ?? `Conversation ${sid}`,
+        weight: live.filter((i) => i.session_id === sid).length,
+        session_id: sid,
+        idea_id: null,
+        tag: "",
+        date: iso(sid),
+      })),
+      ...live.map((i) => ({
+        id: `i${i.id}`,
+        kind: "idea",
+        label: i.title,
+        weight: 1,
+        session_id: null,
+        idea_id: i.id,
+        tag: i.tag,
+        shared: false,
+        quality: i.quality,
+      })),
+      ...mains.map((i) => ({
+        id: `i${i.id}`,
+        kind: "main",
+        label: i.title,
+        weight: kidsOf(i.id).length + 1,
+        session_id: null,
+        idea_id: i.id,
+        tag: i.tag,
+        quality: i.quality,
+      })),
+    ],
+    edges: [
+      ...live.map((i) => ({ source: `c${i.session_id}`, target: `i${i.id}`, kind: "from", weight: 1 })),
+      { id: 1, source: "i5", target: "i7", kind: "contradicts", weight: 1, reasoning: "One counts rest, the other excludes it." },
+      ...ideaLinks.map(([parent, child]) => ({ source: `i${child}`, target: `i${parent}`, kind: "holds", weight: 1 })),
+    ],
+  };
+};
 
 // Live event subscriptions, so a command can announce what it changed the way
 // the backend does.
@@ -291,24 +441,110 @@ const handlers: Record<string, (a: Args) => unknown> = {
     walkbacks: [],
     ai_profile: { stance: "challenge" },
   }),
-  idea_view: (a) => ({
-    id: a.ideaId,
-    claim: "Rest is part of the work.",
-    title: "Rest is work",
-    revision: 1,
-    evidence: [{ id: 1, session_id: 9, turn_id: 1, started_at: iso(5), quote: "rest is part of the work", reasoning: "Stated as a belief, not a mood.", normalized: true, session_title: "On rest", before: "I keep thinking that", after: ", not a break from it." }],
-    revisions: [],
-    contradictions: [{ relation_id: 1, other_id: 7, other_claim: "Only output counts.", other_title: "Output only", reasoning: "One counts rest, the other excludes it.", resolved: false, resolution: null }],
-    walkbacks: [],
-    addenda: [{ id: 1, text: "on working days", kind: "reword", other_claim: null }],
-  }),
+  // A main idea has no quote, so its file comes back with no evidence and the
+  // interface asks for the list of ideas to find out what it is.
+  idea_view: (a) => {
+    const idea = findIdea(a.ideaId);
+    const first = idea.id === 5;
+    return {
+      id: idea.id,
+      claim: idea.claim,
+      title: idea.title,
+      revision: 1,
+      evidence:
+        idea.kind === "main"
+          ? []
+          : [{ id: idea.id, session_id: idea.session_id, turn_id: 1, started_at: iso(5), quote: idea.quote, reasoning: "Stated as a belief, not a mood.", normalized: first, session_title: sessions.find((s) => s.id === idea.session_id)?.title ?? "", before: "I keep thinking that", after: ", not a break from it." }],
+      revisions: [],
+      contradictions: first ? [{ relation_id: 1, other_id: 7, other_claim: "Only output counts.", other_title: "Output only", reasoning: "One counts rest, the other excludes it.", resolved: false, resolution: null }] : [],
+      walkbacks: [],
+      addenda: first ? [{ id: 1, text: "on working days", kind: "reword", other_claim: null }] : [],
+    };
+  },
+  ideas: (a) => ideas.filter((i) => a.folder == null || i.folder_id === a.folder).map(ideaOut),
+  graph: () => mockGraph(),
+  edit_idea: (a) => {
+    findIdea(a.ideaId).claim = String(a.claim ?? "");
+    emit("ideas:changed");
+    return null;
+  },
+  create_main_idea: (a) => {
+    const title = String(a.title ?? "").trim();
+    const claim = String(a.claim ?? "").trim();
+    if (!title || !claim) throw "a main idea needs a title and a claim";
+    const id = nextIdea++;
+    ideas.push(mockIdea(id, title, claim, "", 0, "", { kind: "main", made_by: a.madeBy === "model" ? "model" : "person", folder_id: typeof a.folder === "number" ? a.folder : 1 }));
+    for (const child of (a.childIds as number[]) ?? []) link(id, child);
+    emit("ideas:changed");
+    return id;
+  },
+  link_ideas: (a) => {
+    link(Number(a.parentId), Number(a.childId));
+    emit("ideas:changed");
+    return null;
+  },
+  unlink_ideas: (a) => {
+    const at = ideaLinks.findIndex(([p, c]) => p === a.parentId && c === a.childId);
+    if (at >= 0) ideaLinks.splice(at, 1);
+    emit("ideas:changed");
+    return null;
+  },
+  // Canned, after a pause like a model's. Looks among the ideas it was given,
+  // or among the ones that sit under nothing.
+  suggest_main_ideas: async (a) => {
+    await wait(700);
+    const among = ((a.among as number[] | null) ?? ideas.filter((i) => i.kind === "extracted" && parentsOf(i.id).length === 0).map((i) => i.id)).filter((id) => ideas.some((i) => i.id === id));
+    const hint = typeof a.hint === "string" && a.hint.trim() ? ` You said these might be about "${a.hint.trim()}".` : "";
+    if (among.length < 2) return [];
+    const half = Math.ceil(among.length / 2);
+    const proposals = [
+      { title: "Discipline is planned for the bad day", claim: "Discipline is not willpower on the day. It is making the bad day small enough in advance.", child_ids: among.slice(0, half), why: `These keep returning to what a habit has to survive.${hint}` },
+    ];
+    if (among.length - half >= 2) {
+      proposals.push({ title: "Output is not the only measure", claim: "Counting only output leaves out what makes the output possible.", child_ids: among.slice(half), why: "Each one argues for or against counting what is produced." });
+    }
+    return proposals;
+  },
+  // Rates what has no rating yet, and says how many it did.
+  rate_ideas: async () => {
+    await wait(900);
+    const ratings: Record<number, [number, string]> = {
+      9: [0.4, "True, but it is not yet more than a saying."],
+      11: [0.72, "A rule you could act on tomorrow."],
+      21: [0.76, "It joins two of your larger ideas into one."],
+    };
+    let rated = 0;
+    for (const i of ideas) {
+      if (i.quality !== null) continue;
+      const [q, why] = ratings[i.id] ?? [0.5, "Reasonable, but thin."];
+      Object.assign(i, { quality: q, quality_why: why });
+      rated++;
+    }
+    if (rated > 0) emit("ideas:changed");
+    return rated;
+  },
+  rate_idea: async (a) => {
+    await wait(500);
+    const idea = findIdea(a.ideaId);
+    idea.quality = idea.quality !== null && idea.quality >= 0.7 ? 0.55 : 0.84;
+    idea.quality_why = idea.quality >= 0.7 ? "Clear, and said more than once." : "Fragments with no thread between them yet.";
+    emit("ideas:changed");
+    return null;
+  },
   list_sessions: (a) => sessions.filter((s) => a.folder == null || s.folder_id === a.folder),
   explain_contradiction: () => "One says rest counts as work; the other says only what is produced counts.",
   deepen_contradiction: () => "A longer account: the two disagree about what is measured.",
   helper_suggest: () => "Rest counts when it serves the output.",
   resolve_relation: () => null,
   amend_idea: () => null,
-  delete_idea: () => null,
+  // A main idea goes with its links; what was under it is left standing.
+  delete_idea: (a) => {
+    const at = ideas.findIndex((i) => i.id === a.ideaId);
+    if (at >= 0) ideas.splice(at, 1);
+    for (let n = ideaLinks.length - 1; n >= 0; n--) if (ideaLinks[n][0] === a.ideaId || ideaLinks[n][1] === a.ideaId) ideaLinks.splice(n, 1);
+    emit("ideas:changed");
+    return null;
+  },
   unresolve_relation: () => null,
   extraction_progress: () => ({ running: null, last: { session_id: 9, ideas: 2, dropped: 0, drop_rate: 0, seconds: 12, retried: false, cost: { calls: 1, read_tokens: 0, read_ms: 0, wrote_tokens: 0, wrote_ms: 0, usage_in: 0, usage_out: 0, cost_usd: null }, read_per_second: null, wrote_per_second: 31.4, error: null }, pending: 3, stopping: false }),
   extraction_trouble: () => [{ session_id: 21, title: "Why I stopped planning", error: "provider unavailable: 503", state: "pending", retry_in_minutes: 4, attempts: 2 }],
@@ -418,6 +654,99 @@ const handlers: Record<string, (a: Args) => unknown> = {
     await wait(400);
     return ["What is the strongest objection?", "Say it more simply", "Give me an example"];
   },
+
+  // What the model makes of the notes. Canned, after a pause like a model's.
+  note_probe: async (a) => {
+    await wait(500);
+    const ids = (a.noteIds as number[]) ?? [];
+    findNote(ids[0]);
+    return {
+      thesis: "That rest is not the opposite of work but the part of it that makes the rest of it last.",
+      conclusion: "A way of planning your week in which the easy days are as deliberate as the hard ones.",
+      questions: [
+        "What would a rest day have to contain for you to count it as part of the work?",
+        "Where did you first notice that the days you pushed through cost you the days after?",
+        "Is discipline, for you, about starting or about stopping?",
+        "Who else works the way you describe, and what do they do on their off days?",
+      ],
+    };
+  },
+  // Hints that point at the paragraphs it was given: the first becomes a
+  // title when it is short, an own-addition becomes a quote, and a phrase from
+  // a short list is set in italics where the paragraph holds it.
+  note_styles: async (a) => {
+    await wait(500);
+    const paragraphs = (a.paragraphs as string[]) ?? [];
+    const phrases = ["rest is part of the work", "the days you do not want to", "one decision per item", "Finish", "a bad mood"];
+    const hints: { para: number; block: string; italic: string[] }[] = [];
+    paragraphs.forEach((p, para) => {
+      const block = para === 0 && p.split(/\s+/).length <= 4 ? "title" : /^my own/i.test(p) ? "quote" : "text";
+      const italic = phrases.filter((phrase) => p.includes(phrase));
+      hints.push({ para, block, italic });
+    });
+    return hints;
+  },
+  rate_note: async (a) => {
+    await wait(500);
+    const n = findNote(a.noteId);
+    n.quality = n.id === 3 || n.id === 2 ? 0.82 : 0.4;
+    n.quality_why = n.quality >= 0.7 ? "Clear claims, each said more than once." : "Fragments with no thread between them yet.";
+    emit("notes:changed");
+    return noteSummary(n);
+  },
+  // Rates what has no rating yet, and says how many it did.
+  rate_notes: async (a) => {
+    await wait(900);
+    let rated = 0;
+    for (const n of notes) {
+      if (n.quality !== null || (a.folder != null && n.folder_id !== a.folder)) continue;
+      n.quality = n.id === 3 ? 0.82 : 0.4;
+      n.quality_why = n.quality >= 0.7 ? "A plain reading list with a rule for using it." : "Fragments with no thread between them yet.";
+      rated++;
+    }
+    if (rated > 0) emit("notes:changed");
+    return rated;
+  },
+  coin_terms: async () => {
+    await wait(900);
+    return [
+      {
+        term: "Rest days",
+        definition: "Days planned with the same care as the hard ones, because the hard ones depend on them.",
+        note_ids: [2, 4],
+        quotes: ["I should plan the rest days the way I plan the hard ones.", "small enough to do on the worst day"],
+      },
+      {
+        term: "One decision per item",
+        definition: "A rule for keeping a meeting short: nothing is raised unless something can be settled.",
+        note_ids: [1],
+        quotes: ["keep it to twenty minutes, one decision per item"],
+      },
+    ];
+  },
+  accept_term: async (a) => {
+    await wait(300);
+    state.definitions.push({
+      id: 100 + state.definitions.length,
+      term: String(a.term),
+      definition: String(a.definition),
+      quote: typeof a.quote === "string" ? a.quote : "",
+      session_id: 0,
+      started_at: iso(0),
+      session_title: "",
+      origin: "coined",
+      note_ids: (a.noteIds as number[]) ?? [],
+    });
+    emit("ideas:changed");
+    return null;
+  },
+  // Which notes the live chat is about. Kept here, as the backend keeps it
+  // until a new conversation starts.
+  set_chat_notes: (a) => {
+    chatNotes = ((a.noteIds as number[]) ?? []).slice();
+    return null;
+  },
+  chat_notes: () => chatNotes.flatMap((id) => notes.filter((n) => n.id === id).map(noteSummary)),
 };
 
 const calls: string[] = [];

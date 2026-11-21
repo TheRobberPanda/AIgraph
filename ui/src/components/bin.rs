@@ -582,17 +582,23 @@ pub fn Archive(
                 Ok(list) => {
                     let _ = definitions.try_set(Some(
                     list.into_iter()
-                        .map(|d| Row {
-                            key: format!("definition-{}", d.id),
-                            kind: "definition",
-                            id: d.id,
-                            title: d.term,
-                            sub: d.definition,
-                            meta: if d.session_title.is_empty() {
-                                format!("Conversation {}", d.session_id)
-                            } else {
-                                d.session_title
-                            },
+                        .map(|d| {
+                            // A coined term has no conversation behind it.
+                            let coined = d.is_coined();
+                            Row {
+                                key: format!("definition-{}", d.id),
+                                kind: "definition",
+                                id: d.id,
+                                title: d.term,
+                                sub: d.definition,
+                                meta: if coined {
+                                    "From your notes".to_string()
+                                } else if d.session_title.is_empty() {
+                                    format!("Conversation {}", d.session_id)
+                                } else {
+                                    d.session_title
+                                },
+                            }
                         })
                         .collect(),
                 ));

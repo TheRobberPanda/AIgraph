@@ -21,12 +21,17 @@ Read the module's `//!` comment for why it is the way it is. Find a symbol with 
 
 ## App shell (`ui/src/app/`)
 
-- `app/shell.rs` — the window's state and loops. Was the top of `App.tsx`.
-- `app/chat.rs` — the conversation pane, the composer, the folder banner, the rail beside it. Was `chatPane`.
+- `app/shell.rs` — the window's state and loops. Was the top of `App.tsx`. Where-you-are helpers sit together:
+  `show_notes`, `show_chat`, `show_note(id)` (open it in the editor and bring the editor up) and
+  `talk_about_notes(question)` (to the chat, the question left in the composer draft, never sent).
+- `app/chat.rs` — the conversation pane, the composer, the folder banner, the Notes list beside it. Was `chatPane`.
+  `ChatNotes` is the chip above the composer naming the notes the chat is grounded in (`chat_notes`).
 - `app/overlays.rs` — everything that opens over the window.
-- `app/places.rs` — the places and what each draws. Was the `PanelKind` half of `App.tsx`.
+- `app/places.rs` — the places (`Place`: Notes, NoteList, Chat, Make, Map, Ideas, Definitions, Ask, Archive, Trash)
+  and what each draws; `note_list` wires the Notes list to the shell; `chat_callback` / `note_callback` turn
+  `talk_about_notes` / `show_note` into the callbacks the components take. Was the `PanelKind` half of `App.tsx`.
 - `app/topbar.rs` — top bar, ribbon, status bar.
-- `app/read_button.rs` — Read in the rail head; shows progress. Was `ReadButton`.
+- `app/read_button.rs` — Read in the Notes list head; shows progress. Was `ReadButton`.
 - `app/voice.rs` — call-mode toggle and read-aloud. Was `CallToggle`.
 
 ## Components (`ui/src/components/`)
@@ -34,20 +39,33 @@ Read the module's `//!` comment for why it is the way it is. Find a symbol with 
 Module per feature; `mod.rs` lists them. Grouped by what they are for.
 
 Conversation and reading:
-- `conversations_rail.rs` — the folder's conversations, beside the one being had. Was `ConversationsRail.tsx`.
-- `deep.rs` — a conversation's file and an idea's file. Was `Deep.tsx`.
+- `notes_list.rs` — the Notes list place (`Place::NoteList`): every note in the folder, the conversations among them
+  (a note made from a conversation is a chat row carrying its marks). Sort rules (age, ideas, quality), search,
+  sections, rating (`rate_notes`, the star `rail-strong`), "what is all this about?" (`NoteReading`). Was
+  `conversations_rail.rs`, itself `ConversationsRail.tsx`.
+- `deep.rs` — a conversation's file and an idea's file. Was `Deep.tsx`. `IdeaFile` wraps `IdeaFileBody` (the
+  extracted idea's page) and `MainIdeaFile` (a main idea's page: claim, made by, rating, sparks, part of), and opens
+  linked ideas in place with a Back trail.
 - `source.rs` — click-to-source. Was `Source.tsx`.
 - `queue.rs` — what is waiting to be read; the moment reading is agreed to. Was `Queue.tsx`.
 - `review.rs` — what the engine would not settle alone (Review). Was `Review.tsx`.
 - `resolve.rs` — settling a contradiction. Was `Resolve.tsx`.
-- `ideas.rs` — the ideas panel: grouped by first conversation, subject filter, repeat nudges.
+- `ideas.rs` — the ideas panel: By conversation (grouped by first conversation, subject filter, repeat nudges) or
+  Hierarchy, chosen by the switch in its head (`IdeasView`, remembered). The conversation view skips main ideas.
+- `idea_tree.rs` — the Hierarchy view: `IdeaTree` (nested collapsible rows, selection bar, row menu), `ViewSwitch`,
+  `IdeasView`. Rows are one height for `WindowedList`.
+- `main_idea.rs` — the windows that make or change a main idea: `GatherSheet`, `SuggestSheet`, `IdeaPicker`,
+  `EditClaimSheet`, and `attach` / `detach`.
 - `fork_map.rs`, `fork_minimap.rs` — the forks of a conversation.
-- `graph.rs` — the map: canvas-2D force graph, hand-rolled simulation (no d3, no WebGL).
+- `graph.rs` — the map: canvas-2D force graph, hand-rolled simulation (no d3, no WebGL). Main ideas (kind `main`)
+  and `holds` edges are drawn and laid out here; "Separate" mode picks ideas to gather (see [[ui-architecture]]).
 - `session_menu.rs` — the actions a conversation has, wherever it is right-clicked.
 - `category_picker.rs`, `category_manager.rs` — filing a conversation under one category; the categories table.
 - `folders.rs` — folder picker, folder-mismatch question, moving conversations.
 - `bin.rs` — trash and archive. Was `Trash.tsx` and `Archive.tsx`.
 - `addenda.rs`, `no_ideas.rs`, `definitions.rs` — addenda, empty state, definitions, marks (`ConvTag`, `ImportNote`).
+  Definitions has the "Coin terms" button; a coined row (`origin == "coined"`) opens its first note, not a conversation.
+- `coin_terms.rs` — "Terms from your notes": the model's proposals (`coin_terms`), kept (`accept_term`) or dismissed.
 - `file_panel.rs` — a node's or row's file, opened beside it.
 
 Import:
@@ -57,7 +75,11 @@ Import:
 - `import_note.rs` — "imported, not lived". Was `ImportNote.tsx`.
 
 Making and asking:
-- `notes.rs` — the notebook (home screen): list, contenteditable page, selection menu, Continue.
+- `notes.rs` — the editor `NoteEditor` (the Notes place; contenteditable page, selection menu, Continue, the head's
+  quality chip and rate / "what am I describing?" buttons, the toolbar's Styles window `StylesSheet`) and `Notes`, the
+  Simple layout's page that sets the list (passed in as children) beside it. Which note shows is `Shell::open_note`.
+- `note_reading.rs` — `NoteReading`, the "Reading" sheet: what one or several notes seem to describe, and its questions.
+  Hosts say what "Add to page" and "Answer in chat" do (`on_insert`, `on_chat`).
 - `ask.rs` — ask a folder; the answer is read, not filed. Was `Ask.tsx`.
 - `make.rs` — make something out of a folder. Was `Make.tsx`.
 - `outputs.rs` — what a folder has been made into. Was `Outputs.tsx`.
@@ -99,10 +121,14 @@ Data and logic, no drawing (except pure text helpers).
 
 - `mod.rs` — module list.
 - `chat.rs` — the conversation being had, providers that can answer it, filed conversations.
-- `ideas.rs` — ideas, the reading that finds them, what is known about a read.
+- `ideas.rs` — ideas, the reading that finds them, what is known about a read. Also the hierarchy fields on `Idea`
+  and the wrappers for main ideas (`create_main_idea`, `link_ideas`, `unlink_ideas`, `suggest_main_ideas`,
+  `rate_ideas`, `rate_idea`, `MainProposal`).
+- `hierarchy.rs` — the idea hierarchy as plain logic: `Forest`, `flatten` into `Line`s, the picker choices,
+  selection toggling. Tested.
 - `views.rs` — a conversation and an idea as read; pairs waiting on a person. Was `views.ts`.
 - `live_read.rs` — what a read has found so far, pulled from a reply still being written.
-- `graph.rs` — the map as the backend sends it.
+- `graph.rs` — the map as the backend sends it (`GraphNode.quality`, kind `main`, edge kind `holds`).
 - `minimap.rs` — the shape of a conversation's forks, laid out for drawing.
 - `forks.rs` — branches of a conversation.
 - `folders.rs` — folders; where conversations are filed.
@@ -111,7 +137,11 @@ Data and logic, no drawing (except pure text helpers).
 - `settings.rs` — settings, runtime, providers, voices.
 - `compose.rs` — Make's commands, outputs, the book writer, asking a folder.
 - `document.rs` — a made document read the way its file will be written.
-- `notes.rs` — note types, wrappers, `NOTES_CHANGED`, `LABEL_CHARS`, list label/filter, AI paragraph html.
+- `notes.rs` — note types and one wrapper per notes command; how the Notes list joins notes to conversations
+  (`NoteRow`, `join_rows`), orders (`sort_rows`, `Metric`), searches and sections them; AI paragraph html;
+  `NOTES_CHANGED`, `NOTE_CHANGED` and `CHAT_NOTES_CHANGED` (the chat chip). The model's help lives here too, as
+  types, wrappers and pure logic: `Probe`, `StyleHint` → `style_rows`, `TermProposal` → `note_titles`, ratings
+  (`is_strong`, `quality_score`, `quality_tip`, `Metric::Quality`), `set_chat_notes` / `chat_notes`.
 - `helper.rs` — Bubik's data layer: what he knows, what an action does, how a reply is read. Prompt text in
   `prompts/self.txt`.
 - `talks.rs` — every talk with Bubik, kept apart from real work.
@@ -120,7 +150,7 @@ Data and logic, no drawing (except pure text helpers).
 - `recall.rs` — recall markers pulled out of a reply.
 - `similarity.rs` — repeated thinking.
 - `voice.rs` — speaking replies aloud; letting a reply open part of the app.
-- `small.rs` — thin wrappers and browser-storage conveniences.
+- `small.rs` — thin wrappers and browser-storage conveniences; `Definition` (with `origin` and `note_ids`).
 - `escape.rs` — the Escape stack.
 - `hooks.rs` — hook equivalents (remembered flags, drafts, undo, sliders).
 - `i18n.rs` — `t`, `tv`, language detection. `i18n_table.rs` — **generated** strings table (EN/PL/ES).
@@ -133,6 +163,6 @@ Data and logic, no drawing (except pure text helpers).
 
 ## Tests in `ui/`
 
-`graph.rs` (9), `models.rs` (6), `review.rs` (7), `notes.rs` in shared (12), `recall.rs` (7), `helper.rs`
+`graph.rs` (23), `hierarchy.rs` in shared (16), `models.rs` (6), `review.rs` (7), `notes.rs` in shared (36), `small.rs` (1), `recall.rs` (7), `helper.rs`
 (7), `voice.rs` (4), `markdown.rs` (3), `format.rs` (3), `forks.rs` (3), `similarity.rs` (3),
-`conversations_rail.rs` (3), `live_read.rs` (3), and a few more. Run `cargo test --manifest-path ui/Cargo.toml`.
+`notes_list.rs` (1), `live_read.rs` (3), and a few more. Run `cargo test --manifest-path ui/Cargo.toml`.

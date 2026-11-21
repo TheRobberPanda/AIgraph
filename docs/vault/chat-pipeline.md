@@ -6,18 +6,20 @@ tags: [aigraph, backend, chat]
 # Chat pipeline
 
 The live conversation between the person and the chat model. Stage invariant: the chat is
-**unsteered** — it carries the person's own words and one fixed house voice, nothing built
-from extraction. See [[invariants]] #1 and the recall exception in the same note.
+**unsteered** by default — it carries the person's own words and fixed text, nothing built from
+extraction. Two switches the person controls add to that for the latest message only: recall and
+attached notes. See [[invariants]] #1 and the exceptions in the same note.
 
 ## Code
 
 | Piece | Where |
 |---|---|
-| Conversation state (turns, system prompt, recall block, `awaits_reply_to`) | `src-tauri/src/chat/mod.rs` — `Conversation` |
-| House voice, two constants | `src-tauri/src/chat/style.rs` — `SYSTEM_PROMPT` (argues), `ORGANIZE_SYSTEM_PROMPT` (doesn't), `RECALL`, `RECALL_ATTACHED` |
+| Conversation state (turns, system prompt, recall block, notes block, `awaits_reply_to`) | `src-tauri/src/chat/mod.rs` — `Conversation` (`set_recall`, `set_notes`, `outgoing_messages`, `to_request`) |
+| House voice and the fixed paragraphs | `src-tauri/src/chat/style.rs` — `SYSTEM_PROMPT` (argues), `ORGANIZE_SYSTEM_PROMPT` (doesn't), `CONNECT_SYSTEM_PROMPT`, `RECALL`, `RECALL_ATTACHED`, `NOTES`, `NOTES_ATTACHED` |
 | Marker handling for recall (`[[recall:N]]`, `[633]`) | `chat/mod.rs` — `recall_ids`, `strip_recall_markers`, `strip_open_marker`, `strip_markers`, `drop_echoed_text` |
 | Message send | `src-tauri/src/commands.rs` — `send_message` (around line 638) |
 | Recall selection | `commands.rs` — `choose_recall`, `rank_by_relevance`, `rank_by_words` |
+| Attached notes | `commands.rs` — `AppState.chat_notes` (ids), `read_chat_notes`, `set_chat_notes`, `chat_notes`; the pages are re-read from the database for every send |
 | Stop | `commands.rs` — `stop_generation`; mechanism in `llm/cancel.rs` |
 | Provider calls | [[llm-providers]] — `ChatProvider` trait in `llm/mod.rs` |
 | Purity test | `src-tauri/tests/chat_purity.rs` |
@@ -35,16 +37,21 @@ from extraction. See [[invariants]] #1 and the recall exception in the same note
 4. The person's turn is pushed onto `Conversation`, and the live conversation is written to
    `journal/live.json` **before** the model is asked (atomic write). See
    [[session-and-journal]].
-5. The request body is built from the stored turns plus the one fixed system prompt, plus the
-   recall block for this message only. The purity test serialises this body and checks it.
-6. The reply streams as events: `chat:token` and `chat:reasoning` (the names are passed through
+5. If notes are attached, `read_chat_notes` reads each one again from the database (title and
+   plain text; a deleted or empty one is skipped) and `Conversation::set_notes` cuts them to 8,000
+   characters in all, longest first. They are never stored.
+6. The request body is built from the stored turns plus the system prompt (a stance voice or
+   nothing, the navigation marker, the language line, answer styles, and `style::RECALL` /
+   `style::NOTES` when those are on), plus the recall block and then the `[notes]` block on the
+   latest user message only. The purity test serialises this body and checks it.
+7. The reply streams as events: `chat:token` and `chat:reasoning` (the names are passed through
    a variable in `commands.rs`, so grep for `Token`). The UI draws them as they arrive.
-7. If reasoning was off and the model refuses to answer without it, reasoning is switched on
+8. If reasoning was off and the model refuses to answer without it, reasoning is switched on
    and `reasoning_on` tells the window so.
-8. The reply is cleaned: recall markers and echoed text are removed. Confirm at the call site in
+9. The reply is cleaned: recall markers and echoed text are removed. Confirm at the call site in
    `send_message` which text is stored before you rely on it. Extraction later reads the turn, and condenses long replies separately
    ([[extraction]]).
-9. `SentReply` returns: the reply, timing (`ReplyTiming`), and, if the message settled them, a
+10. `SentReply` returns: the reply, timing (`ReplyTiming`), and, if the message settled them, a
    working `title` and `category` for the live conversation.
 
 ## Settings that shape the chat
@@ -56,13 +63,23 @@ from extraction. See [[invariants]] #1 and the recall exception in the same note
   Questions, Plain, Steps, Analogies, Layman, Further.
 - `reasoning` and `reasoning_auto` — whether a reasoning model is asked to think first.
 - `recall` — see the invariant note; this is the switch for step 3.
+- Attached notes are not a setting: they live in memory on `AppState.chat_notes` (ids only), are set
+  by `set_chat_notes` and read back by `chat_notes`, and are cleared when the live conversation is
+  filed (`end_session_inner`), when a filed one is picked up (`continue_session`), and when the person
+  presses Done on a conversation that has no turns yet. The idle timer on an empty conversation does
+  not clear them. Recall may be on at the same time.
 - `call_mode` — voice conversation; the same chat, a different screen ([[ui-architecture]]).
 
 ## Things that have bitten people
 
 - Adding a system prompt, a tool definition or a retrieved snippet to the request body is a
   product decision. It must pass `chat_purity.rs`, and it must be written up in
-  [[invariants]].
+  [[invariants]]. Attached notes were added this way, on the owner's say-so.
+- Anything attached to a message rides on `outgoing_messages`/`to_request` and nowhere else. Push the
+  person's text to the conversation as it was typed; if the attachment ever appears in
+  `Conversation::messages()` it will be journaled, filed as a transcript and read for ideas.
+- `request_through` (answering a turn in the middle) leaves recall and notes out on purpose: they
+  are chosen for the latest message.
 - Recall markers from the model can be numbered oddly. `[[1789]]` and `[633]` forms are both
   stripped; keep both working if you touch the parser.
 - The chat and the extractor are different objects. Do not share a `Conversation` between

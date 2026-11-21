@@ -18,10 +18,47 @@ Rust breaks the look silently ([[invariants]] #17).
 | `src/styles/workbench.css` | Shared layout for Ask and Make, `wb-` prefix | |
 | `src/styles/ask.css` | Ask, `ask2-` prefix | |
 | `src/styles/make.css` | Make, `mk2-` prefix | |
-| `src/styles/notes.css` | The notebook (home screen) | Imported by `src/main.ts`; not listed in `AGENTS.md` ([[drift-log]]) |
+| `src/styles/hierarchy.css` | The idea hierarchy: the Ideas tab's Hierarchy view, the windows that make a main idea, a main idea's file, the map's Separate mode | `hy-` prefix. Imported by `src/main.ts` after `notes.css`; see the table below |
+| `src/styles/notes.css` | The notebook (home screen): the editor, the list's notes marks, the windows the model's help opens | `nt-` prefix, except `rail-strong`. Imported by `src/main.ts` after `styles.css`, so it can override a `rail-` rule; not listed in `AGENTS.md` ([[drift-log]]) |
 
 Dead rules from before the redesign remain in `styles.css` (`.ask-*`, `.make-*`). They are safe to delete
 once a Grep over `ui/src` shows no use.
+
+## Class names the notes code owns (`notes.css`)
+
+Markup that uses them: `ui/src/components/notes.rs`, `notes_list.rs`, `note_reading.rs`, `coin_terms.rs`,
+`definitions.rs`, `ui/src/app/chat.rs`.
+
+| Classes | What they style |
+|---|---|
+| `nt-shell`, `nt-grid`, `nt-list-col`, `nt-pane`, `nt-solo`, `nt-compact`, `nt-empty*` | The page of the Simple layout and the editor's frame |
+| `nt-ed-head`, `nt-title`, `nt-status`, `nt-chat-mark`, `nt-toolbar`, `nt-tool*`, `nt-scroll`, `nt-page`, `nt-doc` (and `.ai`) | The editor: head, toolbar, the page. `.nt-doc .ai` is the model's ink |
+| `nt-continue`, `nt-menu*`, `nt-chip*` | Continue button and the floating selection menu |
+| `nt-head-btn`, `nt-quality` (`.strong`) | The editor head's rate / "what am I describing?" buttons and the rating chip |
+| `nt-list-tools`, `rail-strong`, `nt-row-chat`, `nt-row-btn` | The Notes list: the tools row under its head, the gold star on a strong note, the chat mark and second button on a row. `.rail-item:has(.rail-strong)` is the faint gold edge. `notes.css` also lets `.rail-head` wrap |
+| `nt-sheet` (on `Sheet`), `nt-sheet-body`, `nt-sheet-foot`, `nt-sheet-note`, `nt-wait`, `nt-hint` | The small windows (Styles, Reading, Terms): content-height, not the fixed sheet height |
+| `nt-read*`, `nt-questions`, `nt-question*` | The Reading sheet |
+| `nt-styles-list`, `nt-style-row`, `nt-style-pick`, `nt-style-text`, `nt-style-chips`, `nt-role`, `nt-italic` | The Styles sheet |
+| `nt-term*` | One proposal in the Terms sheet |
+| `nt-from-notes` | The "from notes" mark on a coined definition |
+| `nt-chat-line`, `nt-chat-chip`, `nt-chat-chip-text`, `nt-chat-chip-x` | The chip above the chat composer |
+
+## Class names the hierarchy code owns (`hierarchy.css`)
+
+Markup that uses them: `ui/src/components/idea_tree.rs`, `main_idea.rs`, `deep.rs` (`MainIdeaFile`), `ideas.rs`
+(the `hy-head` row), `graph.rs` (the toolbar row and the floating bar).
+
+| Classes | What they style |
+|---|---|
+| `hy-head`, `hy-head-gap`, `hy-switch` (`button.on`) | The head of the Ideas tab: the "By conversation / Hierarchy" switch and, in the hierarchy, the two action buttons |
+| `hy-list`, `hy-row` (`.main`, `.picked`, `.hy-section`) | The rows. **A row is one height and never wraps**: `WindowedList` measures the first one and does arithmetic with it. The heading is set apart by a border, not a margin, for the same reason. Depth is the inline `--hy-depth` |
+| `hy-toggle`, `hy-check`, `hy-ring`, `hy-title` (`.muted`), `hy-star`, `hy-by` (`.you`), `hy-count`, `hy-also`, `hy-more`, `hy-none` | One row's parts. `hy-ring` is the gold ring that marks a main idea (also drawn on the map); `hy-star` is the Notes list's gold star; `hy-by` says who made a main idea; `hy-also` is "also under N". The chevron reuses `tree-toggle` and `tree-caret` from `styles.css` |
+| `hy-bar`, `hy-bar-count` | The bar that floats at the foot of the list while ideas are ticked (sticky inside the pane that scrolls) |
+| `hy-sheet` (on `Sheet`, with `nt-sheet`), `hy-label`, `hy-field`, `hy-gathers`, `hy-gather-list`, `hy-ask` | The small windows. `.sheet.hy-sheet` sets its width with `!important` because a sheet stacked over a file (`depth > 0`) sets an inline width |
+| `hy-proposal`, `hy-prop-title`, `hy-prop-claim`, `hy-prop-gathers`, `hy-prop-why`, `hy-prop-btns` | A model's proposal: dashed and gold, because it is not a main idea until accepted |
+| `hy-pick`, `hy-pick-btn` | The picker's list |
+| `hy-file`, `hy-sec`, `hy-claim`, `hy-rating`, `hy-why`, `hy-rel`, `hy-link` | A main idea's own file |
+| `hy-map-row`, `hy-map-bar` | The map: the row holding "Arrange" and "Separate", and the floating bar for the ideas picked |
 
 ## Rules
 

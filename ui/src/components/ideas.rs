@@ -6,6 +6,10 @@
 //! the exact words it came from and the nudges, which is everything the graph
 //! will need to be trustworthy. Getting this right first made the graph a
 //! rendering problem rather than a correctness one.
+//!
+//! A switch in the head swaps this list for the hierarchy (`idea_tree.rs`):
+//! main ideas with the ideas that sparked them nested beneath. This list only
+//! ever shows what was read out of a conversation, so it skips main ideas.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
@@ -18,6 +22,7 @@ use wasm_bindgen::JsCast;
 use crate::components::deep::{ConversationFile, IdeaFile};
 use crate::components::definitions::{Addenda, ConvTag, ConvTagKind};
 use crate::components::folders::MoveTo;
+use crate::components::idea_tree::{IdeaTree, IdeasView, ViewSwitch};
 use crate::components::import_chat::ImportChat;
 use crate::components::kit::{ArmedButton, Confirm, Sheet};
 use crate::components::lists::{Bounds, ContextMenu, MenuItem};
@@ -590,6 +595,11 @@ pub fn Ideas(
     current: MaybeProp<i64>,
 ) -> impl IntoView {
     let ideas = RwSignal::new(Vec::<Idea>::new());
+    // Which of the two listings is showing, remembered between visits. Main
+    // ideas have no conversation to hang under, so only the hierarchy shows them.
+    let mode = RwSignal::new(IdeasView::remembered());
+    // The pane that scrolls, which the hierarchy's windowed list measures against.
+    let scroller = NodeRef::<html::Div>::new();
     let sessions = RwSignal::new(Vec::<SessionSummary>::new());
     // Which conversations are open. Was the inverse — a set of closed ones —
     // which meant anything newly extracted arrived expanded and the list grew
@@ -676,7 +686,7 @@ pub fn Ideas(
         let mut counts: HashMap<String, usize> = HashMap::new();
         ideas.with(|all| {
             for idea in all {
-                if idea.tag.is_empty() {
+                if idea.tag.is_empty() || idea.kind == "main" {
                     continue;
                 }
                 *counts.entry(idea.tag.clone()).or_default() += 1;
@@ -705,12 +715,14 @@ pub fn Ideas(
         out
     });
 
+    // Only what was read out of conversations: a main idea has none to sit
+    // under, and is listed by the hierarchy instead.
     let shown = Memo::new(move |_| {
         let all = ideas.get();
-        if subjects.with(HashSet::is_empty) {
-            return all;
-        }
-        all.into_iter().filter(|i| subjects.with(|s| s.contains(&i.tag))).collect()
+        let any_subject = subjects.with(|s| !s.is_empty());
+        all.into_iter()
+            .filter(|i| i.kind != "main" && (!any_subject || subjects.with(|s| s.contains(&i.tag))))
+            .collect::<Vec<_>>()
     });
 
     // Where a thought is likely the same one said twice. Ideas are matched on
@@ -864,7 +876,7 @@ pub fn Ideas(
 
     let listing = Memo::new(move |_| {
         let archived_view = show_archived.get();
-        let no_ideas = ideas.with(Vec::is_empty);
+        let no_ideas = ideas.with(|all| all.iter().all(|i| i.kind == "main"));
         let nothing_shown = shown.with(Vec::is_empty);
         let grouped = groups.get();
         if no_ideas && !archived_view {
@@ -896,7 +908,7 @@ pub fn Ideas(
     view! {
         <div class="split">
             <div class="split-main">
-                <div class="pane-inner">
+                <div class="pane-inner" node_ref=scroller>
                     // A read that failed is said once, on the status bar, with
                     // the debug button flashing until it is looked at — not
                     // here, where it sat under the list long after it mattered.
@@ -970,6 +982,22 @@ pub fn Ideas(
                                 }
                             })
                     }}
+
+                    <Show when=move || mode.get() == IdeasView::Hierarchy>
+                        <IdeaTree
+                            mode=mode
+                            ideas=ideas
+                            folder=folder
+                            scroller=scroller
+                            on_open=Callback::new(move |id: i64| open_idea(panel, id))
+                            reload=reload
+                        />
+                    </Show>
+
+                    <Show when=move || mode.get() == IdeasView::ByConversation>
+                    <div class="hy-head">
+                        <ViewSwitch mode=mode />
+                    </div>
 
                     <div class="row filters">
                         <input
@@ -1415,6 +1443,7 @@ pub fn Ideas(
                                 }
                             })
                     }}
+                    </Show>
                 </div>
             </div>
 

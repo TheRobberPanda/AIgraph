@@ -18,6 +18,7 @@ pub mod compose;
 pub mod embed;
 pub mod export;
 pub mod extract;
+pub mod hierarchy;
 pub mod intake;
 pub mod journal;
 pub mod llm;
@@ -276,6 +277,20 @@ pub fn run() {
             commands::sync_session_notes,
             commands::note_ai,
             commands::note_suggest_prompts,
+            commands::note_probe,
+            commands::note_styles,
+            commands::rate_note,
+            commands::rate_notes,
+            commands::coin_terms,
+            commands::accept_term,
+            commands::set_chat_notes,
+            commands::chat_notes,
+            commands::create_main_idea,
+            commands::link_ideas,
+            commands::unlink_ideas,
+            commands::suggest_main_ideas,
+            commands::rate_ideas,
+            commands::rate_idea,
         ])
         .setup(|app| {
             use tauri::Manager;

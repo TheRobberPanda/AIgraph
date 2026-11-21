@@ -46,6 +46,9 @@ Modules are the pipeline stages; each holds an invariant. Order matters.
                    `ollama.rs`, `claude_cli.rs`, `embedded.rs`, `wire.rs`,
                    `types.rs`, `meter.rs`, `detect.rs`, `pulse.rs`, `cancel.rs`.
 - `mcp.rs`       — model context protocol integration.
+- `hierarchy/`   — main ideas: curated syntheses with no quote, only sparks, linked in
+                   a reverse tree (`idea_links`); AI grouping proposals and idea
+                   ratings. Rows and guards in `store/hierarchy.rs`.
 - `notes/`       — the notebook: pages of rich text, a sanitised HTML subset where
                    `<span class="ai">` marks the model's own words. `mod.rs` =
                    sanitiser, plain/markdown renderers, prompts and reply cleaning

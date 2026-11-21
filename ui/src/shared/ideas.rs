@@ -40,6 +40,34 @@ pub struct Idea {
     /// What settling a contradiction added beside this claim.
     #[serde(default)]
     pub addenda: Vec<Addendum>,
+    /// "extracted" (read out of a conversation) | "main" (a larger idea the
+    /// ideas beneath it point at; it has no quote and no evidence of its own).
+    #[serde(default = "extracted_kind")]
+    pub kind: String,
+    /// Who made a main idea: "person" or "model". A model's proposal that the
+    /// person accepted stays "model". Extracted ideas are the model's reading.
+    #[serde(default = "model_maker")]
+    pub made_by: String,
+    /// The main ideas this one sits under (those not set aside).
+    #[serde(default)]
+    pub parents: Vec<i64>,
+    /// The ideas that sparked this one, if it is a main idea.
+    #[serde(default)]
+    pub children: Vec<i64>,
+    /// How strong the model rated it, between nought and one. `None` if unrated.
+    #[serde(default)]
+    pub quality: Option<f64>,
+    /// The model's reason for the rating.
+    #[serde(default)]
+    pub quality_why: String,
+}
+
+fn extracted_kind() -> String {
+    "extracted".to_string()
+}
+
+fn model_maker() -> String {
+    "model".to_string()
 }
 
 /// A note kept beside a claim rather than written over it.
@@ -325,6 +353,75 @@ pub async fn edit_idea(idea_id: i64, claim: &str) -> R<()> {
 /// Remove one recorded idea and everything supporting it.
 pub async fn delete_idea(idea_id: i64) -> R<()> {
     invoke("delete_idea", json!({ "ideaId": idea_id })).await
+}
+
+// ── the hierarchy: main ideas and what sparked them ─────────────────────────
+
+/// A main idea the model proposed from some ideas. Only a proposal: nothing is
+/// stored until the person accepts it with `create_main_idea`.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct MainProposal {
+    pub title: String,
+    pub claim: String,
+    /// The ideas it would gather.
+    pub child_ids: Vec<i64>,
+    /// Why the model thinks they belong together.
+    pub why: String,
+}
+
+/// Make a main idea out of the ideas that sparked it. `made_by` is "person"
+/// for one the person wrote, "model" for a proposal they accepted. `folder` is
+/// where it is filed.
+pub async fn create_main_idea(
+    title: &str,
+    claim: &str,
+    child_ids: &[i64],
+    folder: i64,
+    made_by: &str,
+) -> R<i64> {
+    invoke(
+        "create_main_idea",
+        json!({
+            "title": title,
+            "claim": claim,
+            "childIds": child_ids,
+            "folder": folder,
+            "madeBy": made_by,
+        }),
+    )
+    .await
+}
+
+/// Put `child_id` under the main idea `parent_id`. A self-link or a cycle comes
+/// back as an error to show as it stands.
+pub async fn link_ideas(parent_id: i64, child_id: i64) -> R<()> {
+    invoke("link_ideas", json!({ "parentId": parent_id, "childId": child_id })).await
+}
+
+/// Take `child_id` out from under the main idea `parent_id`. Neither is deleted.
+pub async fn unlink_ideas(parent_id: i64, child_id: i64) -> R<()> {
+    invoke("unlink_ideas", json!({ "parentId": parent_id, "childId": child_id })).await
+}
+
+/// Ask the model which of these ideas point at something larger. `among` is
+/// `None` for the folder's ideas that sit under nothing yet. Slow: the model
+/// reads them all.
+pub async fn suggest_main_ideas(
+    folder: Option<i64>,
+    hint: Option<&str>,
+    among: Option<&[i64]>,
+) -> R<Vec<MainProposal>> {
+    invoke("suggest_main_ideas", json!({ "folder": folder, "hint": hint, "among": among })).await
+}
+
+/// Rate every idea that has no rating yet, and say how many were rated. Slow.
+pub async fn rate_ideas(folder: Option<i64>) -> R<usize> {
+    invoke("rate_ideas", json!({ "folder": folder })).await
+}
+
+/// Rate one idea again.
+pub async fn rate_idea(idea_id: i64) -> R<()> {
+    invoke("rate_idea", json!({ "ideaId": idea_id })).await
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]

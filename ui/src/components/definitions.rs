@@ -9,10 +9,14 @@ use leptos::html;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
+use crate::components::coin_terms::CoinTerms;
 use crate::components::kit::{ArmedButton, Confirm, Sheet};
 use crate::components::markdown::near_end;
 use crate::format::long_date;
-use crate::icons::{IconArchive, IconClose, IconDownload, IconPencil, IconShort, IconStomach, IconTrash};
+use crate::icons::{
+    IconArchive, IconClose, IconDefinitions, IconDownload, IconPencil, IconShort, IconStomach,
+    IconTrash,
+};
 use crate::shared::chat::{delete_session, set_session_archived, SessionSummary};
 use crate::shared::i18n::{t, tv};
 use crate::shared::ideas::{on_ideas_changed, Addendum};
@@ -292,8 +296,14 @@ pub fn Definitions(
     #[prop(into)] folder: Signal<Option<i64>>,
     /// Opens the conversation at the words the definition was said in.
     on_open_conversation: Callback<(i64, String)>,
+    /// Opens a note in the editor: where a term coined from the notes goes
+    /// when it is clicked, since it has no conversation behind it.
+    #[prop(optional, into)]
+    on_open_note: Option<Callback<i64>>,
 ) -> impl IntoView {
     let rows = RwSignal::new(None::<Vec<Definition>>);
+    // The window where the model proposes terms from the writer's notes.
+    let coining = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
     let query = RwSignal::new(String::new());
     // The entry being reworded, and its two boxes. Kept apart so typing in
@@ -394,6 +404,13 @@ pub fn Definitions(
     });
     let total = move || rows.with(|r| r.as_ref().map(Vec::len));
 
+    // A term coined from the notes has no conversation to open, so a click
+    // goes to the first note it was drawn from; anything else opens its file.
+    let open_row = move |def: Definition| match (def.is_coined(), def.note_ids.first(), on_open_note) {
+        (true, Some(&id), Some(open)) => open.run(id),
+        _ => opened.set(Some(def)),
+    };
+
     let jump = move |key: String| {
         // A term the search is hiding has nowhere to scroll to, so the
         // search gives way.
@@ -432,6 +449,15 @@ pub fn Definitions(
                             Some(n) => format!("{n} terms"),
                         }}
                     </span>
+                    <button
+                        type="button"
+                        class="btn head-end"
+                        data-tip=move || t("notes_terms_coin_tip")
+                        on:click=move |_| coining.set(true)
+                    >
+                        <IconDefinitions />
+                        {move || t("notes_terms_coin")}
+                    </button>
                 </header>
 
                 {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
@@ -532,13 +558,13 @@ pub fn Definitions(
                                                 }
                                                 role="link"
                                                 tabindex="0"
-                                                on:click=move |_| opened.set(Some(d.get_value()))
+                                                on:click=move |_| open_row(d.get_value())
                                                 on:keydown=move |e: ev::KeyboardEvent| {
                                                     if e.target() == e.current_target()
                                                         && (e.key() == "Enter" || e.key() == " ")
                                                     {
                                                         e.prevent_default();
-                                                        opened.set(Some(d.get_value()));
+                                                        open_row(d.get_value());
                                                     }
                                                 }
                                             >
@@ -592,8 +618,24 @@ pub fn Definitions(
                                                     </span>
                                                 </div>
                                                 <p class="def-text">{def.definition.clone()}</p>
-                                                <span class="def-quote">"“" {def.quote.clone()} "”"</span>
-                                                <div class="def-meta">{said_in(&def)}</div>
+                                                {(!def.quote.is_empty()).then(|| view! {
+                                                    <span class="def-quote">"“" {def.quote.clone()} "”"</span>
+                                                })}
+                                                {if def.is_coined() {
+                                                    view! {
+                                                        <div class="def-meta">
+                                                            <span
+                                                                class="nt-from-notes"
+                                                                data-tip=t("notes_terms_from_notes_tip")
+                                                            >
+                                                                {t("notes_terms_from_notes")}
+                                                            </span>
+                                                        </div>
+                                                    }
+                                                    .into_any()
+                                                } else {
+                                                    view! { <div class="def-meta">{said_in(&def)}</div> }.into_any()
+                                                }}
                                             </div>
                                         }
                                             .into_any()
@@ -606,6 +648,24 @@ pub fn Definitions(
                         </Show>
                     </div>
                 </Show>
+
+                {move || {
+                    coining.get().then(|| {
+                        view! {
+                            <CoinTerms
+                                folder=folder.get_untracked()
+                                on_close=Callback::new(move |()| {
+                                    coining.set(false);
+                                    // Kept terms are announced by the backend; a
+                                    // read here too means the list is right the
+                                    // moment the window is gone.
+                                    refresh();
+                                })
+                                on_open_note=on_open_note
+                            />
+                        }
+                    })
+                }}
 
                 {move || {
                     opened.get().map(|d| {

@@ -38,6 +38,7 @@ use wasm_bindgen::{JsCast, JsValue};
 
 use crate::components::deep::{ConversationFile, IdeaFile};
 use crate::components::lists::{ContextMenu, MenuItem};
+use crate::components::main_idea::{GatherSheet, SuggestSheet};
 use crate::components::resolve::{Resolve, Side};
 use crate::icons::{IconFit, IconZoomIn, IconZoomOut};
 use crate::local::{listen_dom, now_ms, on_cleanup, store, stored};
@@ -45,8 +46,11 @@ use crate::on_bus;
 use crate::shared::categories::{categories, CATEGORIES_CHANGED};
 use crate::shared::chat::{delete_session, set_session_archived};
 use crate::shared::graph::{load_graph, GraphData, GraphNode};
+use crate::shared::hierarchy::{is_strong, toggle_selected, IdeaRef};
+use crate::shared::i18n::{t, tv};
 use crate::shared::ideas::{delete_idea, on_ideas_changed, reextract_session};
 use crate::shared::labels::{label_color, label_colors, UNLABELLED};
+use crate::shared::notes::quality_score;
 use crate::shared::settings::{
     get_settings, save_settings, FamilyRepulsion, Settings, MAP_FAMILY_REPULSIONS, MAP_SPREADS,
     SETTINGS_CHANGED,
@@ -104,6 +108,22 @@ const MOON_RADIUS: f64 = 3.2;
 /// simulation by this step however fast the display refreshes.
 const SIM_STEP_MS: f64 = 1000.0 / 60.0;
 
+/// A main idea and the ideas that sparked it. The link from a spark to its main
+/// idea is short and stiff, so the sparks gather round it instead of being left
+/// where their conversations put them; a main idea over main ideas then ends up
+/// the hub of hubs without any rule for it.
+const HOLDS_LINK: f64 = 56.0;
+const HOLDS_LINK_STRENGTH: f64 = 0.9;
+/// A main idea pushes harder than an idea and keeps more room, so its ring of
+/// sparks does not collapse onto it.
+const MAIN_CHARGE_FACTOR: f64 = 1.8;
+const MAIN_COLLIDE: f64 = 6.0;
+/// A main idea is drawn larger than an idea, and larger the more sparked it.
+const MAIN_BASE_RADIUS: f64 = 9.0;
+/// How many characters of a main idea's name the map keeps beside it all the
+/// time; the whole of it shows when it is pointed at.
+const MAIN_LABEL_CHARS: usize = 30;
+
 /// A point in world units, or on screen once the view has been applied.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Pt {
@@ -119,6 +139,9 @@ struct Pt {
 struct Node {
     data: GraphNode,
     r: f64,
+    /// A main idea's name cut to what fits beside it all the time. Empty for
+    /// everything else; made once here so the draw loop allocates nothing.
+    short: String,
     color: String,
     x: f64,
     y: f64,
@@ -230,9 +253,15 @@ fn drawn_radius(base: f64, scale: f64, width: f64) -> f64 {
     base * scale * node_scale(width)
 }
 
+fn is_main(n: &Node) -> bool {
+    n.data.kind == "main"
+}
+
 fn charge_of(n: &Node) -> f64 {
     if tethered(n) {
         0.0
+    } else if is_main(n) {
+        OBSIDIAN_CHARGE * MAIN_CHARGE_FACTOR
     } else {
         OBSIDIAN_CHARGE
     }
@@ -241,9 +270,148 @@ fn charge_of(n: &Node) -> f64 {
 fn collide_of(n: &Node) -> f64 {
     if tethered(n) {
         n.r + 2.0
+    } else if is_main(n) {
+        n.r + OBSIDIAN_COLLIDE + MAIN_COLLIDE
     } else {
         n.r + OBSIDIAN_COLLIDE
     }
+}
+
+/// How far a link of this kind rests, in world units.
+fn link_distance_of(kind: &str) -> f64 {
+    match kind {
+        "bridges" => MOON_ORBIT,
+        "holds" => HOLDS_LINK,
+        _ => OBSIDIAN_LINK,
+    }
+}
+
+/// A main idea's radius: a base, and more for each idea that sparked it.
+/// `weight` is its sparks plus one.
+fn main_radius(weight: f64) -> f64 {
+    MAIN_BASE_RADIUS + weight.max(1.0).sqrt() * 2.6
+}
+
+/// A name cut to `max` characters, between characters rather than inside one.
+fn short_label(label: &str, max: usize) -> String {
+    let label = label.trim();
+    if label.chars().count() <= max {
+        return label.to_string();
+    }
+    let head: String = label.chars().take(max).collect();
+    format!("{}…", head.trim_end())
+}
+
+/// Where a main idea that has no place yet goes: the middle of the ideas that
+/// sparked it, so it appears among them and the simulation only has to settle
+/// it rather than carry it across the map. `fresh` marks the nodes with no
+/// position from an earlier layout. A main idea whose sparks are themselves
+/// main ideas waits for them to be placed first, so the order is found by
+/// passes. One with no sparks keeps the position it was given.
+fn seed_mains(nodes: &mut [Node], links: &[Link], fresh: &[bool]) {
+    let mut placed: Vec<bool> = (0..nodes.len()).map(|i| !(is_main(&nodes[i]) && fresh[i])).collect();
+    for _ in 0..nodes.len().min(16) {
+        let mut progress = false;
+        for i in 0..nodes.len() {
+            if placed[i] {
+                continue;
+            }
+            let (mut x, mut y, mut n) = (0.0, 0.0, 0.0);
+            let mut waiting = false;
+            for l in links.iter().filter(|l| l.kind == "holds" && l.target == i) {
+                if !placed[l.source] {
+                    waiting = true;
+                    break;
+                }
+                let s = &nodes[l.source];
+                if s.x.is_finite() && s.y.is_finite() {
+                    x += s.x;
+                    y += s.y;
+                    n += 1.0;
+                }
+            }
+            if waiting {
+                continue;
+            }
+            placed[i] = true;
+            progress = true;
+            if n > 0.0 {
+                nodes[i].x = x / n;
+                nodes[i].y = y / n;
+            }
+        }
+        if !progress {
+            break;
+        }
+    }
+}
+
+/// Give each main idea the disc most of its sparks are in, so grouping by
+/// category keeps the sparks and what they point at together. A main idea
+/// over main ideas takes theirs once they have one, so this runs in passes.
+fn adopt_mains(nodes: &[Node], links: &[Link], disc_of: &mut [Option<usize>]) {
+    for _ in 0..nodes.len().min(16) {
+        let mut votes: HashMap<usize, HashMap<usize, usize>> = HashMap::new();
+        for l in links.iter().filter(|l| l.kind == "holds") {
+            if disc_of[l.target].is_none() {
+                if let Some(disc) = disc_of[l.source] {
+                    *votes.entry(l.target).or_default().entry(disc).or_default() += 1;
+                }
+            }
+        }
+        if votes.is_empty() {
+            break;
+        }
+        for (main, tally) in votes {
+            // Most votes wins; the lower disc breaks a tie, so it is repeatable.
+            let best = tally.into_iter().max_by_key(|(disc, count)| (*count, usize::MAX - *disc));
+            disc_of[main] = best.map(|(disc, _)| disc);
+        }
+    }
+}
+
+/// The three corners of the small head drawn on a "holds" line, pointing at the
+/// main idea: its tip stops `stop` short of the idea's centre, so it touches
+/// the ring instead of sinking into it. `None` when the line is too short for a
+/// head to be told from the nodes at either end.
+fn arrow_points(from: Pt, to: Pt, stop: f64, size: f64) -> Option<[Pt; 3]> {
+    let (dx, dy) = (to.x - from.x, to.y - from.y);
+    let len = (dx * dx + dy * dy).sqrt();
+    if !len.is_finite() || len < stop + size * 2.0 {
+        return None;
+    }
+    let (ux, uy) = (dx / len, dy / len);
+    let tip = Pt { x: to.x - ux * stop, y: to.y - uy * stop };
+    let base = Pt { x: tip.x - ux * size, y: tip.y - uy * size };
+    let half = size * 0.45;
+    Some([
+        tip,
+        Pt { x: base.x - uy * half, y: base.y + ux * half },
+        Pt { x: base.x + uy * half, y: base.y - ux * half },
+    ])
+}
+
+/// The ideas named by `ids`, by the label the map shows for each. One that is no
+/// longer on the map is still named, so a selection never loses a member.
+fn refs_of(nodes: &[Node], ids: &[i64]) -> Vec<IdeaRef> {
+    ids.iter()
+        .map(|id| IdeaRef {
+            id: *id,
+            title: nodes
+                .iter()
+                .find(|n| n.data.idea_id == Some(*id))
+                .map_or_else(|| format!("Idea {id}"), |n| n.data.label.clone()),
+        })
+        .collect()
+}
+
+/// Every idea and main idea on the map, named: what a window looks titles up in.
+fn idea_refs(nodes: &[Node]) -> Vec<IdeaRef> {
+    nodes
+        .iter()
+        .filter(|n| matches!(n.data.kind.as_str(), "idea" | "main"))
+        .filter_map(|n| n.data.idea_id.map(|id| IdeaRef { id, title: n.data.label.clone() }))
+        .collect()
 }
 
 /// How much room a conversation needs: its own disc, the ideas that ring it,
@@ -559,17 +727,19 @@ impl Sim {
         }
         let charge: Vec<f64> = self.nodes.iter().map(charge_of).collect();
         let collide: Vec<f64> = self.nodes.iter().map(collide_of).collect();
-        let link_distance: Vec<f64> = self
-            .links
-            .iter()
-            .map(|l| if l.kind == "bridges" { MOON_ORBIT } else { OBSIDIAN_LINK })
-            .collect();
+        let link_distance: Vec<f64> =
+            self.links.iter().map(|l| link_distance_of(&l.kind)).collect();
         let link_strength: Vec<f64> = self
             .links
             .iter()
             .map(|l| {
                 if l.kind == "bridges" {
                     return 0.0;
+                }
+                // Not softened across categories like the others: what a main
+                // idea gathers is the point, wherever the sparks came from.
+                if l.kind == "holds" {
+                    return HOLDS_LINK_STRENGTH;
                 }
                 if !grouped {
                     return OBSIDIAN_LINK_STRENGTH;
@@ -902,6 +1072,11 @@ struct Palette {
     obsidian_bg: String,
     obsidian_line: String,
     obsidian_text: String,
+    /// The theme's gold: a main idea's ring, a strong rating's dot, and the ring
+    /// round an idea picked to be separated.
+    gold: String,
+    /// What a main idea holds, as a line: the gold, quieter.
+    holds: String,
 }
 
 impl Default for Palette {
@@ -914,6 +1089,8 @@ impl Default for Palette {
             obsidian_bg: "#201d1b".to_string(),
             obsidian_line: "#4a4644".to_string(),
             obsidian_text: "#d9d3c9".to_string(),
+            gold: "#dba53f".to_string(),
+            holds: "rgba(219, 165, 63, 0.6)".to_string(),
         }
     }
 }
@@ -937,7 +1114,10 @@ fn read_palette() -> Palette {
     let fg = token(&style, "--fg", "#ece5d9");
     let danger = token(&style, "--danger", "#c96b5f");
     let bg = token(&style, "--bg", "#201d1b");
+    let gold = token(&style, "--gold", "#dba53f");
     Palette {
+        holds: format!("color-mix(in srgb, {gold} 60%, transparent)"),
+        gold,
         conversation: accent.clone(),
         contradicts: format!("color-mix(in srgb, {danger} 70%, transparent)"),
         // Calmer and quieter than a contradiction: a walk-back is a note that
@@ -1051,6 +1231,16 @@ struct Map {
     /// The graph last laid out, to tell a real change from a repeat.
     last_graph: Option<GraphData>,
     handle: Option<AnimationFrameRequestHandle>,
+    /// "Separate" mode: a click on an idea picks it instead of opening its file.
+    separate: bool,
+    /// The ideas picked, by idea id so a rebuilt map still knows them. The
+    /// ordered list the toolbar shows is a signal; this is the copy the canvas
+    /// reads sixty times a second.
+    selected: HashSet<i64>,
+    /// The bold font main ideas are named in, at the size it was made for (in
+    /// quarter pixels), so the draw loop builds the string only when the zoom
+    /// has moved it.
+    main_font: (i32, String),
 }
 
 impl Map {
@@ -1084,6 +1274,9 @@ impl Map {
             locked: false,
             last_graph: None,
             handle: None,
+            separate: false,
+            selected: HashSet::new(),
+            main_font: (0, String::new()),
         }
     }
 
@@ -1101,6 +1294,8 @@ type Shared = SendWrapper<Rc<RefCell<Map>>>;
 struct Ui {
     empty: RwSignal<bool>,
     legend: RwSignal<Vec<(String, String)>>,
+    /// The ideas picked in "Separate" mode, in the order they were picked.
+    selected: RwSignal<Vec<i64>>,
 }
 
 /// Where a node's file is open, if one is.
@@ -1128,6 +1323,16 @@ struct EdgeHover {
     reasoning: Option<String>,
     x: f64,
     y: f64,
+}
+
+/// The window open for the ideas picked in "Separate" mode.
+#[derive(Clone, Debug, PartialEq)]
+enum Separating {
+    /// Make a main idea of them.
+    Gather(Vec<IdeaRef>),
+    /// Ask the model what they point at. `titles` names every idea on the map,
+    /// so a proposal can say what it gathers.
+    Suggest { among: Vec<i64>, titles: Vec<IdeaRef> },
 }
 
 /// A contradiction the person has clicked, to settle it.
@@ -1527,22 +1732,29 @@ fn draw_obsidian(
         // question.
         let clash = link.kind == "contradicts";
         let walked = link.kind == "walkback";
-        let stroke = if clash {
-            p.contradicts.clone()
+        // What a main idea holds: gold and thin, with a head at the main idea
+        // so the line reads as "this points at that".
+        let holds = link.kind == "holds";
+        let stroke: &str = if clash {
+            &p.contradicts
         } else if walked {
-            p.walkback.clone()
+            &p.walkback
+        } else if holds {
+            &p.holds
         } else if touches && glow_t > 0.5 {
-            p.conversation.clone()
+            &p.conversation
         } else {
-            p.obsidian_line.clone()
+            &p.obsidian_line
         };
-        let _ = ctx.set_stroke_style_str(&stroke);
+        let _ = ctx.set_stroke_style_str(stroke);
         ctx.set_line_width(
             (if touches { line_w * 1.6 } else { line_w })
                 * if clash {
                     1.8
                 } else if walked {
                     0.9
+                } else if holds {
+                    0.8
                 } else {
                     1.0
                 },
@@ -1558,6 +1770,18 @@ fn draw_obsidian(
         ctx.move_to(sa.x, sa.y);
         ctx.line_to(sb.x, sb.y);
         ctx.stroke();
+        if holds {
+            let stop = drawn_radius(map.sim.nodes[b].r, k, w) + 3.0;
+            if let Some([tip, left, right]) = arrow_points(sa, sb, stop, (4.0f64).max(5.0 * k.min(1.6))) {
+                let _ = ctx.set_fill_style_str(&p.holds);
+                ctx.begin_path();
+                ctx.move_to(tip.x, tip.y);
+                ctx.line_to(left.x, left.y);
+                ctx.line_to(right.x, right.y);
+                ctx.close_path();
+                ctx.fill();
+            }
+        }
     }
     dash(ctx, &[]);
 
@@ -1588,6 +1812,44 @@ fn draw_obsidian(
             let _ = ctx.arc(s.x, s.y, rr, 0.0, std::f64::consts::PI * 2.0);
             ctx.fill();
         }
+        // A main idea wears a gold ring just outside its fill. The ring is part
+        // of what hit-testing treats as the idea, so it is outside `rr` rather
+        // than inset like a conversation's.
+        let main = node.data.kind == "main";
+        let ring = (1.6f64).max(r * 0.12);
+        let edge = if main { rr + ring } else { rr };
+        if main {
+            let _ = ctx.set_stroke_style_str(&p.gold);
+            ctx.set_line_width(ring);
+            ctx.begin_path();
+            let _ = ctx.arc(s.x, s.y, rr + ring / 2.0, 0.0, std::f64::consts::TAU);
+            ctx.stroke();
+        }
+        // A strong rating is a small gold dot on the node's shoulder, with a
+        // line of the ground's colour round it so it reads over any fill.
+        if is_strong(node.data.quality) {
+            let dot = (2.0f64).max(rr * 0.34);
+            let (dx, dy) = (s.x + edge * 0.74, s.y - edge * 0.74);
+            ctx.begin_path();
+            let _ = ctx.arc(dx, dy, dot, 0.0, std::f64::consts::TAU);
+            let _ = ctx.set_fill_style_str(&p.gold);
+            ctx.fill();
+            let _ = ctx.set_stroke_style_str(&p.obsidian_bg);
+            ctx.set_line_width(1.0);
+            ctx.stroke();
+        }
+        // Picked to be separated: a thicker gold ring a little way out, at full
+        // strength whatever the map has dimmed.
+        if !map.selected.is_empty()
+            && node.data.idea_id.is_some_and(|id| map.selected.contains(&id))
+        {
+            ctx.set_global_alpha(1.0);
+            let _ = ctx.set_stroke_style_str(&p.gold);
+            ctx.set_line_width(2.5);
+            ctx.begin_path();
+            let _ = ctx.arc(s.x, s.y, edge + 5.0, 0.0, std::f64::consts::TAU);
+            ctx.stroke();
+        }
         if Some(i) == lit && glow_t > 0.05 {
             ctx.set_global_alpha(glow_t);
             let _ = ctx.set_stroke_style_str(&p.obsidian_text);
@@ -1595,6 +1857,46 @@ fn draw_obsidian(
             ctx.begin_path();
             let _ = ctx.arc(s.x, s.y, r.max(1.0) + 3.0, 0.0, std::f64::consts::PI * 2.0);
             ctx.stroke();
+        }
+    }
+
+    // A main idea is named all the time, in bold, under its ring: it is what the
+    // ideas round it point at, and a map of them with no names on is a map of
+    // dots. Ideas are named only when pointed at.
+    if node_count > 0 && map.sim.nodes.iter().any(|n| n.data.kind == "main") {
+        let px = 12.0 * k.clamp(0.8, 1.5);
+        let key = (px * 4.0).round() as i32;
+        if map.main_font.0 != key {
+            map.main_font = (
+                key,
+                format!("600 {px}px ui-sans-serif, -apple-system, \"Segoe UI\", Inter, sans-serif"),
+            );
+        }
+        ctx.set_text_align("center");
+        ctx.set_text_baseline("top");
+        ctx.set_font(&map.main_font.1);
+        ctx.set_line_join("round");
+        ctx.set_line_width((3.0f64).max(px * 0.3));
+        for i in 0..node_count {
+            let node = &map.sim.nodes[i];
+            if node.data.kind != "main" || node.short.is_empty() {
+                continue;
+            }
+            // The hovered one has the pointed-at name beneath it instead.
+            if Some(i) == lit && glow_t > 0.05 {
+                continue;
+            }
+            let s = to_screen(map, i, w, h);
+            let r = drawn_radius(node.r, k, w);
+            if s.x < -r * 4.0 || s.y < -r || s.x > w + r * 4.0 || s.y > h + r {
+                continue;
+            }
+            let y = s.y + r.max(1.0) + (1.6f64).max(r * 0.12) + px * 0.35;
+            ctx.set_global_alpha(alpha_of(node, i));
+            let _ = ctx.set_stroke_style_str(&p.obsidian_bg);
+            let _ = ctx.stroke_text(&node.short, s.x, y);
+            let _ = ctx.set_fill_style_str(&p.obsidian_text);
+            let _ = ctx.fill_text(&node.short, s.x, y);
         }
     }
 
@@ -1620,6 +1922,24 @@ fn draw_obsidian(
             let _ = ctx.stroke_text(label, s.x, s.y + r + px * 0.35);
             let _ = ctx.set_fill_style_str(&p.conversation);
             let _ = ctx.fill_text(label, s.x, s.y + r + px * 0.35);
+            // What the model made of it, once it has: a rating is worth reading
+            // on the way past, and it is the only place the map says it.
+            if let Some(q) = map.sim.nodes[lit].data.quality {
+                let small = px * 0.85;
+                let line = format!(
+                    "{}{}",
+                    if is_strong(Some(q)) { "★ " } else { "" },
+                    quality_score(q),
+                );
+                ctx.set_font(&format!(
+                    "{small}px ui-sans-serif, -apple-system, \"Segoe UI\", Inter, sans-serif"
+                ));
+                let y = s.y + r + px * 1.5;
+                let _ = ctx.set_stroke_style_str(&p.obsidian_bg);
+                let _ = ctx.stroke_text(&line, s.x, y);
+                let _ = ctx.set_fill_style_str(&p.gold);
+                let _ = ctx.fill_text(&line, s.x, y);
+            }
         }
     }
     ctx.set_global_alpha(1.0);
@@ -1911,8 +2231,15 @@ fn apply_graph(shared: &Shared, ui: Ui, canvas: NodeRef<html::Canvas>, data: Gra
                     CONVERSATION_RADIUS
                 } else if is_bridge {
                     MOON_RADIUS
+                } else if d.kind == "main" {
+                    main_radius(d.weight)
                 } else {
                     IDEA_RADIUS + ((d.weight - 1.0) * 4.0).min(8.0)
+                },
+                short: if d.kind == "main" {
+                    short_label(&d.label, MAIN_LABEL_CHARS)
+                } else {
+                    String::new()
                 },
                 // A bridge is nobody's subject: it is the sentence that let two
                 // subjects disagree and both stand, so it takes the colour the
@@ -1956,6 +2283,8 @@ fn apply_graph(shared: &Shared, ui: Ui, canvas: NodeRef<html::Canvas>, data: Gra
         .edges
         .iter()
         .filter(|e| by_id.contains_key(&e.source) && by_id.contains_key(&e.target))
+        // A link from a node to itself has no length to rest at.
+        .filter(|e| e.source != e.target)
         // Correlations are off the map for now; an older backend may still send
         // them.
         .filter(|e| e.kind != "recall")
@@ -2018,7 +2347,8 @@ fn apply_graph(shared: &Shared, ui: Ui, canvas: NodeRef<html::Canvas>, data: Gra
         if tethered(n) {
             continue;
         }
-        n.r = 4.0 + degree[i].sqrt() * 2.2;
+        // A main idea is sized by what it gathers, not by how many lines touch it.
+        n.r = if is_main(n) { main_radius(n.data.weight) } else { 4.0 + degree[i].sqrt() * 2.2 };
     }
 
     // Grouped by category: pack one disc per category and give every
@@ -2096,10 +2426,14 @@ fn apply_graph(shared: &Shared, ui: Ui, canvas: NodeRef<html::Canvas>, data: Gra
         for (node, pt) in &plan.at {
             anchor[*node] = Some(*pt);
         }
+        // A main idea sits in the disc most of its sparks are in.
+        adopt_mains(&nodes, &links, &mut group_of);
         // Cross-disc links are gone: a shared idea is filed in one disc, so its
-        // links to the others no longer pull or draw.
+        // links to the others no longer pull or draw. Except what a main idea
+        // holds: gathering ideas from different categories under one is the
+        // point of it, so those lines cross the discs.
         links.retain(|l| match (group_of[l.source], group_of[l.target]) {
-            (Some(a), Some(b)) => a == b,
+            (Some(a), Some(b)) => a == b || l.kind == "holds",
             _ => false,
         });
         // Turning grouping on with the groups already mixed together used to be
@@ -2119,6 +2453,18 @@ fn apply_graph(shared: &Shared, ui: Ui, canvas: NodeRef<html::Canvas>, data: Gra
             cross_charge: repulsion_of(&map.repulsion).charge,
             link_factor: repulsion_of(&map.repulsion).link,
         };
+    }
+
+    // A main idea with no earlier place starts among its sparks, after the
+    // grouping has put those where they go.
+    let fresh: Vec<bool> = nodes.iter().map(|n| !old.contains_key(&n.data.id)).collect();
+    seed_mains(&mut nodes, &links, &fresh);
+
+    // What was picked stays picked across a rebuild, unless the idea has gone.
+    let live: HashSet<i64> = nodes.iter().filter_map(|n| n.data.idea_id).collect();
+    map.selected.retain(|id| live.contains(id));
+    if ui.selected.try_with_untracked(|s| s.iter().any(|id| !live.contains(id))) == Some(true) {
+        let _ = ui.selected.try_update(|s| s.retain(|id| live.contains(id)));
     }
 
     let mut sim = Sim::new(nodes, links, grouping);
@@ -2542,8 +2888,12 @@ pub fn Graph(
     let menu = RwSignal::new(None::<Menu>);
     let edge_hover = RwSignal::new(None::<EdgeHover>);
     let resolving = RwSignal::new(None::<Resolving>);
+    // "Separate": pick ideas on the map, then gather them under a main idea.
+    let separate = RwSignal::new(false);
+    let selected = RwSignal::new(Vec::<i64>::new());
+    let separating = RwSignal::new(None::<Separating>);
 
-    let ui = Ui { empty, legend };
+    let ui = Ui { empty, legend, selected };
     let shared: Shared = SendWrapper::new(Rc::new(RefCell::new(Map::new())));
     shared.borrow_mut().by_tag = by_tag.get_untracked();
     // A copyable handle to the map for everything inside the view. The canvas
@@ -2918,6 +3268,26 @@ pub fn Graph(
                                 cancel_travel(&mut map);
                                 return;
                             };
+                            // In "Separate" mode a click picks an idea instead of
+                            // opening it. A conversation or a bridge is not an
+                            // idea, and answers as it always did.
+                            if map.separate {
+                                let node = &map.sim.nodes[hit].data;
+                                let idea = matches!(node.kind.as_str(), "idea" | "main")
+                                    .then_some(node.idea_id)
+                                    .flatten();
+                                if let Some(idea) = idea {
+                                    let mut list = selected.get_untracked();
+                                    toggle_selected(&mut list, idea);
+                                    map.selected = list.iter().copied().collect();
+                                    map.wake();
+                                    // Let go of the map before the signal
+                                    // wakes whatever reads it.
+                                    drop(map);
+                                    selected.set(list);
+                                    return;
+                                }
+                            }
                             // Clicking the node already in focus lets go of it.
                             // The view stays where it is: letting go of a thing
                             // is not asking to see the whole map again.
@@ -3095,20 +3465,50 @@ pub fn Graph(
 
                 <Show when=move || !empty.get()>
                     <div class="graph-arrange">
-                        <button
-                            type="button"
-                            class=move || {
-                                if show_arrange.get() {
-                                    "graph-arrange-btn on"
-                                } else {
-                                    "graph-arrange-btn"
+                        <div class="hy-map-row">
+                            <button
+                                type="button"
+                                class=move || {
+                                    if show_arrange.get() {
+                                        "graph-arrange-btn on"
+                                    } else {
+                                        "graph-arrange-btn"
+                                    }
                                 }
-                            }
-                            aria-expanded=move || show_arrange.get().to_string()
-                            on:click=move |_| show_arrange.update(|v| *v = !*v)
-                        >
-                            "Arrange"
-                        </button>
+                                aria-expanded=move || show_arrange.get().to_string()
+                                on:click=move |_| show_arrange.update(|v| *v = !*v)
+                            >
+                                "Arrange"
+                            </button>
+                            // Picking ideas to gather under a main idea. A mode,
+                            // so a click can mean "open it" the rest of the time.
+                            <button
+                                type="button"
+                                class=move || {
+                                    if separate.get() { "graph-arrange-btn on" } else { "graph-arrange-btn" }
+                                }
+                                aria-pressed=move || separate.get().to_string()
+                                data-tip=move || t("map_main_separate_tip")
+                                on:click={
+                                    let shared = map_handle.get_value();
+                                    move |_| {
+                                        let on = !separate.get_untracked();
+                                        separate.set(on);
+                                        {
+                                            let mut map = shared.borrow_mut();
+                                            map.separate = on;
+                                            map.wake();
+                                        }
+                                        // Leaving the mode drops what was picked.
+                                        if !on {
+                                            set_picks(&shared, selected, Vec::new());
+                                        }
+                                    }
+                                }
+                            >
+                                {move || t("map_main_separate")}
+                            </button>
+                        </div>
                         <Show when=move || show_arrange.get()>
                             <div class="graph-arrange-panel">
                                 <p class="graph-arrange-head">"Spacing"</p>
@@ -3258,6 +3658,100 @@ pub fn Graph(
                         </Show>
                     </div>
                 </Show>
+
+                // The picks made in "Separate" mode, and what to do with them. A
+                // floating bar like the zoom buttons: over the map, out of the
+                // way of the ideas being picked.
+                <Show when=move || separate.get() && !empty.get()>
+                    <div class="hy-map-bar" role="toolbar">
+                        <span class="hy-bar-count">
+                            {move || {
+                                let n = selected.with(Vec::len);
+                                if n == 0 { t("map_main_pick") } else { tv("map_main_selected", &[("n", &n)]) }
+                            }}
+                        </span>
+                        <button
+                            type="button"
+                            class="btn on"
+                            disabled=move || selected.with(Vec::is_empty)
+                            on:click=move |_| {
+                                let ids = selected.get_untracked();
+                                let refs = map_handle
+                                    .with_value(|shared| refs_of(&shared.borrow().sim.nodes, &ids));
+                                separating.set(Some(Separating::Gather(refs)));
+                            }
+                        >
+                            {move || t("map_main_gather")}
+                        </button>
+                        <button
+                            type="button"
+                            class="btn"
+                            disabled=move || selected.with(Vec::is_empty)
+                            on:click=move |_| {
+                                let among = selected.get_untracked();
+                                let titles =
+                                    map_handle.with_value(|shared| idea_refs(&shared.borrow().sim.nodes));
+                                separating.set(Some(Separating::Suggest { among, titles }));
+                            }
+                        >
+                            {move || t("map_main_suggest")}
+                        </button>
+                        <button
+                            type="button"
+                            class="btn"
+                            on:click={
+                                let shared = map_handle.get_value();
+                                move |_| {
+                                    separate.set(false);
+                                    {
+                                        let mut map = shared.borrow_mut();
+                                        map.separate = false;
+                                        map.wake();
+                                    }
+                                    set_picks(&shared, selected, Vec::new());
+                                }
+                            }
+                        >
+                            {move || t("map_main_cancel")}
+                        </button>
+                    </div>
+                </Show>
+
+                {move || {
+                    separating
+                        .get()
+                        .map(|what| {
+                            let spent = Callback::new({
+                                let shared = map_handle.get_value();
+                                move |_: i64| set_picks(&shared, selected, Vec::new())
+                            });
+                            let close = Callback::new(move |()| separating.set(None));
+                            match what {
+                                Separating::Gather(refs) => view! {
+                                    <GatherSheet
+                                        selected=refs
+                                        folder=folder
+                                        on_done=Callback::new(move |id: i64| {
+                                            spent.run(id);
+                                            separating.set(None);
+                                        })
+                                        on_close=close
+                                    />
+                                }
+                                .into_any(),
+                                Separating::Suggest { among, titles } => view! {
+                                    <SuggestSheet
+                                        among=Some(among)
+                                        folder=folder
+                                        titles=titles
+                                        on_done=spent
+                                        on_close=close
+                                    />
+                                }
+                                .into_any(),
+                            }
+                        })
+                }}
 
                 <Show when=move || empty.get()>
                     <p class="empty graph-empty">
@@ -3529,6 +4023,18 @@ pub fn Graph(
     }
 }
 
+/// Replace the ideas picked in "Separate" mode: the canvas's copy and the
+/// toolbar's, together, and the map woken to draw the rings.
+fn set_picks(shared: &Shared, selected: RwSignal<Vec<i64>>, list: Vec<i64>) {
+    {
+        let mut map = shared.borrow_mut();
+        map.selected = list.iter().copied().collect();
+        map.wake();
+    }
+    // After the borrow is let go: setting the signal wakes what reads the map.
+    selected.set(list);
+}
+
 /// The idea at one end of a contradiction, where the link's source is that end.
 fn link_source_idea(map: &Map, edge: usize) -> Option<i64> {
     map.sim.nodes.get(map.sim.links[edge].source).and_then(|n| n.data.idea_id)
@@ -3600,7 +4106,8 @@ fn menu_items(
                 rebuild();
             });
         });
-        vec![MenuItem::new("Delete this idea", remove).confirm("Yes, delete it").danger()]
+        let label = if m.node.kind == "main" { t("map_main_delete") } else { "Delete this idea".to_string() };
+        vec![MenuItem::new(label, remove).confirm("Yes, delete it").danger()]
     }
 }
 
@@ -3714,8 +4221,10 @@ mod tests {
                 shared: false,
                 just_revised: false,
                 imported: false,
+                quality: None,
             },
             r: IDEA_RADIUS,
+            short: String::new(),
             color: String::new(),
             x,
             y,
@@ -3782,5 +4291,230 @@ mod tests {
         let coarse = 1.0 - (0..10).fold(1.0f64, |left, _| left * (1.0 - ease(0.18, 1.0 / 10.0)));
         assert!((whole - coarse).abs() < 1e-9);
         assert!(whole > 0.99);
+    }
+
+    // ---- main ideas ------------------------------------------------------
+
+    /// A main idea standing in for one of the map's own: idea id `idea`.
+    fn main_idea(id: &str, idea: i64, weight: f64, x: f64, y: f64) -> Node {
+        let mut n = node(id, "main", x, y);
+        n.data.idea_id = Some(idea);
+        n.data.weight = weight;
+        n.r = main_radius(weight);
+        n
+    }
+
+    fn spark(id: &str, idea: i64, x: f64, y: f64) -> Node {
+        let mut n = node(id, "idea", x, y);
+        n.data.idea_id = Some(idea);
+        n
+    }
+
+    /// The line from a spark to the main idea it sits under.
+    fn holds(spark: usize, main: usize) -> Link {
+        Link { source: spark, target: main, id: None, kind: "holds".to_string(), reasoning: None }
+    }
+
+    #[test]
+    fn a_holds_link_is_short_and_stiff_and_the_others_are_as_they_were() {
+        assert!(link_distance_of("holds") < OBSIDIAN_LINK);
+        assert_eq!(link_distance_of("from"), OBSIDIAN_LINK);
+        assert_eq!(link_distance_of("related"), OBSIDIAN_LINK);
+        assert_eq!(link_distance_of("bridges"), MOON_ORBIT);
+        let sim = Sim::new(
+            vec![spark("s", 1, 0.0, 0.0), main_idea("m", 2, 2.0, 30.0, 0.0)],
+            vec![holds(0, 1)],
+            Grouping::default(),
+        );
+        assert_eq!(sim.link_strength[0], HOLDS_LINK_STRENGTH);
+        assert!(HOLDS_LINK_STRENGTH > OBSIDIAN_LINK_STRENGTH);
+        assert_eq!(sim.link_distance[0], HOLDS_LINK);
+    }
+
+    #[test]
+    fn a_main_idea_pushes_harder_and_keeps_more_room_than_an_idea() {
+        let (m, s) = (main_idea("m", 1, 3.0, 0.0, 0.0), spark("s", 2, 0.0, 0.0));
+        assert!(charge_of(&m) < charge_of(&s), "charge is negative: more negative pushes harder");
+        assert!(collide_of(&m) > collide_of(&s));
+        // A bridge is still tethered: no push of its own.
+        assert_eq!(charge_of(&node("b", "bridge", 0.0, 0.0)), 0.0);
+    }
+
+    #[test]
+    fn a_main_idea_is_larger_than_an_idea_and_grows_with_what_it_gathers() {
+        assert!(main_radius(1.0) > IDEA_RADIUS);
+        assert!(main_radius(5.0) > main_radius(2.0));
+        // A weight under one (a bad figure) still gives a real radius.
+        assert_eq!(main_radius(0.0), main_radius(1.0));
+        assert!(main_radius(f64::from(u8::MAX)).is_finite());
+    }
+
+    #[test]
+    fn sparks_gather_round_their_main_idea_without_positions_of_their_own() {
+        // Everything on the same point: no embeddings, no earlier layout.
+        let mut nodes = vec![main_idea("m", 10, 4.0, 0.0, 0.0)];
+        let mut links = Vec::new();
+        for i in 0..3 {
+            nodes.push(spark(&format!("s{i}"), i64::from(i), 0.0, 0.0));
+            links.push(holds(i as usize + 1, 0));
+        }
+        let mut sim = Sim::new(nodes, links, Grouping::default());
+        for _ in 0..400 {
+            sim.tick();
+        }
+        assert!(sim.nodes.iter().all(|n| n.x.is_finite() && n.y.is_finite()));
+        for s in &sim.nodes[1..] {
+            let d = ((s.x - sim.nodes[0].x).powi(2) + (s.y - sim.nodes[0].y).powi(2)).sqrt();
+            assert!(d < OBSIDIAN_LINK, "a spark stays inside an ordinary link's length: {d}");
+            assert!(d > sim.nodes[0].r * 0.5, "and is not on top of the main idea: {d}");
+        }
+    }
+
+    #[test]
+    fn a_main_idea_over_a_main_idea_is_the_hub_of_hubs() {
+        // Two main ideas with two sparks each, both under one higher main idea.
+        let mut nodes = vec![main_idea("top", 100, 3.0, 0.0, 0.0)];
+        let mut links = Vec::new();
+        for (m, name) in [(1usize, "a"), (4, "b")] {
+            nodes.push(main_idea(name, 10 + m as i64, 3.0, 0.0, 0.0));
+            links.push(holds(m, 0));
+            for k in 0..2 {
+                nodes.push(spark(&format!("{name}{k}"), 20 + m as i64 + k, 0.0, 0.0));
+                links.push(holds(nodes.len() - 1, m));
+            }
+        }
+        let mut sim = Sim::new(nodes, links, Grouping::default());
+        for _ in 0..500 {
+            sim.tick();
+        }
+        assert!(sim.nodes.iter().all(|n| n.x.is_finite() && n.y.is_finite()));
+        let dist = |a: usize, b: usize| {
+            ((sim.nodes[a].x - sim.nodes[b].x).powi(2) + (sim.nodes[a].y - sim.nodes[b].y).powi(2)).sqrt()
+        };
+        // Each branch's main idea sits closer to its own sparks than to the
+        // other branch's.
+        assert!(dist(1, 2) < dist(1, 5), "{} vs {}", dist(1, 2), dist(1, 5));
+        assert!(dist(4, 5) < dist(4, 2));
+    }
+
+    #[test]
+    fn a_new_main_idea_starts_in_the_middle_of_its_sparks() {
+        let mut nodes = vec![
+            main_idea("m", 9, 4.0, 999.0, -999.0),
+            spark("a", 1, 0.0, 0.0),
+            spark("b", 2, 60.0, 0.0),
+            spark("c", 3, 30.0, 90.0),
+        ];
+        let links = vec![holds(1, 0), holds(2, 0), holds(3, 0)];
+        seed_mains(&mut nodes, &links, &[true, false, false, false]);
+        assert!((nodes[0].x - 30.0).abs() < 1e-9);
+        assert!((nodes[0].y - 30.0).abs() < 1e-9);
+        // The sparks are not moved.
+        assert_eq!((nodes[1].x, nodes[2].x), (0.0, 60.0));
+    }
+
+    #[test]
+    fn a_main_idea_that_was_laid_out_before_stays_where_it_is() {
+        let mut nodes = vec![main_idea("m", 9, 2.0, 500.0, 500.0), spark("a", 1, 0.0, 0.0)];
+        seed_mains(&mut nodes, &[holds(1, 0)], &[false, false]);
+        assert_eq!((nodes[0].x, nodes[0].y), (500.0, 500.0));
+    }
+
+    #[test]
+    fn a_main_idea_over_main_ideas_is_placed_after_them() {
+        let mut nodes = vec![
+            main_idea("top", 9, 3.0, 800.0, 800.0),
+            main_idea("low", 8, 2.0, -800.0, -800.0),
+            spark("a", 1, 10.0, 20.0),
+        ];
+        // `top` is listed first but holds `low`, which holds `a`.
+        let links = vec![holds(1, 0), holds(2, 1)];
+        seed_mains(&mut nodes, &links, &[true, true, false]);
+        assert_eq!((nodes[1].x, nodes[1].y), (10.0, 20.0));
+        assert_eq!((nodes[0].x, nodes[0].y), (10.0, 20.0));
+    }
+
+    #[test]
+    fn a_main_idea_with_no_sparks_keeps_the_position_it_was_given_and_does_not_block_the_rest() {
+        let mut nodes = vec![
+            main_idea("top", 9, 2.0, 5.0, 5.0),
+            main_idea("empty", 8, 1.0, 70.0, 70.0),
+        ];
+        seed_mains(&mut nodes, &[holds(1, 0)], &[true, true]);
+        assert_eq!((nodes[1].x, nodes[1].y), (70.0, 70.0));
+        assert_eq!((nodes[0].x, nodes[0].y), (70.0, 70.0));
+    }
+
+    #[test]
+    fn a_main_idea_takes_the_disc_most_of_its_sparks_are_in() {
+        let nodes = vec![
+            main_idea("m", 9, 4.0, 0.0, 0.0),
+            spark("a", 1, 0.0, 0.0),
+            spark("b", 2, 0.0, 0.0),
+            spark("c", 3, 0.0, 0.0),
+            main_idea("top", 8, 2.0, 0.0, 0.0),
+        ];
+        let links = vec![holds(1, 0), holds(2, 0), holds(3, 0), holds(0, 4)];
+        let mut disc_of = vec![None, Some(1), Some(1), Some(0), None];
+        adopt_mains(&nodes, &links, &mut disc_of);
+        assert_eq!(disc_of[0], Some(1));
+        // And the one above it follows once that has a disc.
+        assert_eq!(disc_of[4], Some(1));
+        // A tie goes to the lower disc, so the layout repeats.
+        let mut tied = vec![None, Some(3), Some(2), None, None];
+        adopt_mains(&nodes, &[holds(1, 0), holds(2, 0)], &mut tied);
+        assert_eq!(tied[0], Some(2));
+    }
+
+    #[test]
+    fn the_head_on_a_holds_line_points_at_the_main_idea_and_stops_at_its_ring() {
+        let [tip, a, b] =
+            arrow_points(Pt { x: 0.0, y: 0.0 }, Pt { x: 100.0, y: 0.0 }, 12.0, 6.0).unwrap();
+        assert!((tip.x - 88.0).abs() < 1e-9 && tip.y.abs() < 1e-9);
+        // The base is a little way back along the line, and the two corners are
+        // either side of it.
+        assert!((a.x - 82.0).abs() < 1e-9 && (b.x - 82.0).abs() < 1e-9);
+        assert!((a.y + b.y).abs() < 1e-9 && a.y != b.y);
+        // Too short to tell from the nodes at either end, or no length at all.
+        assert!(arrow_points(Pt { x: 0.0, y: 0.0 }, Pt { x: 20.0, y: 0.0 }, 12.0, 6.0).is_none());
+        assert!(arrow_points(Pt { x: 3.0, y: 3.0 }, Pt { x: 3.0, y: 3.0 }, 12.0, 6.0).is_none());
+    }
+
+    #[test]
+    fn a_name_is_cut_between_characters_and_only_when_it_is_long() {
+        assert_eq!(short_label("  Rest is part of the work ", 30), "Rest is part of the work");
+        assert_eq!(short_label("Making things last means planning the slow parts", 20), "Making things last m…");
+        // Four letters outside Latin, cut at two.
+        assert_eq!(short_label("żółw", 2), "żó…");
+    }
+
+    #[test]
+    fn picks_are_named_by_what_the_map_calls_them_and_never_lost() {
+        let mut a = spark("a", 1, 0.0, 0.0);
+        a.data.label = "Rest".to_string();
+        let mut m = main_idea("m", 2, 2.0, 0.0, 0.0);
+        m.data.label = "Rest is work".to_string();
+        let conversation = node("c", "conversation", 0.0, 0.0);
+        let nodes = vec![a, m, conversation];
+        let named = refs_of(&nodes, &[2, 7, 1]);
+        assert_eq!(
+            named.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(),
+            ["Rest is work", "Idea 7", "Rest"]
+        );
+        // Everything a window could name: ideas and main ideas, not conversations.
+        assert_eq!(idea_refs(&nodes).iter().map(|r| r.id).collect::<Vec<_>>(), [1, 2]);
+    }
+
+    #[test]
+    fn a_main_idea_with_nothing_under_it_and_nothing_to_push_off_stays_finite() {
+        let mut sim = Sim::new(
+            vec![main_idea("m", 1, 1.0, 0.0, 0.0), main_idea("n", 2, 1.0, 0.0, 0.0)],
+            Vec::new(),
+            Grouping::default(),
+        );
+        for _ in 0..200 {
+            sim.tick();
+        }
+        assert!(sim.nodes.iter().all(|n| n.x.is_finite() && n.y.is_finite()));
     }
 }

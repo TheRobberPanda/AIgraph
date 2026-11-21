@@ -9,7 +9,10 @@ The whole interface is Rust compiled to WASM with Leptos 0.8 (`csr`), drawn insi
 It was React and TypeScript until November 2026. It was ported, not redesigned, in one commit
 (`0243cc7`), under the contract in `ui/PORTING.md`. Three surfaces were redesigned after the port
 (`bc7fe0d`, `58b63db`): Review, the shared workbench for Ask and Make, and the conversation marks
-(`ConvTag`). Notes became the home screen in `03fbdf1`.
+(`ConvTag`). Notes became the home screen in `03fbdf1`; the Conversations list was merged into the Notes list in
+`0434bc8` (`Place::Conversations` is now `Place::NoteList`, `conversations_rail.rs` is `notes_list.rs`); the model's help
+for notes (reading, styles, ratings, coined terms, chatting about notes) came after that. The idea hierarchy (main
+ideas, the Ideas tab's Hierarchy view, the map's Separate mode) is described in its own section below.
 
 ## Layers
 
@@ -65,10 +68,11 @@ Each module's doc comment says `Was \`Foo.tsx\`.` The original is in git history
   is in the shell, so moving it loses nothing. Every reactive closure clones the shell first.
 - `app/overlays.rs` — everything that opens over the window: folder picker, queue, bins, call screen,
   sheets. One `{x && <Y/>}` per thing that can be open, gathered here.
-- `app/places.rs` — the places the window can show (about ten). A place's icon and name are properties of
+- `app/places.rs` — the places the window can show (about ten; `Place::NoteList` has the slug `note-list`, and the old
+  `conversations` still parses). A place's icon and name are properties of
   the place, so the three bars cannot disagree about what it is called.
 - `app/topbar.rs` — the top bar, classic's ribbon, the status bar.
-- `app/read_button.rs` — Read, in the conversations rail head. Keeps its own copy of the progress, because
+- `app/read_button.rs` — Read, in the Notes list head. Keeps its own copy of the progress, because
   that moves twice a second; held in shell state it redrew the whole window on every tick.
 - `app/voice.rs` — call mode toggle and the read-aloud button.
 
@@ -85,13 +89,86 @@ Ported surfaces are listed in `ui/PORTING.md` and in [[ui-code-map]]. Reuse thes
 - `components/folders.rs` — folder picker and the folder-mismatch question.
 - `components/deep.rs` — a conversation file and an idea file.
 - `components/source.rs` — click-to-source: the conversation with the quote highlighted in place.
+- `components/notes.rs`, `notes_list.rs`, `note_reading.rs`, `coin_terms.rs` — the notebook; see below.
+- `components/idea_tree.rs`, `main_idea.rs` — the idea hierarchy; see "The idea hierarchy" below.
+
+## Notes (the home screen)
+
+Two places, not one: `Place::Notes` is the editor (`NoteEditor`) and `Place::NoteList` is the list
+(`NotesList`). They share no signal of their own. **`Shell::open_note`** (an `RwSignal<Option<i64>>`) names the
+note the editor shows; anything that lists notes sets it, and the editor sets it back to `None` when its note has
+gone. The Simple layout has no side panels, so its Notes tab is the `Notes` wrapper in `notes.rs`: the list
+(handed in as children) beside a `NoteEditor`. `Shell::show_notes()` brings the editor up in any layout;
+`Shell::show_note(id)` sets `open_note` and does that; `Shell::show_chat()` is its counterpart for the chat, and
+`Shell::talk_about_notes(question)` is "show the chat and leave this question in the composer draft" (it is never
+sent for the writer). Components outside `app/` never see `Shell`: it reaches them as callbacks built in
+`app/places.rs` (`chat_callback`, `note_callback`, and `on_open_note` on the list).
+
+A conversation that has finished has exactly one note (`source_session_id`), so the list shows one row per note and
+lays the conversation's marks over the ones that came from a chat. Joining, ordering, searching and sectioning
+are plain logic in `shared/notes.rs` (`NoteRow`, `join_rows`, `sort_rows`, `find_rows`, `sections`).
+
+The editor's page is a `contenteditable` that is never bound to a signal (the caret would be lost on every key):
+it is read out when something changes and written in once, when a note opens. Saving is a debounce plus a flush
+on leaving. Anything that must act on the page goes through `Ed` (`flush`, `touch`, `insert_ai`).
+
+### The model's help for notes
+
+All of it is shown for the writer to accept, or inserted as `<span class="ai">` ink; nothing is written over the
+writer's words ([[invariants]] #11). Command wrappers and the pure logic are in `shared/notes.rs`; the backend
+side is [[notes-subsystem]].
+
+| Feature | Where it is wired | Commands |
+|---|---|---|
+| "Styles" window: propose block kinds (title, heading, quote, text) and italic phrases; apply to the live page only | `notes.rs` `StylesSheet`, opened by the toolbar's Styles button. Rows come from `style_rows`; `apply_styles` sets a block with `formatBlock` and a phrase with `italic`, skipping paragraphs that no longer match what was read | `note_styles` |
+| "What am I describing?": thesis, direction, questions | `note_reading.rs` `NoteReading`. Opened from the editor head (reads the open note; "Add to page" inserts a question as AI ink via `insert_ai`) and from the Notes list's tools row (the 12 newest non-archived notes, `newest_note_ids`) | `note_probe` |
+| Chatting about notes | "Answer in chat" and "Talk about it" call `set_chat_notes`, then `on_chat` (the shell's `talk_about_notes`). The chip above the composer, `app/chat.rs` `ChatNotes`, reads `chat_notes` on mount, on `CHAT_NOTES_CHANGED` and when `rail_version` moves (a conversation was filed) | `set_chat_notes`, `chat_notes` |
+| Ratings | The list's "Rate notes" (`rate_notes`); the editor head's chip and "Rate this note" (`rate_note`). A note at or above `STRONG_QUALITY` (0.7) gets the gold star `rail-strong` in the list. Quality is a sort rule (`SortKey::Quality`, `Metric::Quality`); unrated notes sort last either way | `rate_note`, `rate_notes` |
+| Coined terms | Definitions page: "Coin terms" opens `coin_terms.rs` `CoinTerms`. A kept term (`accept_term`) is a `Definition` with `origin == "coined"`; its row opens its first note | `coin_terms`, `accept_term` |
+
+Events: the backend sends `notes:changed` after ratings and `ideas:changed` when a term is coined. The one in-process
+bus, `NOTE_CHANGED`, tells an open editor of a rename, a set-aside, or `NoteChange::Rated` (bulk ratings).
+
+## The idea hierarchy (Ideas tab, an idea's file, the map)
+
+The owner thinks about many topics at once, and the ideas are pointers to larger ones. A **main idea** is the larger
+idea some ideas point at; the ideas under it are its **sparks**. It runs upward: many branches merge into one, a main
+idea can spark a higher main idea, and an idea can sit under several (a graph, not a strict tree). A main idea has no
+quote and no evidence, only a claim, and is marked with who made it (`made_by`: "person", or "model" for a
+proposal the person accepted). The backend side is [[store-and-schema]] and [[invariants]] #25; this is the UI.
+
+Data shapes: `Idea` (`shared/ideas.rs`) carries `kind` ("extracted" | "main"), `made_by`, `parents`, `children`,
+`quality`, `quality_why`, all `serde(default)` so an older shape still parses. `GraphNode.quality`, node kind
+`"main"` and edge kind `"holds"` (source = the spark's node, target = its main idea) are in `shared/graph.rs`. The
+command wrappers (`create_main_idea`, `link_ideas`, `unlink_ideas`, `suggest_main_ideas`, `rate_ideas`,
+`rate_idea`) are in `shared/ideas.rs`; the backend sends `ideas:changed` after each, which every list and the map
+already follow. Nothing in the UI invents a link: a refusal (a loop, an idea under itself) comes back as the
+backend's error text and is shown with `warn`.
+
+The structure as plain logic is `shared/hierarchy.rs` (tested there): `Forest` (links read from either end and
+checked against the list), `flatten` (visible lines from the ideas and a `Folds` map; cycle-safe, depth cap
+`MAX_DEPTH` = 12; a level reads strong first, then newest), `parent_choices` / `spark_choices` (what a picker may
+offer, so a loop is never offered), `toggle_selected`, `refs_for` / `all_refs`. `IdeaRef { id, title }` names an
+idea for the windows.
+
+| Where | What |
+|---|---|
+| `components/ideas.rs` | The view switch in the head (`IdeasView`, remembered in local storage under `ideas.view`): **By conversation** (the existing view, now skipping `kind == "main"`; it keeps its own `ViewSwitch` row) and **Hierarchy** (`IdeaTree`). Opening a file from either uses the same `panel` sheet |
+| `components/idea_tree.rs` | `IdeaTree`: nested collapsible rows in a `WindowedList` (fixed row height, so `.hy-row` must stay one line), a checkbox per row, a bottom bar for the selection ("Make a main idea…", "Suggest from these…", "Clear"), the head's "Suggest main ideas" and "Rate ideas", and the row menu (Detach from each parent, "Add under…", and for a main idea "Edit claim" and "Delete"). "Not yet gathered" is a folded heading over extracted ideas with no parent. `ViewSwitch` is drawn in the head of both views |
+| `components/main_idea.rs` | `GatherSheet` (the person writes title and claim; `madeBy` "person"), `SuggestSheet` (proposals shown as dashed cards, nothing stored until "Make main idea", then `madeBy` "model"), `IdeaPicker` (a filtered list, for "Add under…" and "Add spark…"), `EditClaimSheet`, and `attach` / `detach`. All take `depth` to stack over a file. None adds an Escape handler (they sit in `Sheet`) |
+| `components/deep.rs` | `IdeaFile` is a wrapper that opens other ideas in place (a trail, so Back walks the way you came before it closes). `IdeaFileBody` is the old extracted-idea page, untouched. A main idea is told apart by its file coming back with no evidence: only then is `list_ideas(None)` read, and if the idea is main, `MainIdeaFile` replaces the page (claim, made by, rating with reason, Sparks and Part of, each with Detach, "Add spark…", "Add under…", "Edit claim"). It follows `ideas:changed` |
+| `components/graph.rs` | Nodes of kind `main` are larger (radius from `weight`), ringed in `--gold` (read into `Palette.gold`), and named all the time in bold (`Node.short`, a name cut once at build, so the draw loop allocates nothing). A strong rating (`quality >= 0.7`) is a small gold dot; hover adds the rating line. `holds` edges are thin gold lines with a small arrowhead (`arrow_points`). Layout: a `holds` link is short and stiff (`HOLDS_LINK`, `HOLDS_LINK_STRENGTH`), a main idea charges and collides harder (`MAIN_CHARGE_FACTOR`, `MAIN_COLLIDE`), a new main idea starts at its sparks' centroid (`seed_mains`), and under "Grouped by category" it joins the disc most sparks are in and its `holds` lines cross discs (`adopt_mains`). No other edge kind changed. **Separate** mode (the toolbar toggle beside Arrange): a click on an idea or main idea toggles a gold selection ring (`Map.selected`, by idea id, plus the ordered signal `Ui.selected`); the floating `hy-map-bar` offers "Make a main idea…", "Suggest from these…" and "Cancel". Leaving the mode or finishing an action clears the picks. With the mode off nothing about clicking changed |
+
+Escape and lifetimes follow the usual rules ([[invariants]] #18, #19): the sheets are `Sheet`s, async blocks use
+`try_set`, and the idea-file listener reads its memo with `try_get_untracked` because the event can arrive as the
+file is being swapped.
 
 ## Shared layer (`ui/src/shared/`)
 
 Command wrappers, the types the backend sends, pure logic. Modules: `chat`, `ideas`, `settings`, `folders`,
 `forks`, `categories`, `labels`, `graph`, `views`, `compose`, `imports`, `notice`, `helper`, `talks`,
-`notes`, `recall`, `similarity`, `voice`, `i18n` (+ generated `i18n_table.rs`), `minimap`, `live_read`,
-`document`, `escape`, `hooks`, `small`. Module list: `ui/src/shared/mod.rs`. Map of files:
+`notes`, `hierarchy`, `recall`, `similarity`, `voice`, `i18n` (+ generated `i18n_table.rs`), `minimap`,
+`live_read`, `document`, `escape`, `hooks`, `small`. Module list: `ui/src/shared/mod.rs`. Map of files:
 [[ui-code-map]].
 
 - `shared/escape.rs` — a stack of overlays that close on Escape, topmost first. `use_escape_layer`.

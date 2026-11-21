@@ -34,6 +34,15 @@ The language model is one opinion. The NLI model scores a pair both ways (entail
 neutral) and is deterministic and offline, so it does not fail the way a model server does. Policy
 requires agreement before the map changes. See [[reconciliation]].
 
+## Main ideas have no vector
+
+A main idea (`kind = 'main'`, [[store-and-schema]]) is never embedded: `ideas_needing_embedding` and
+`ideas_with_embeddings` skip it, `engine_pool` skips it, and `backfill_embeddings` therefore never
+makes one. Vectors are for shortlisting what to compare a *new read idea* with, and a main idea is
+never compared. Nothing in the backend lays the map out from vectors (layout is `ui/src/components/graph.rs`,
+fed by the `graph` command), and a main idea has neither a vector nor a stored position: the map
+must not require either. `edit_idea` on a main idea deletes no vector because it has none.
+
 ## Practical notes
 
 - Both models are downloaded on demand into the app data directory (`embeddings/` and the model

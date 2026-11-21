@@ -151,6 +151,19 @@ impl Place {
     }
 }
 
+/// What "answer in chat" does wherever it is offered: bring the chat up and
+/// leave the question in its box.
+pub(super) fn chat_callback(sh: &Shell) -> Callback<Option<String>> {
+    let sh = sh.clone();
+    cb(move |question: Option<String>| sh.talk_about_notes(question))
+}
+
+/// What a note named in the Definitions page does: open it in the editor.
+pub(super) fn note_callback(sh: &Shell) -> Callback<i64> {
+    let sh = sh.clone();
+    cb(move |id: i64| sh.show_note(id))
+}
+
 /// Draw one place. `compact` says it is going in a narrow side panel, where
 /// titles fold away.
 pub(super) fn render_place(sh: &Shell, kind: Place, compact: bool) -> AnyView {
@@ -159,7 +172,12 @@ pub(super) fn render_place(sh: &Shell, kind: Place, compact: bool) -> AnyView {
         // The chat itself, when a swap has moved it into a panel.
         Place::Chat => view! { <super::chat::ChatPane sh=sh.clone() /> }.into_any(),
         Place::Notes => view! {
-            <NoteEditor folder=sh.folder_sig open_note=sh.open_note compact=compact />
+            <NoteEditor
+                folder=sh.folder_sig
+                open_note=sh.open_note
+                compact=compact
+                on_chat=chat_callback(&sh)
+            />
         }
         .into_any(),
         Place::Make => {
@@ -205,6 +223,7 @@ pub(super) fn render_place(sh: &Shell, kind: Place, compact: bool) -> AnyView {
             <Definitions
                 folder=sh.folder_sig
                 on_open_conversation=sh.open_conversation
+                on_open_note=note_callback(&sh)
             />
         }
         .into_any(),
@@ -237,9 +256,11 @@ pub(super) fn render_place(sh: &Shell, kind: Place, compact: bool) -> AnyView {
 /// and a note opened from it brings the editor on screen.
 pub(super) fn note_list(sh: &Shell, primary: ListPrimary) -> AnyView {
     let sh = sh.clone();
+    let on_chat = chat_callback(&sh);
     view! {
         <NotesList
             folder=maybe_prop(sh.folder_sig)
+            on_chat=on_chat
             action=sh.read_action()
             version=Signal::from(sh.rail_version)
             on_continue=cb(move |id: i64| {

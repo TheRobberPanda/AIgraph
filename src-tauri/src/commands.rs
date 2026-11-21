@@ -40,6 +40,13 @@ struct Extractor {
 
 pub struct AppState {
     conversation: Mutex<Option<Conversation>>,
+    /// Notes the person attached to the chat, by id, in the order they chose.
+    ///
+    /// Ids only: the pages are read from the notebook again for every message
+    /// (`read_chat_notes`), so an edit made since the last one is what the model
+    /// sees. In memory, like the conversation they belong to, and cleared when
+    /// that conversation is filed or another one is picked up.
+    chat_notes: Mutex<Vec<i64>>,
     /// The Make tab's conversation, kept apart from the thinking one above.
     ///
     /// Two reasons they are not the same object. The context is different — a
@@ -135,6 +142,7 @@ impl AppState {
         }
         Ok(Self {
             conversation: Mutex::new(None),
+            chat_notes: Mutex::new(Vec::new()),
             compose: Mutex::new(None),
             ask: Mutex::new(None),
             output_threads: Mutex::new(Default::default()),
@@ -614,6 +622,25 @@ async fn rank_by_relevance(
     )
 }
 
+/// The notes attached to the chat as this message should carry them: title and
+/// plain text, in the order attached, read from the notebook now. One that has
+/// been deleted since is simply not there.
+async fn read_chat_notes(state: &AppState) -> Vec<crate::chat::ChatNote> {
+    let ids = state.chat_notes.lock().await.clone();
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let found = state.store.lock().await.note_texts(&ids).unwrap_or_default();
+    found
+        .into_iter()
+        .map(|n| crate::chat::ChatNote {
+            title: n.title.trim().to_string(),
+            text: n.text.trim().to_string(),
+        })
+        .filter(|n| !n.title.is_empty() || !n.text.is_empty())
+        .collect()
+}
+
 /// Titles sharing the most words with the message, for when there is no
 /// embedder (the phone, a failed download).
 fn rank_by_words(recent: &[(i64, String, String)], message: &str) -> Vec<(i64, String, String)> {
@@ -705,6 +732,10 @@ pub async fn send_message(
         None
     };
 
+    // The notes the person attached, read from the notebook now rather than
+    // when they were attached: they may have been edited in between.
+    let notes = read_chat_notes(&state).await;
+
     let mut request = {
         let mut guard = state.conversation.lock().await;
         let convo = guard.as_mut().ok_or("no conversation")?;
@@ -713,6 +744,7 @@ pub async fn send_message(
         convo.set_reasoning(reasoning);
         convo.set_answer_styles(answer_styles);
         convo.set_recall(ideas);
+        convo.set_notes(notes);
         convo.push_user(&text);
         timing.recall_titles = convo.recall_len();
         convo.to_request()
@@ -1704,6 +1736,8 @@ pub async fn continue_session(
     let n = turns.len();
     *state.conversation.lock().await = Some(convo);
     *state.continuing.lock().await = Some(session_id);
+    // A different conversation: what was attached to the last one stays there.
+    state.chat_notes.lock().await.clear();
 
     // The folder follows the conversation being continued, not whatever was
     // last chosen — this is that conversation again, wherever it was filed.
@@ -1734,6 +1768,11 @@ pub async fn end_session_inner(
         let guard = state.conversation.lock().await;
         let Some(convo) = guard.as_ref() else { return Ok(None) };
         if convo.is_empty() {
+            // Nothing to file, but a person who pressed Done has started over,
+            // and notes attached before the first message go with the old start.
+            if reason == EndReason::Done {
+                state.chat_notes.lock().await.clear();
+            }
             return Ok(None);
         }
         let model = state.active.lock().await.as_ref().map(|a| a.model.clone()).unwrap_or_default();
@@ -1839,6 +1878,8 @@ pub async fn end_session_inner(
     // Only now is it safe to let go of the conversation.
     *state.conversation.lock().await = Some(Conversation::new(&model));
     state.forks.lock().await.clear();
+    // The next conversation starts with nothing attached.
+    state.chat_notes.lock().await.clear();
     *state.session.lock().await = None;
 
     Ok(Some(Archived { session_id, reason, turn_count }))
@@ -7280,12 +7321,8 @@ fn notes_dir(state: &AppState) -> PathBuf {
 /// once.
 pub async fn sync_notes(app: &tauri::AppHandle, state: &AppState) -> Result<usize, String> {
     let dir = notes_dir(state);
-    let made = state
-        .store
-        .lock()
-        .await
-        .sync_session_notes(Some(&dir))
-        .map_err(|e| e.to_string())?;
+    let made =
+        state.store.lock().await.sync_session_notes(Some(&dir)).map_err(|e| e.to_string())?;
     if made > 0 {
         let _ = app.emit("notes:changed", ());
     }
@@ -7462,13 +7499,8 @@ pub async fn note_ai(
     let action = notes::Action::parse(&action)?;
     notes::check(action, &before, selection.as_deref(), prompt.as_deref())?;
     let system = notes::system(action);
-    let user = notes::request(
-        action,
-        &before,
-        selection.as_deref(),
-        after.as_deref(),
-        prompt.as_deref(),
-    );
+    let user =
+        notes::request(action, &before, selection.as_deref(), after.as_deref(), prompt.as_deref());
     let text = notes::clean_reply(&note_model(&state, system, user, None).await?);
     if text.is_empty() {
         return Err("The model came back with nothing. Try again.".into());
@@ -7505,6 +7537,417 @@ pub async fn note_suggest_prompts(
             notes::fallback_prompts()
         }
     })
+}
+
+/// What a few notes seem to be about, where they seem to be heading, and what
+/// to ask the writer. One to twelve notes; blank ones are skipped. Not stored.
+#[tauri::command]
+pub async fn note_probe(
+    state: State<'_, AppState>,
+    note_ids: Vec<i64>,
+) -> Result<crate::notes::reading::Probe, String> {
+    use crate::notes::reading;
+    reading::check_count(note_ids.len())?;
+    let found = state.store.lock().await.note_texts(&note_ids).map_err(|e| e.to_string())?;
+    let fragments = reading::fragments(found.into_iter().map(|n| (n.title, n.text)))?;
+    let reply = note_model(&state, reading::system(), reading::request(&fragments), None).await?;
+    reading::parse(&reply)
+}
+
+/// A proposed look for a page. `paragraphs` are the plain text of its blocks in
+/// order, sent by the editor: the database is not consulted, so what is styled
+/// is what is on screen. Nothing is applied here. Reasoning is off.
+#[tauri::command]
+pub async fn note_styles(
+    state: State<'_, AppState>,
+    paragraphs: Vec<String>,
+) -> Result<Vec<crate::notes::styles::StyleHint>, String> {
+    use crate::notes::styles;
+    if !styles::has_text(&paragraphs) {
+        return Ok(Vec::new());
+    }
+    let reply =
+        note_model(&state, styles::system(), styles::request(&paragraphs), Some(false)).await?;
+    Ok(styles::parse(&reply, &paragraphs))
+}
+
+/// The model's rating of one note, even a short or already-rated one. The
+/// store is not held while the model reads it.
+#[tauri::command]
+pub async fn rate_note(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    note_id: i64,
+) -> Result<crate::store::NoteSummary, String> {
+    use crate::notes::rating;
+    let note = state
+        .store
+        .lock()
+        .await
+        .note_texts(&[note_id])
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .next()
+        .ok_or("That note does not exist any more.")?;
+    if note.text.trim().is_empty() {
+        return Err("That note is empty. Write something in it first.".into());
+    }
+    let asked =
+        [rating::Rateable { id: note.id, title: note.title.clone(), text: note.text.clone() }];
+    let reply = note_model(&state, rating::system(), rating::request(&asked), Some(false)).await?;
+    let given = rating::parse(&reply, &[note.id])
+        .into_iter()
+        .next()
+        .ok_or("The model did not give a rating. Try again.")?;
+    let summary = state
+        .store
+        .lock()
+        .await
+        .set_note_quality(note.id, given.score, &given.why, &note.updated_at)
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit("notes:changed", ());
+    Ok(summary)
+}
+
+/// Rate the notes that need it: not set aside, long enough to judge, and never
+/// rated or edited since. At most 40 a call, six to a request. Returns how many
+/// were rated; one the model did not answer for is left unrated.
+#[tauri::command]
+pub async fn rate_notes(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    folder: Option<i64>,
+) -> Result<usize, String> {
+    use crate::notes::rating;
+    let candidates = state
+        .store
+        .lock()
+        .await
+        .rate_candidates(folder, rating::PER_CALL)
+        .map_err(|e| e.to_string())?;
+    let mut rated = 0;
+    for batch in candidates.chunks(rating::BATCH) {
+        let asked: Vec<rating::Rateable> = batch
+            .iter()
+            .map(|n| rating::Rateable { id: n.id, title: n.title.clone(), text: n.text.clone() })
+            .collect();
+        let ids: Vec<i64> = asked.iter().map(|n| n.id).collect();
+        let reply = match note_model(&state, rating::system(), rating::request(&asked), Some(false))
+            .await
+        {
+            Ok(reply) => reply,
+            // What was rated stays rated, and the rest waits for next time.
+            Err(e) if rated > 0 => {
+                tracing::warn!(error = %e, "stopped rating notes part way");
+                break;
+            }
+            Err(e) => return Err(e),
+        };
+        let mut store = state.store.lock().await;
+        for given in rating::parse(&reply, &ids) {
+            let Some(note) = batch.iter().find(|n| n.id == given.id) else { continue };
+            // A note deleted while the model was reading it is not a failure.
+            if store.set_note_quality(note.id, given.score, &given.why, &note.updated_at).is_ok() {
+                rated += 1;
+            }
+        }
+    }
+    if rated > 0 {
+        let _ = app.emit("notes:changed", ());
+    }
+    Ok(rated)
+}
+
+/// Names for ideas that recur across several of the newest notes. Not stored:
+/// the person accepts the ones they want with `accept_term`.
+#[tauri::command]
+pub async fn coin_terms(
+    state: State<'_, AppState>,
+    folder: Option<i64>,
+) -> Result<Vec<crate::notes::terms::TermProposal>, String> {
+    use crate::notes::terms;
+    let (found, existing) = {
+        let store = state.store.lock().await;
+        let found = store.recent_note_texts(folder, terms::MAX_NOTES).map_err(|e| e.to_string())?;
+        let existing: Vec<String> = store
+            .definitions(None)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|d| d.term)
+            .collect();
+        (found, existing)
+    };
+    let notes = terms::prepare(found.into_iter().map(|n| (n.id, n.title, n.text)));
+    terms::check(&notes)?;
+    let reply = note_model(&state, terms::system(), terms::request(&notes), Some(false)).await?;
+    Ok(terms::parse(&reply, &notes, &existing))
+}
+
+/// Keep a coined term as one of the person's own. `quote` is the first of the
+/// words that supported it. Listed with the other definitions, so the window
+/// that shows them is told by `ideas:changed`.
+#[tauri::command]
+pub async fn accept_term(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    term: String,
+    definition: String,
+    note_ids: Vec<i64>,
+    quote: Option<String>,
+) -> Result<(), String> {
+    state
+        .store
+        .lock()
+        .await
+        .accept_term(&term, &definition, &note_ids, quote.as_deref())
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit("ideas:changed", ());
+    Ok(())
+}
+
+/// Most notes that can be attached to the chat at once.
+const MAX_CHAT_NOTES: usize = 12;
+
+impl AppState {
+    /// Attach these notes to the conversation being had, replacing what was
+    /// attached. Empty detaches all. An id with no note is ignored, and one
+    /// given twice counts once.
+    async fn attach_chat_notes(&self, note_ids: Vec<i64>) -> Result<(), String> {
+        let mut wanted: Vec<i64> = Vec::new();
+        for id in note_ids {
+            if !wanted.contains(&id) {
+                wanted.push(id);
+            }
+        }
+        if wanted.len() > MAX_CHAT_NOTES {
+            return Err(format!("At most {MAX_CHAT_NOTES} notes can be attached to the chat."));
+        }
+        let known: Vec<i64> = self
+            .store
+            .lock()
+            .await
+            .note_summaries(&wanted)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|n| n.id)
+            .collect();
+        *self.chat_notes.lock().await = known;
+        Ok(())
+    }
+
+    /// The notes attached to the chat now, in the order attached. One deleted
+    /// since it was attached is dropped from the list as well as from the answer.
+    async fn attached_chat_notes(&self) -> Result<Vec<crate::store::NoteSummary>, String> {
+        let ids = self.chat_notes.lock().await.clone();
+        let found = self.store.lock().await.note_summaries(&ids).map_err(|e| e.to_string())?;
+        if found.len() != ids.len() {
+            self.chat_notes.lock().await.retain(|id| found.iter().any(|n| n.id == *id));
+        }
+        Ok(found)
+    }
+}
+
+/// Attach these notes to the chat, replacing what was attached. Empty detaches
+/// all; more than twelve is refused; an id with no note is ignored. They ride on
+/// each message from now on (read again every time) until the conversation is
+/// filed or another is picked up.
+#[tauri::command]
+pub async fn set_chat_notes(state: State<'_, AppState>, note_ids: Vec<i64>) -> Result<(), String> {
+    state.attach_chat_notes(note_ids).await
+}
+
+/// The notes attached to the chat now, in the order attached.
+#[tauri::command]
+pub async fn chat_notes(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::store::NoteSummary>, String> {
+    state.attached_chat_notes().await
+}
+
+// ---------------------------------------------------------------------------
+// Idea hierarchy
+//
+// Main ideas: syntheses held over the ideas that sparked them. The rules (what
+// a link may be, which queries must skip a main idea) are in `store::hierarchy`
+// and beside each query; the prompts and their parsers are in `crate::hierarchy`.
+// These stay thin. The model only ever proposes (`suggest_main_ideas`): nothing
+// it says is stored until the person accepts it with `create_main_idea`.
+// ---------------------------------------------------------------------------
+
+/// Make a main idea out of the ideas that sparked it. `made_by` is `person`
+/// when they wrote it and `model` when the model proposed it and they accepted.
+/// Returns the new idea's id.
+#[tauri::command]
+pub async fn create_main_idea(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    title: String,
+    claim: String,
+    child_ids: Vec<i64>,
+    folder: i64,
+    made_by: String,
+) -> Result<i64, String> {
+    let id = state
+        .store
+        .lock()
+        .await
+        .create_main_idea(&title, &claim, &child_ids, folder, &made_by)
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit("ideas:changed", ());
+    Ok(id)
+}
+
+/// Hold `child_id` under the main idea `parent_id`. Refused when it would make
+/// a loop; linking twice is a no-op.
+#[tauri::command]
+pub async fn link_ideas(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    parent_id: i64,
+    child_id: i64,
+) -> Result<(), String> {
+    state
+        .store
+        .lock()
+        .await
+        .link_ideas(parent_id, child_id, "person")
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit("ideas:changed", ());
+    Ok(())
+}
+
+/// Take `child_id` out from under `parent_id`. A link that is not there is not
+/// an error.
+#[tauri::command]
+pub async fn unlink_ideas(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    parent_id: i64,
+    child_id: i64,
+) -> Result<(), String> {
+    state.store.lock().await.unlink_ideas(parent_id, child_id).map_err(|e| e.to_string())?;
+    let _ = app.emit("ideas:changed", ());
+    Ok(())
+}
+
+/// Groupings the model proposes. Nothing is stored. `among` names the ideas to
+/// group; without it, the roots of `folder`: ideas under no main idea, so a
+/// first call groups sparks into main ideas and a later one groups main ideas
+/// into higher ones. Reasoning is off. The store is not held while the model
+/// reads.
+#[tauri::command]
+pub async fn suggest_main_ideas(
+    state: State<'_, AppState>,
+    folder: Option<i64>,
+    hint: Option<String>,
+    among: Option<Vec<i64>>,
+) -> Result<Vec<crate::hierarchy::MainProposal>, String> {
+    use crate::hierarchy;
+    let ideas = state
+        .store
+        .lock()
+        .await
+        .groupable(folder, among.as_deref(), hierarchy::MAX_IDEAS)
+        .map_err(|e| e.to_string())?;
+    if ideas.len() < 2 {
+        return Err("There are not enough ideas to group yet.".into());
+    }
+    let sent: Vec<i64> = ideas.iter().map(|i| i.id).collect();
+    let reply = note_model(
+        &state,
+        hierarchy::suggest_system(),
+        hierarchy::suggest_request(&ideas, hint.as_deref()),
+        Some(false),
+    )
+    .await?;
+    Ok(hierarchy::parse_proposals(&reply, &sent))
+}
+
+/// The model's rating of one idea, even one rated before. The store is not
+/// held while the model reads it.
+#[tauri::command]
+pub async fn rate_idea(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    idea_id: i64,
+) -> Result<(), String> {
+    use crate::hierarchy;
+    let idea = state
+        .store
+        .lock()
+        .await
+        .idea_to_rate(idea_id)
+        .map_err(|e| e.to_string())?
+        .ok_or("That idea does not exist any more.")?;
+    let reply = note_model(
+        &state,
+        hierarchy::rate_system(),
+        hierarchy::rate_request(std::slice::from_ref(&idea)),
+        Some(false),
+    )
+    .await?;
+    let given = hierarchy::parse_ratings(&reply, &[idea.id])
+        .into_iter()
+        .next()
+        .ok_or("The model did not give a rating. Try again.")?;
+    state
+        .store
+        .lock()
+        .await
+        .set_idea_quality(idea.id, given.score, &given.why, &idea.updated_at)
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit("ideas:changed", ());
+    Ok(())
+}
+
+/// Rate the ideas that need it: standing in `folder`, never rated or changed
+/// since. At most 60 a call, eight to a request. Returns how many were rated;
+/// one the model did not answer for is left unrated.
+#[tauri::command]
+pub async fn rate_ideas(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    folder: Option<i64>,
+) -> Result<usize, String> {
+    use crate::hierarchy;
+    let candidates = state
+        .store
+        .lock()
+        .await
+        .ideas_to_rate(folder, hierarchy::RATE_PER_CALL)
+        .map_err(|e| e.to_string())?;
+    let mut rated = 0;
+    for batch in candidates.chunks(hierarchy::RATE_BATCH) {
+        let ids: Vec<i64> = batch.iter().map(|i| i.id).collect();
+        let reply = match note_model(
+            &state,
+            hierarchy::rate_system(),
+            hierarchy::rate_request(batch),
+            Some(false),
+        )
+        .await
+        {
+            Ok(reply) => reply,
+            // What was rated stays rated, and the rest waits for next time.
+            Err(e) if rated > 0 => {
+                tracing::warn!(error = %e, "stopped rating ideas part way");
+                break;
+            }
+            Err(e) => return Err(e),
+        };
+        let mut store = state.store.lock().await;
+        for given in hierarchy::parse_ratings(&reply, &ids) {
+            let Some(idea) = batch.iter().find(|i| i.id == given.id) else { continue };
+            // An idea deleted while the model was reading it is not a failure.
+            if store.set_idea_quality(idea.id, given.score, &given.why, &idea.updated_at).is_ok() {
+                rated += 1;
+            }
+        }
+    }
+    if rated > 0 {
+        let _ = app.emit("ideas:changed", ());
+    }
+    Ok(rated)
 }
 
 #[cfg(test)]
@@ -7667,5 +8110,145 @@ mod annotation_tests {
         let first = best_category(["study", "work"].into_iter(), &known);
         let again = best_category(["work", "study"].into_iter(), &known);
         assert_eq!(first, again, "a re-read files the same category");
+    }
+}
+
+#[cfg(test)]
+mod chat_notes_tests {
+    use super::*;
+
+    /// A state on a database of its own, in a directory of its own.
+    fn state(name: &str) -> (AppState, PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("aigraph-chat-notes-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = AppState::new(&dir.join("aigraph.db"), dir.join("transcripts")).unwrap();
+        (state, dir)
+    }
+
+    async fn note(state: &AppState, title: &str, body: &str) -> i64 {
+        let mut store = state.store.lock().await;
+        let n = store.create_note(None).unwrap();
+        store.save_note(n.id, title, body, None).unwrap();
+        n.id
+    }
+
+    async fn attached(state: &AppState) -> Vec<i64> {
+        state.attached_chat_notes().await.unwrap().into_iter().map(|n| n.id).collect()
+    }
+
+    #[tokio::test]
+    async fn known_notes_are_attached_in_the_order_given_and_the_rest_ignored() {
+        let (state, dir) = state("order");
+        let a = note(&state, "Kings", "<p>A king.</p>").await;
+        let b = note(&state, "Bread", "<p>Bread.</p>").await;
+
+        state.attach_chat_notes(vec![b, 9_999, a, b]).await.unwrap();
+
+        assert_eq!(attached(&state).await, vec![b, a]);
+        assert_eq!(*state.chat_notes.lock().await, vec![b, a]);
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn an_empty_list_detaches_everything_and_more_than_twelve_is_refused() {
+        let (state, dir) = state("limit");
+        let mut ids = Vec::new();
+        for i in 0..13 {
+            ids.push(note(&state, &format!("Note {i}"), "<p>x</p>").await);
+        }
+        state.attach_chat_notes(ids[..2].to_vec()).await.unwrap();
+
+        let refused = state.attach_chat_notes(ids.clone()).await.unwrap_err();
+        assert!(refused.contains("12"), "{refused}");
+        assert_eq!(attached(&state).await, ids[..2].to_vec(), "a refusal changes nothing");
+
+        state.attach_chat_notes(ids[..12].to_vec()).await.unwrap();
+        assert_eq!(attached(&state).await.len(), 12);
+
+        state.attach_chat_notes(Vec::new()).await.unwrap();
+        assert!(attached(&state).await.is_empty());
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_note_deleted_after_it_was_attached_is_no_longer_attached() {
+        let (state, dir) = state("deleted");
+        let a = note(&state, "Kings", "<p>A king.</p>").await;
+        let b = note(&state, "Bread", "<p>Bread.</p>").await;
+        state.attach_chat_notes(vec![a, b]).await.unwrap();
+
+        state.store.lock().await.trash_note(a, None).unwrap();
+
+        assert_eq!(attached(&state).await, vec![b]);
+        assert_eq!(*state.chat_notes.lock().await, vec![b], "and it is forgotten, not just hidden");
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn the_notebook_is_read_again_for_every_message() {
+        let (state, dir) = state("reread");
+        let a = note(&state, "Kings", "<p>The old wording.</p>").await;
+        let blank = state.store.lock().await.create_note(None).unwrap().id;
+        state.attach_chat_notes(vec![a, blank]).await.unwrap();
+
+        let first = read_chat_notes(&state).await;
+        assert_eq!(first.len(), 1, "a page with nothing on it is not sent");
+        assert_eq!(first[0].title, "Kings");
+        assert_eq!(first[0].text, "The old wording.", "plain text, not the stored HTML");
+
+        state.store.lock().await.save_note(a, "Kings", "<p>The new wording.</p>", None).unwrap();
+        assert_eq!(read_chat_notes(&state).await[0].text, "The new wording.");
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn nothing_is_read_when_nothing_is_attached() {
+        let (state, dir) = state("none");
+        note(&state, "Kings", "<p>A king.</p>").await;
+        assert!(read_chat_notes(&state).await.is_empty());
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn filing_the_conversation_clears_what_was_attached() {
+        let (state, dir) = state("filed");
+        let a = note(&state, "Kings", "<p>A king.</p>").await;
+        {
+            let mut convo = Conversation::new("m");
+            convo.push_user("what are these about?");
+            convo.push_assistant("Authority, I think.");
+            *state.conversation.lock().await = Some(convo);
+        }
+        state.attach_chat_notes(vec![a]).await.unwrap();
+
+        let filed = end_session_inner(&state, EndReason::Done).await.unwrap();
+
+        assert!(filed.is_some(), "the conversation was filed");
+        assert!(attached(&state).await.is_empty(), "and the next one starts bare");
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn pressing_done_on_an_empty_conversation_starts_over_but_the_idle_timer_does_not() {
+        let (state, dir) = state("empty");
+        let a = note(&state, "Kings", "<p>A king.</p>").await;
+        *state.conversation.lock().await = Some(Conversation::new("m"));
+        state.attach_chat_notes(vec![a]).await.unwrap();
+
+        assert!(end_session_inner(&state, EndReason::Idle).await.unwrap().is_none());
+        assert_eq!(attached(&state).await, vec![a], "an idle tick is not the person starting over");
+
+        assert!(end_session_inner(&state, EndReason::Done).await.unwrap().is_none());
+        assert!(attached(&state).await.is_empty());
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

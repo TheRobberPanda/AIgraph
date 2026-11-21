@@ -51,9 +51,10 @@ pub enum ChunkKind {
 
 /// A plain conversation with a model.
 ///
-/// Note what [`ChatRequest`] does *not* have: a system prompt, tool definitions,
-/// or any other slot for app instructions. The purity rule is enforced by the
-/// type, not by reviewer discipline — you cannot leak what you cannot represent.
+/// Note what [`ChatRequest`] does *not* have: tool definitions, or any slot for
+/// app instructions beyond the one `system` string, which `chat::Conversation`
+/// builds only from fixed constants. The purity rule is enforced by the type
+/// and by `tests/chat_purity.rs`, not by reviewer discipline.
 #[async_trait]
 pub trait ChatProvider: Send + Sync {
     /// Stream a reply, handing each chunk to `on_chunk` as it arrives.

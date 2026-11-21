@@ -32,13 +32,22 @@ contradicts itself. Each entry says how it was found. Fix the entry when you fix
 
 ## Contradictions in the code
 
-- **Recall versus chat purity.** `chat/mod.rs` says the chat carries "no retrieved context".
-  `Settings.recall` defaults to `true`, and `commands.rs` `choose_recall` then sends recent folder
-  ideas with each message. `tests/chat_purity.rs` only checks that this is off when recall is off.
-  Decide which is intended, then make the doc, the default and the test agree. See
-  [[invariants]].
+- **Recall versus chat purity (resolved in text, 2026-11-21).** The owner said the chat being
+  unsteered no longer binds it: grounding in recalled ideas and in attached notes is wanted. The
+  module doc in `chat/mod.rs`, `llm/mod.rs` and `llm/types.rs` now say the chat is unsteered *by
+  default* and name the two switches. `README.md` and the product pitch were not checked for the
+  old wording; `tests/chat_purity.rs` says to change them before the test. See [[invariants]].
 - **`commands.rs` is ~7,600 lines of Tauri command bodies** and `store/mod.rs` is ~7,200 lines.
   Both work, but a search for a symbol is the only reliable way in. This is not wrong, just large.
+
+- **The idea hierarchy's contract names `list_ideas`; the backend command is `ideas`.** The UI
+  wrapper in `ui/src/shared/ideas.rs` is `list_ideas` and invokes `ideas`. The new fields (`kind`,
+  `made_by`, `parents`, `children`, `quality`, `quality_why`) are on `StoredIdea`, returned by `ideas`.
+  Nothing was renamed. Found by grepping `fn list_ideas`.
+- **`export_everything` and the MCP `map` tool know nothing of the hierarchy.** A main idea is written
+  to the Obsidian export as an ordinary idea note with no "From" section and no list of its sparks, and
+  the `holds` edges are not exported; `map` lists read ideas and `related` / `contradicts` links only.
+  Deliberate for now ([[store-and-schema]], Idea hierarchy). MCP `search_ideas` returns `kind`.
 
 ## Naming left over from Idea Graph
 

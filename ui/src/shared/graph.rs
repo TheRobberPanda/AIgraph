@@ -8,9 +8,10 @@ use crate::tauri::invoke;
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct GraphNode {
     pub id: String,
-    /// "conversation" | "idea" | "bridge". A conversation is a sun, an idea a
-    /// planet, and a bridge the statement that let two ideas disagree and both
-    /// stand — it sits between them.
+    /// "conversation" | "idea" | "bridge" | "main". A conversation is a sun, an
+    /// idea a planet, and a bridge the statement that let two ideas disagree and
+    /// both stand — it sits between them. A main idea is a larger idea that
+    /// others point at: its `weight` is how many sparked it, plus one.
     pub kind: String,
     pub label: String,
     pub weight: f64,
@@ -38,6 +39,10 @@ pub struct GraphNode {
     /// Conversations only: brought in from outside rather than lived here.
     #[serde(default)]
     pub imported: bool,
+    /// How strong the model rated an idea, between nought and one. `None` if
+    /// unrated, and for everything that is not an idea.
+    #[serde(default)]
+    pub quality: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -49,7 +54,8 @@ pub struct GraphEdge {
     pub source: String,
     pub target: String,
     /// "from" | "related" | "recall" | "contradicts" | "walkback" | "tag" |
-    /// "bridges".
+    /// "bridges" | "holds". A "holds" edge runs from a spark (source) to the
+    /// main idea it sits under (target).
     pub kind: String,
     pub weight: f64,
     /// Why the two relate, where reconciliation said so.

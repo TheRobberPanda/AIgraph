@@ -11,22 +11,22 @@ change would break one, stop and say so; do not work around it quietly. See
 
 | # | Invariant | Enforced in | Checked by |
 |---|---|---|---|
-| 1 | **The chat is unsteered.** The request carries only the person's own turns and fixed text: one of two house-voice prompts, or with the default stance only a navigation marker and a language line. No persona, no extraction instructions. Recall is the one switchable exception (see below). | `chat/mod.rs` (`Conversation`), `chat/style.rs` | `src-tauri/tests/chat_purity.rs` |
+| 1 | **The chat is unsteered, unless the person switches something on.** The request carries only the person's own turns and fixed text: a house-voice prompt, or with the default stance only a navigation marker and a language line. No persona, no extraction instructions. Two things the person switches on may add a fixed paragraph to the system prompt and a marked block to the *latest* message, and nothing else: recall (their earlier ideas) and attached notes (pages of their own notebook). Neither is ever stored. See below. | `chat/mod.rs` (`Conversation`), `chat/style.rs` | `src-tauri/tests/chat_purity.rs` |
 | 2 | **Quotes are verbatim or dropped.** A model's quote must be found in the real transcript or the idea is discarded. Never guessed. | `extract/verify.rs`; `RawIdea` has no offset fields | `verify.rs` unit tests |
 | 3 | **Model offsets are never trusted.** Positions are computed in Rust. | `extract/verify.rs`, `session/transcript.rs` | verify tests; `tests/real_session.rs` (ignored, live) |
 | 4 | **One place renders the transcript.** Text and offsets are produced together, once. Two offset frames are never mixed: turn-relative bytes on `evidence`, absolute = `turn.start + located.start` via `transcript::absolute`. | `session/transcript.rs` (`render`, `absolute`) | transcript tests |
 | 5 | **Paragraphing never edits the text.** The model names paragraph opening words; those are located like quotes. | `extract/paragraphs.rs` | paragraphs tests |
-| 6 | **Under-merge, never over-merge.** A wrong merge misrepresents someone silently; a duplicate is visible. Low confidence falls back to `Distinct`. | `reconcile/policy.rs` (thresholds), `reconcile/mod.rs` | policy tests (17); `tests/reconcile_fixtures.rs` (live, ignored) |
+| 6 | **Under-merge, never over-merge.** A wrong merge misrepresents someone silently; a duplicate is visible. Low confidence falls back to `Distinct`. A main idea is never merged at all (#25). | `reconcile/policy.rs` (thresholds), `reconcile/mod.rs` | policy tests (17); `tests/reconcile_fixtures.rs` (live, ignored) |
 | 7 | **An LLM vote alone never changes the map** (except a sure walk-back, which only links). The NLI judge must agree; uncertain pairs go to the review queue. | `reconcile/policy.rs` `decide_pair` | policy tests |
-| 8 | **Nothing is lost.** Sessions archive, never discard. Ideas are archived, not deleted, when evidence goes. Merges keep `merged_into` and `idea_merges` so they can be undone. Trash is recoverable. Journals move to `filed/`, never deleted. | `session/mod.rs`, `store/schema.rs`, `journal.rs` | journal tests |
+| 8 | **Nothing is lost.** Sessions archive, never discard. Ideas are archived, not deleted, when evidence goes (a main idea has none and is never archived that way, #25). Merges keep `merged_into` and `idea_merges` so they can be undone (a merge moves the folded idea's links to the survivor; undo does not move them back). Trash is recoverable, and a binned idea's links ride in its snapshot. Journals move to `filed/`, never deleted. | `session/mod.rs`, `store/schema.rs`, `journal.rs` | journal tests |
 | 9 | **Written before asked.** A sent message is on disk before the model is called; every change to the live conversation is saved atomically (temp file, flush, rename). | `journal.rs`, `commands.rs` `send_message` | journal tests |
 | 10 | **Nothing is read back on its own.** Idle archiving files a session; reading (extraction) waits for the person, except for sessions interrupted mid-extraction that are requeued. Imports and MCP-added material wait "to be read". | `lib.rs` setup, `session/mod.rs`, `mcp.rs` | manual; `commands.rs` queue code |
 | 11 | **The model never writes over the person's words.** In notes, model text is `<span class="ai">` and only inserted. A conversation becomes a note once (`sync_session_notes`) and is never rewritten from the transcript. | `notes/mod.rs`, `store/notes.rs` | notes tests (43) |
-| 12 | **Generated output never joins the record.** Make outputs, Ask answers, book chapters, PDFs, slides are not ideas, quotes or map nodes. | `compose/mod.rs`, `export/mod.rs`, `writer/` | module docs; review |
+| 12 | **Generated output never joins the record.** Make outputs, Ask answers, book chapters, PDFs, slides are not ideas, quotes or map nodes. The one carve-out is #25: a main idea the model wrote joins only because the person accepted it. | `compose/mod.rs`, `export/mod.rs`, `writer/` | module docs; review |
 | 13 | **Local by default.** Embeddings never leave the machine. Extraction defaults to Ollama. Only a chosen cloud provider sends data out. | `embed/mod.rs`, `llm/ollama.rs`, `settings.rs` | review |
 | 14 | **Keys never in `settings.json`.** Desktop: OS keychain. Android: a file in the sandboxed app directory. | `secrets.rs` | review |
 | 15 | **The command contract is shared.** Name, argument keys, and return shape must match `commands.rs` and the wrapper in `ui/src/shared/`. Change both sides together. | `lib.rs` `generate_handler!`, `ui/src/shared/*.rs` | `cargo test` in `ui/` (shared), review |
-| 16 | **Hot store reads use `prepare_cached`.** | `store/mod.rs` (21 call sites) | review |
+| 16 | **Hot store reads use `prepare_cached`.** | `store/mod.rs` (21 call sites), `store/hierarchy.rs` | review |
 | 17 | **CSS class names are a contract.** `ui/` markup uses the same class names as `src/styles*.css`. Renaming in Rust breaks the look silently. | `ui/src/components/*`, `src/styles*.css` | visual check; [[styles-and-classes]] |
 | 18 | **Escape is layered.** A panel inside `Sheet` adds no Escape handler of its own. | `ui/src/shared/escape.rs`, `kit.rs` | review |
 | 19 | **Nothing outlives its component.** Window listeners, timers, animation loops and signals read after disposal are bugs. Use `on_cleanup`, `listen_scoped`, `listen_dom`, and `try_set` inside async blocks. | `ui/src/local.rs`, `ui/src/tauri.rs` | review; `ui/PORTING.md` |
@@ -34,20 +34,36 @@ change would break one, stop and say so; do not work around it quietly. See
 | 21 | **Engine version bumps re-check everything.** `reconcile::ENGINE_VERSION` marks ideas; bumping it queues a background sweep. | `reconcile/mod.rs`, `store/schema.rs` `engine_version` | `engine_sweep` command |
 | 22 | **`wasm-bindgen` is pinned `=0.2.130`** and must equal the installed CLI. Bump both together. | `ui/Cargo.toml`, `npm run build:ui` | CI installs the CLI at that version |
 | 23 | **No new crates without a reason.** The reason goes in the module doc comment. | `Cargo.toml` files | review |
+| 24 | **What the model says about notes is shown, not kept, and never untrue to the text.** A probe, a proposed look and a coined term are returned for the person to accept; only `accept_term` stores anything, and a rating is a number beside the note, never in its body. A phrase to italicise or a quote that supports a term must be found word for word in the person's own text or it is dropped, and a term needs at least two notes that were really sent. | `notes/styles.rs`, `notes/terms.rs`, `notes/rating.rs`, `notes/reading.rs` | their unit tests |
+| 25 | **A main idea is curated, never read, and never reconciled.** A main idea (`ideas.kind = 'main'`) is a synthesis held over the ideas that sparked it. It has no quote and no evidence. A main idea the model wrote is generated output, and it joins the record **only because the person accepted it** (`create_main_idea` is the only way in, and the model's `suggest_main_ideas` stores nothing); it is always marked `made_by` (`model` or `person`); and it is never extracted, shortlisted, judged, embedded, swept, merged or recalled to the chat. Every query that reads "no evidence" as "dead" or as "a candidate" must skip `kind = 'main'`. A rating of an idea is an opinion beside it (`quality`, `quality_why`), never part of its claim. A model's proposal may only name ideas that were sent to it. | `store/hierarchy.rs`, `store/mod.rs` (each guard), `hierarchy/mod.rs`, `commands.rs` "Idea hierarchy" | `store/hierarchy/tests.rs`, `hierarchy/mod.rs` tests; hazard table in [[store-and-schema]] |
 
-## Recall is the one exception to invariant 1
+## The two exceptions to invariant 1: recall and attached notes
 
-`Settings.recall` defaults to **true** (`settings.rs`, `impl Default for Settings`).
+Both are switched by the person, both ride on the latest user message only (never in the stored
+turns, the journal, the transcript or the markdown copy), and both add one fixed constant to the
+system prompt. With neither on, the request is byte for byte what it was without them.
+
+**Recall.** `Settings.recall` defaults to **true** (`settings.rs`, `impl Default for Settings`).
 When on, `commands.rs` `choose_recall` attaches up to `RECALL_LIMIT` (200) recent ideas
 from the current folder to each message, as titles and claims, under a fixed
 `[earlier ideas]` block (`chat/style.rs` `RECALL`). The reply may cite them with
 `[[recall:N]]` markers; these are parsed (`chat::recall_ids`) and stripped from stored
 text (`chat::strip_markers`).
 
-`tests/chat_purity.rs` asserts that nothing recorded reaches the chat *unless recall is
-on*. So the test passes, but in the default configuration recorded ideas do reach the
-chat. The doc at `chat/mod.rs` still says "no retrieved context". This contradiction is
-recorded in [[drift-log]]. Confirm intent before changing either side.
+**Attached notes.** The person attaches up to 12 notes (`set_chat_notes`). Each send re-reads them
+from the database and adds a `[notes]` block (title and plain text of each, ~8,000 characters in
+all, longest cut first) to the latest message, and `style::NOTES` to the system prompt. That
+constant is the one place the chat is told what it is for while notes are attached: say what the
+notes seem to circle, tentatively, ask one probing question at a time, never flatter, never write
+their notes back at them, never mention the block. The owner decided that grounding the chat in
+notes is wanted, so this *is* steering, on purpose, and only while the person has attached notes.
+See [[chat-pipeline]].
+
+`tests/chat_purity.rs` asserts: nothing recorded reaches the chat unless recall is on; with no notes
+attached the request is unchanged; with notes attached the system prompt gains exactly
+`style::NOTES`, the block is on the latest message only, and neither the turns, the journal, the
+transcript nor the archived markdown contain it. So the test passes, but in the default configuration
+recorded ideas do reach the chat. The doc at `chat/mod.rs` now says so. See [[drift-log]].
 
 ## Read next
 

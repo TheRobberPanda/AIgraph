@@ -23,6 +23,7 @@
 //! on a timer that the screen outlived.
 
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use leptos::ev;
@@ -33,15 +34,21 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Element, Node};
 
-use crate::icons::{IconArchive, IconChats, IconPencil, IconPlus, IconReturn};
-use crate::local::{listen_dom, on_cleanup, sleep};
+use crate::components::kit::Sheet;
+use crate::components::note_reading::NoteReading;
+use crate::icons::{
+    IconArchive, IconChats, IconCheck, IconClose, IconPencil, IconPlus, IconReturn, IconSliders,
+    IconThink,
+};
+use crate::local::{cb, listen_dom, on_cleanup, sleep};
 use crate::on_bus;
 use crate::shared::escape::use_escape_layer;
-use crate::shared::i18n::t;
+use crate::shared::i18n::{t, tv};
 use crate::shared::notes::{
-    ai_html, archive_note, canonical_html, clip, create_note, get_note, join_blocks, list_notes,
-    mark_fresh, note_ai, note_suggest_prompts, paste_html, save_note, take_fresh, AiAction,
-    NoteChange, NoteSummary, NOTE_CHANGED,
+    ai_html, archive_note, canonical_html, clip, create_note, get_note, is_strong, join_blocks,
+    list_notes, mark_fresh, note_ai, note_styles, note_suggest_prompts, paste_html, quality_score,
+    quality_tip, rate_note, save_note, style_rows, take_fresh, AiAction, NoteChange, NoteSummary,
+    StyleBlock, StyleRole, StyleRow, NOTE_CHANGED,
 };
 use crate::shared::notice::{notify, warn};
 
@@ -71,6 +78,8 @@ pub fn Notes(
     folder: Signal<Option<i64>>,
     /// The note the editor shows.
     open_note: RwSignal<Option<i64>>,
+    /// Take the writer to the chat, with a question to leave in its box.
+    on_chat: Callback<Option<String>>,
     /// The Notes list.
     children: Children,
 ) -> impl IntoView {
@@ -78,7 +87,7 @@ pub fn Notes(
         <div class="nt-shell">
             <div class="nt-grid">
                 <aside class="nt-list-col">{children()}</aside>
-                <NoteEditor folder=folder open_note=open_note />
+                <NoteEditor folder=folder open_note=open_note on_chat=on_chat />
             </div>
         </div>
     }
@@ -100,6 +109,10 @@ pub fn NoteEditor(
     /// Shown in a side panel: the page gives up some of its margins.
     #[prop(optional)]
     compact: bool,
+    /// Take the writer to the chat, with a question to leave in its box.
+    /// Without it the reading panel has no way to the chat.
+    #[prop(optional, into)]
+    on_chat: Option<Callback<Option<String>>>,
 ) -> impl IntoView {
     // Whether the newest note has been looked for, so that an empty folder is
     // not mistaken for one that has not answered yet.
@@ -165,7 +178,7 @@ pub fn NoteEditor(
                 // component, and reading it then panicked the whole window.
                 {move || match open_now.try_get().flatten() {
                     Some(id) => view! {
-                        <Editor id=id fresh=take_fresh(id) on_gone=gone />
+                        <Editor id=id fresh=take_fresh(id) on_gone=gone on_chat=on_chat />
                     }
                     .into_any(),
                     None if looked.try_get().unwrap_or(false) => view! {
@@ -498,12 +511,19 @@ fn Editor(
     fresh: bool,
     /// The note was set aside, and so has no page to show any more.
     on_gone: Callback<i64>,
+    #[prop(optional_no_strip)] on_chat: Option<Callback<Option<String>>>,
 ) -> impl IntoView {
     let title_ref = NodeRef::<html::Input>::new();
     let archived = RwSignal::new(false);
     let from_chat = RwSignal::new(false);
     let load_error = RwSignal::new(None::<String>);
     let menu = RwSignal::new(None::<Captured>);
+    // The model's rating of the page and its reason, once it has given one.
+    let quality = RwSignal::new(None::<(f64, String)>);
+    let rating = RwSignal::new(false);
+    // The two windows the head and the toolbar open.
+    let styling = RwSignal::new(false);
+    let reading = RwSignal::new(false);
     let ed = Ed {
         id,
         doc: NodeRef::new(),
@@ -556,6 +576,7 @@ fn Editor(
                 let _ = ed.title.try_set(note.title);
                 let _ = archived.try_set(note.archived);
                 let _ = from_chat.try_set(note.source_session_id.is_some());
+                let _ = quality.try_set(note.quality.map(|q| (q, note.quality_why.clone())));
                 let _ = ed.blank.try_set(page_is_blank(&el));
                 ed.snap.try_update_value(|s| {
                     s.body = if page_is_blank(&el) { String::new() } else { canonical_html(&el.inner_html()) };
@@ -589,6 +610,13 @@ fn Editor(
         NoteChange::Archived(archived_id, now) if archived_id == id => {
             let _ = archived.try_set(now);
         }
+        // Rated along with the rest from the list: only the rating is taken,
+        // never the body, which the page holds and may have changed.
+        NoteChange::Rated => leptos::task::spawn_local(async move {
+            if let Ok(note) = get_note(id).await {
+                let _ = quality.try_set(note.quality.map(|q| (q, note.quality_why)));
+            }
+        }),
         _ => {}
     });
 
@@ -688,6 +716,42 @@ fn Editor(
         });
     };
 
+    // The model reads what is stored, so what is on the page is saved first.
+    let rate_this = move |_| {
+        if rating.get_untracked() || !ed.ready.get_untracked() {
+            return;
+        }
+        rating.set(true);
+        leptos::task::spawn_local(async move {
+            ed.flush().await;
+            match rate_note(id).await {
+                Ok(rated) => {
+                    let _ = quality.try_set(rated.quality.map(|q| (q, rated.quality_why)));
+                }
+                Err(e) => warn(e),
+            }
+            let _ = rating.try_set(false);
+        });
+    };
+    let open_reading = move |_| {
+        leptos::task::spawn_local(async move {
+            ed.flush().await;
+            let _ = reading.try_set(true);
+        });
+    };
+    let open_styles = move |_| {
+        if ed.ready.get_untracked() {
+            styling.set(true);
+        }
+    };
+    // A question from the reading panel goes after the paragraph the writer is
+    // in, as the model's words and not the writer's.
+    let add_question = cb(move |question: String| {
+        let Some(doc) = ed.doc_el() else { return };
+        let block = active_block(&doc, None).unwrap_or_else(|| doc.clone());
+        ed.insert_ai(&block, &question);
+    });
+
     view! {
         <div class="nt-editor">
             <div class="nt-ed-head">
@@ -715,6 +779,35 @@ fn Editor(
                         <IconChats />
                     </span>
                 })}
+                {move || quality.get().map(|(q, why)| view! {
+                    <span
+                        class=if is_strong(Some(q)) { "nt-quality strong" } else { "nt-quality" }
+                        data-tip=quality_tip(q, &why, &t("notes_rate_strong"))
+                    >
+                        {quality_score(q)}
+                    </span>
+                })}
+                <button
+                    type="button"
+                    class="icon-btn nt-head-btn"
+                    data-tip=move || t("notes_rate_this")
+                    aria-label=move || t("notes_rate_this")
+                    aria-busy=move || rating.get().to_string()
+                    disabled=move || !ed.ready.get() || rating.get()
+                    on:click=rate_this
+                >
+                    <IconCheck />
+                </button>
+                <button
+                    type="button"
+                    class="icon-btn nt-head-btn"
+                    data-tip=move || t("notes_reading_tip")
+                    aria-label=move || t("notes_reading_tip")
+                    disabled=move || !ed.ready.get()
+                    on:click=open_reading
+                >
+                    <IconThink />
+                </button>
                 <span
                     class=move || match ed.status.get() {
                         Status::Failed => "nt-status failed",
@@ -796,6 +889,16 @@ fn Editor(
                     {move || t("notes_style_quote")}
                 </button>
                 <span class="nt-tool-grow"></span>
+                <button
+                    type="button"
+                    class="nt-tool"
+                    data-tip=move || t("notes_styles_tip")
+                    disabled=move || !ed.ready.get()
+                    on:click=open_styles
+                >
+                    <IconSliders />
+                    {move || t("notes_styles")}
+                </button>
                 <button
                     type="button"
                     class="nt-tool"
@@ -914,6 +1017,18 @@ fn Editor(
 
             {move || menu.get().map(|cap| view! {
                 <SelectionMenu ed=ed cap=cap on_close=close_menu />
+            })}
+
+            {move || styling.get().then(|| view! {
+                <StylesSheet ed=ed on_close=Callback::new(move |()| styling.set(false)) />
+            })}
+            {move || reading.get().then(|| view! {
+                <NoteReading
+                    ids=vec![id]
+                    on_close=Callback::new(move |()| reading.set(false))
+                    on_insert=Some(add_question)
+                    on_chat=on_chat
+                />
             })}
         </div>
     }
@@ -1151,6 +1266,305 @@ fn menu_style(c: &Captured) -> String {
          top: {}px; transform: translate(-50%, {shift});",
         c.x, c.y
     )
+}
+
+// ── styles ──────────────────────────────────────────────────────────────────
+//
+// The model proposes how the page should look; the writer picks which of it to
+// take. Only the look moves: a block's kind and which phrases are in italics.
+// The words are never touched, and a paragraph that is not what was read (the
+// writer typed with the window open) is left alone.
+
+/// The page's top-level blocks that have words in them, in order. This is the
+/// list the model is shown and the list its answers count in.
+fn worded_blocks(doc: &Element) -> Vec<Element> {
+    blocks(doc).into_iter().filter(|b| !page_is_blank(b)).collect()
+}
+
+fn read_blocks(found: &[Element]) -> Vec<StyleBlock> {
+    found
+        .iter()
+        .map(|b| StyleBlock {
+            text: b.text_content().unwrap_or_default(),
+            role: StyleRole::of_tag(&b.tag_name()),
+        })
+        .collect()
+}
+
+/// Every text node under `node`, in the order the words are read.
+fn text_nodes(node: &Node, out: &mut Vec<web_sys::Text>) {
+    let children = node.child_nodes();
+    for i in 0..children.length() {
+        let Some(child) = children.item(i) else { continue };
+        if child.node_type() == Node::TEXT_NODE {
+            if let Ok(text) = child.dyn_into::<web_sys::Text>() {
+                out.push(text);
+            }
+        } else {
+            text_nodes(&child, out);
+        }
+    }
+}
+
+/// A range over `start..end` of `block`'s words, counted in the UTF-16 units
+/// the browser counts in, however many text nodes they are spread over.
+fn range_over(block: &Element, start: u32, end: u32) -> Option<web_sys::Range> {
+    let range = document().create_range().ok()?;
+    let mut texts = Vec::new();
+    text_nodes(block, &mut texts);
+    let (mut seen, mut begun) = (0u32, false);
+    for text in texts {
+        let len = text.length();
+        if !begun && start < seen + len {
+            range.set_start(&text, start - seen).ok()?;
+            begun = true;
+        }
+        if begun && end <= seen + len {
+            range.set_end(&text, end - seen).ok()?;
+            return Some(range);
+        }
+        seen += len;
+    }
+    None
+}
+
+/// Is `node` somewhere inside italic words of the page?
+fn inside_italic(doc: &Element, node: &Node) -> bool {
+    let mut here = Some(node.clone());
+    while let Some(n) = here {
+        if is_doc(doc, &n) {
+            return false;
+        }
+        if n.dyn_ref::<Element>().is_some_and(|e| matches!(e.tag_name().as_str(), "EM" | "I")) {
+            return true;
+        }
+        here = n.parent_node();
+    }
+    false
+}
+
+/// Set the first appearance of `phrase` in `block` in italics, by the same
+/// command the toolbar's button uses. False when it is not there, or is
+/// already italic: the command is a switch, and a second press would take the
+/// italics off again.
+fn italicise(ed: Ed, doc: &Element, block: &Element, phrase: &str) -> bool {
+    let text = block.text_content().unwrap_or_default();
+    let Some(at) = text.find(phrase) else { return false };
+    let start = u32::try_from(text[..at].encode_utf16().count()).unwrap_or(0);
+    let end = start + u32::try_from(phrase.encode_utf16().count()).unwrap_or(0);
+    let Some(range) = range_over(block, start, end) else { return false };
+    if range.common_ancestor_container().ok().is_some_and(|n| inside_italic(doc, &n)) {
+        return false;
+    }
+    // Focus first: it can move the selection, and the selection is the point.
+    ed.focus_doc();
+    let Some(sel) = selection() else { return false };
+    let _ = sel.remove_all_ranges();
+    if sel.add_range(&range).is_err() {
+        return false;
+    }
+    // "On" only when all of the selection already is.
+    if command_on("italic") {
+        return false;
+    }
+    command("italic", None)
+}
+
+/// Carry out `rows` on the live page. `read` is the page as it was when the
+/// model was asked, which `rows` count in. Returns how many things changed,
+/// and whether a paragraph was skipped because it is no longer what was read.
+fn apply_styles(ed: Ed, read: &[StyleBlock], rows: &[StyleRow]) -> (usize, bool) {
+    let Some(doc) = ed.doc_el() else { return (0, false) };
+    let (mut changes, mut skipped) = (0, false);
+    for row in rows {
+        // Found again for every row: giving a block another kind replaces its
+        // element, and the words are the only thing that stays the same.
+        let found = |doc: &Element| worded_blocks(doc).get(row.para).cloned();
+        let Some(block) = found(&doc) else {
+            skipped = true;
+            continue;
+        };
+        let was = read.get(row.para).map(|b| b.text.as_str());
+        if was != block.text_content().as_deref() {
+            skipped = true;
+            continue;
+        }
+        if let Some(role) = row.role.filter(|r| StyleRole::of_tag(&block.tag_name()) != Some(*r)) {
+            caret_into(&doc, &block);
+            command("formatBlock", Some(&format!("<{}>", role.tag())));
+            let now = found(&doc).and_then(|b| StyleRole::of_tag(&b.tag_name()));
+            if now == Some(role) {
+                changes += 1;
+            }
+        }
+        let Some(block) = found(&doc) else { continue };
+        for phrase in &row.italic {
+            if italicise(ed, &doc, &block, phrase) {
+                changes += 1;
+            }
+        }
+    }
+    if changes > 0 {
+        if let Some(sel) = selection() {
+            let _ = sel.collapse_to_end();
+        }
+        ed.touch();
+        ed.refresh_marks();
+        ed.reposition();
+    }
+    (changes, skipped)
+}
+
+fn role_name(role: StyleRole) -> String {
+    t(match role {
+        StyleRole::Title => "notes_style_title",
+        StyleRole::Heading => "notes_style_heading",
+        StyleRole::Quote => "notes_style_quote",
+        StyleRole::Text => "notes_style_text",
+    })
+}
+
+/// The Styles window: what the model would change about how the page looks,
+/// each with a tick, and the button that makes the ticked ones so.
+#[component]
+fn StylesSheet(ed: Ed, on_close: Callback<()>) -> impl IntoView {
+    // `None` while the model is reading.
+    let rows = RwSignal::new(None::<Vec<StyleRow>>);
+    let chosen = RwSignal::new(HashSet::<usize>::new());
+    // How many things the last Apply changed, and whether it skipped any.
+    let done = RwSignal::new(None::<(usize, bool)>);
+    // The page as it was read, which the rows count in.
+    let read = StoredValue::new(Vec::<StyleBlock>::new());
+
+    leptos::task::spawn_local(async move {
+        // What is on the page is what is stored, and what the model reads.
+        ed.flush().await;
+        let Some(doc) = ed.doc_el() else { return };
+        let page = read_blocks(&worded_blocks(&doc));
+        if page.is_empty() {
+            let _ = rows.try_set(Some(Vec::new()));
+            return;
+        }
+        let texts: Vec<String> = page.iter().map(|b| b.text.clone()).collect();
+        match note_styles(&texts).await {
+            Ok(hints) => {
+                let proposed = style_rows(&hints, &page);
+                let _ = chosen.try_set(proposed.iter().map(|r| r.para).collect());
+                let _ = read.try_set_value(page);
+                let _ = rows.try_set(Some(proposed));
+            }
+            Err(e) => {
+                warn(e);
+                on_close.try_run(());
+            }
+        }
+    });
+
+    let apply = move |_| {
+        let picked: Vec<StyleRow> = rows.with_untracked(|all| {
+            all.iter()
+                .flatten()
+                .filter(|r| chosen.with_untracked(|c| c.contains(&r.para)))
+                .cloned()
+                .collect()
+        });
+        let page = read.get_value();
+        done.set(Some(apply_styles(ed, &page, &picked)));
+    };
+    let nothing_ticked = move || chosen.with(HashSet::is_empty);
+
+    view! {
+        <Sheet on_close=on_close class="nt-sheet">
+            <div class="sheet-head">
+                <h2 class="sheet-title">{move || t("notes_styles_title")}</h2>
+                <button class="icon-btn" data-tip=move || t("close") on:click=move |_| on_close.run(())>
+                    <IconClose />
+                </button>
+            </div>
+            <div class="nt-sheet-body">
+                {move || match rows.get() {
+                    None => view! {
+                        <p class="nt-wait" role="status">{t("notes_styles_loading")}</p>
+                    }
+                    .into_any(),
+                    Some(list) if list.is_empty() => view! {
+                        <p class="nt-wait">{t("notes_styles_none")}</p>
+                    }
+                    .into_any(),
+                    Some(list) => view! {
+                        <p class="nt-hint">{t("notes_styles_hint")}</p>
+                        <ul class="nt-styles-list">
+                            {list
+                                .into_iter()
+                                .map(|row| {
+                                    let para = row.para;
+                                    view! {
+                                        <li class="nt-style-row">
+                                            <label class="nt-style-pick">
+                                                <input
+                                                    type="checkbox"
+                                                    prop:checked=move || chosen.with(|c| c.contains(&para))
+                                                    on:change=move |e| {
+                                                        let on = event_target_checked(&e);
+                                                        chosen.update(|c| {
+                                                            if on {
+                                                                c.insert(para);
+                                                            } else {
+                                                                c.remove(&para);
+                                                            }
+                                                        });
+                                                    }
+                                                />
+                                                <span class="nt-style-text">{row.excerpt}</span>
+                                            </label>
+                                            <span class="nt-style-chips">
+                                                {row.role.map(|r| view! {
+                                                    <span class="nt-role">{role_name(r)}</span>
+                                                })}
+                                                {row
+                                                    .italic
+                                                    .into_iter()
+                                                    .map(|phrase| view! {
+                                                        <span class="nt-italic" data-tip=t("notes_styles_italic")>
+                                                            {phrase}
+                                                        </span>
+                                                    })
+                                                    .collect_view()}
+                                            </span>
+                                        </li>
+                                    }
+                                })
+                                .collect_view()}
+                        </ul>
+                    }
+                    .into_any(),
+                }}
+            </div>
+            <div class="nt-sheet-foot">
+                <span class="nt-sheet-note" role="status">
+                    {move || done.get().map(|(n, skipped)| {
+                        let said = match n {
+                            0 => t("notes_styles_applied_none"),
+                            1 => t("notes_styles_applied_one"),
+                            n => tv("notes_styles_applied", &[("n", &n)]),
+                        };
+                        if skipped { format!("{said}. {}", t("notes_styles_page_moved")) } else { said }
+                    })}
+                </span>
+                <button
+                    type="button"
+                    class="btn"
+                    disabled=move || rows.with(|r| r.as_ref().is_none_or(Vec::is_empty)) || nothing_ticked()
+                    on:click=apply
+                >
+                    {move || t("notes_styles_apply")}
+                </button>
+                <button type="button" class="btn" on:click=move |_| on_close.run(())>
+                    {move || t("notes_styles_close")}
+                </button>
+            </div>
+        </Sheet>
+    }
 }
 
 // ── the page, as the browser holds it ───────────────────────────────────────

@@ -35,10 +35,15 @@ pub const NOTES_CHANGED: &str = "notes:changed";
 pub enum NoteChange {
     Renamed(i64, String),
     Archived(i64, bool),
+    /// Ratings were handed out in bulk, so an open note's own may have moved.
+    Rated,
 }
 
 thread_local! {
     pub static NOTE_CHANGED: Bus<NoteChange> = const { Bus::new() };
+    /// The notes the chat is talking about were set or cleared, so the chip
+    /// above the composer reads them again.
+    pub static CHAT_NOTES_CHANGED: Bus<()> = const { Bus::new() };
 }
 
 /// How many characters of a note's opening stand in for a title it has not
@@ -71,6 +76,9 @@ pub struct NoteSummary {
     pub preview: String,
     pub source_session_id: Option<i64>,
     pub quality: Option<f64>,
+    /// Why the model rated it as it did; empty until it has.
+    #[serde(default)]
+    pub quality_why: String,
     pub words: usize,
     pub archived: bool,
     pub updated_at: String,
@@ -192,6 +200,110 @@ pub async fn note_suggest_prompts(selection: &str, context: &str) -> R<Vec<Strin
     invoke("note_suggest_prompts", json!({ "selection": selection, "context": context })).await
 }
 
+// ── what the model makes of the notes ───────────────────────────────────────
+//
+// None of this is written into a note. A reading, a style, a rating and a
+// coined term are each shown for the writer to take or leave, or are marked as
+// the model's own when they do go onto the page.
+
+/// What a few notes seem to describe together: the larger thing the fragments
+/// point at, where they seem to be heading, and what the writer might ask next.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct Probe {
+    #[serde(default)]
+    pub thesis: String,
+    #[serde(default)]
+    pub conclusion: String,
+    #[serde(default)]
+    pub questions: Vec<String>,
+}
+
+/// One proposal for how a paragraph of the page should look. `para` counts the
+/// page's blocks that have words in them, from nought; `block` is one of
+/// "title", "heading", "quote" and "text"; `italic` names phrases inside it.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct StyleHint {
+    pub para: usize,
+    #[serde(default)]
+    pub block: String,
+    #[serde(default)]
+    pub italic: Vec<String>,
+}
+
+/// A word the writer's notes keep reaching for, with what they seem to mean by
+/// it and the notes and words it was drawn from.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct TermProposal {
+    pub term: String,
+    #[serde(default)]
+    pub definition: String,
+    #[serde(default)]
+    pub note_ids: Vec<i64>,
+    #[serde(default)]
+    pub quotes: Vec<String>,
+}
+
+/// What the notes seem to be about. One to twelve notes.
+pub async fn note_probe(note_ids: &[i64]) -> R<Probe> {
+    invoke("note_probe", json!({ "noteIds": note_ids })).await
+}
+
+/// Propose styles for a page. `paragraphs` are the plain texts of its blocks
+/// that have words in them, in order; each hint's `para` indexes that list.
+pub async fn note_styles(paragraphs: &[String]) -> R<Vec<StyleHint>> {
+    invoke("note_styles", json!({ "paragraphs": paragraphs })).await
+}
+
+/// Rate one note. The page has to be saved first: it is the stored body that
+/// is read.
+pub async fn rate_note(note_id: i64) -> R<NoteSummary> {
+    invoke("rate_note", json!({ "noteId": note_id })).await
+}
+
+/// Rate the notes that have no rating, in `folder` or everywhere. Slow: it
+/// reads each note. Returns how many it rated.
+pub async fn rate_notes(folder: Option<i64>) -> R<usize> {
+    let done = invoke("rate_notes", json!({ "folder": folder })).await;
+    if done.is_ok() {
+        NOTE_CHANGED.with(|b| b.emit(NoteChange::Rated));
+    }
+    done
+}
+
+/// Look across the notes for terms worth coining. Slow.
+pub async fn coin_terms(folder: Option<i64>) -> R<Vec<TermProposal>> {
+    invoke("coin_terms", json!({ "folder": folder })).await
+}
+
+/// Keep a proposed term as a definition, with one of the quotes that backs it.
+pub async fn accept_term(
+    term: &str,
+    definition: &str,
+    note_ids: &[i64],
+    quote: Option<&str>,
+) -> R<()> {
+    invoke(
+        "accept_term",
+        json!({ "term": term, "definition": definition, "noteIds": note_ids, "quote": quote }),
+    )
+    .await
+}
+
+/// Ground the live chat in these notes; none clears it. The backend lets go of
+/// them itself when a new conversation starts.
+pub async fn set_chat_notes(note_ids: &[i64]) -> R<()> {
+    let done = invoke("set_chat_notes", json!({ "noteIds": note_ids })).await;
+    if done.is_ok() {
+        CHAT_NOTES_CHANGED.with(|b| b.emit(()));
+    }
+    done
+}
+
+/// The notes the live chat is talking about now.
+pub async fn chat_notes() -> R<Vec<NoteSummary>> {
+    call("chat_notes").await
+}
+
 // ── the list ────────────────────────────────────────────────────────────────
 
 /// `text` cut to `max` characters, with an ellipsis when something was cut.
@@ -307,6 +419,12 @@ impl NoteRow {
         self.session.as_ref().is_some_and(is_unread)
     }
 
+    /// The model's rating of the note, when it has given one. Only a note has
+    /// one: a conversation with no note yet is not rated.
+    pub fn quality(&self) -> Option<f64> {
+        self.note.as_ref().and_then(|n| n.quality)
+    }
+
     /// The date a row is aged by: when its conversation began, as the rail
     /// always ordered them, else when the note last changed.
     pub fn age_text(&self) -> &str {
@@ -380,29 +498,205 @@ pub fn rows_in_view(rows: &[NoteRow], archived: bool) -> Vec<NoteRow> {
 pub enum Metric {
     Age,
     Ideas,
+    /// The model's rating. Ascending is worst first.
+    Quality,
 }
 
 /// Order `rows` by the rules, each `(metric, ascending)`. Rules stack: the
 /// first decides, the next breaks its ties, and the newest row settles the
 /// rest, so a list never jumps oldest-first. `age` turns a row's date into
 /// milliseconds; it is handed in because reading a date needs the browser.
+///
+/// A note nobody has rated sorts after every rated one, whichever way the
+/// quality rule points: "best first" must not open on notes that were never
+/// judged, and "worst first" must not call them the worst.
 pub fn sort_rows(rows: &mut [NoteRow], rules: &[(Metric, bool)], age: &dyn Fn(&NoteRow) -> f64) {
     if rules.is_empty() {
         return;
     }
-    let metric = |m: Metric, r: &NoteRow| match m {
-        Metric::Age => age(r),
-        Metric::Ideas => r.ideas() as f64,
-    };
     rows.sort_by(|a, b| {
         for &(m, asc) in rules {
-            let ord = metric(m, a).total_cmp(&metric(m, b));
+            let ord = match m {
+                Metric::Age => age(a).total_cmp(&age(b)),
+                Metric::Ideas => a.ideas().cmp(&b.ideas()),
+                Metric::Quality => match (a.quality(), b.quality()) {
+                    (Some(x), Some(y)) => x.total_cmp(&y),
+                    (None, None) => Ordering::Equal,
+                    (Some(_), None) => return Ordering::Less,
+                    (None, Some(_)) => return Ordering::Greater,
+                },
+            };
             if ord != Ordering::Equal {
                 return if asc { ord } else { ord.reverse() };
             }
         }
         age(b).total_cmp(&age(a))
     });
+}
+
+/// How many of the newest notes "what is all this about?" reads together. The
+/// backend takes up to a dozen.
+pub const READING_NOTES: usize = 12;
+
+/// The ids of the `keep` most recently edited notes that are not set aside,
+/// newest first. Dates are the backend's own, which sort as text.
+pub fn newest_note_ids(rows: &[NoteRow], keep: usize) -> Vec<i64> {
+    let mut live: Vec<&NoteSummary> =
+        rows.iter().filter(|r| !r.archived()).filter_map(|r| r.note.as_ref()).collect();
+    live.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    live.into_iter().take(keep).map(|n| n.id).collect()
+}
+
+// ── ratings ─────────────────────────────────────────────────────────────────
+
+/// A rating at or above this makes a note "strong": it is marked in the list.
+pub const STRONG_QUALITY: f64 = 0.7;
+
+pub fn is_strong(quality: Option<f64>) -> bool {
+    quality.is_some_and(|q| q >= STRONG_QUALITY)
+}
+
+/// A rating, between nought and one, as the writer reads it: "7/10".
+pub fn quality_score(quality: f64) -> String {
+    let tenths = (quality * 10.0).round().clamp(0.0, 10.0) as u32;
+    format!("{tenths}/10")
+}
+
+/// What a rating says when it is pointed at: the model's reason, led by the
+/// word for "strong" when the note is. `strong` is that word, in the language
+/// in use. A rating with no reason falls back on the score.
+pub fn quality_tip(quality: f64, why: &str, strong: &str) -> String {
+    let why = why.trim();
+    match (is_strong(Some(quality)), why.is_empty()) {
+        (true, true) => strong.to_string(),
+        (true, false) => format!("{strong}: {why}"),
+        (false, true) => quality_score(quality),
+        (false, false) => why.to_string(),
+    }
+}
+
+// ── styles ──────────────────────────────────────────────────────────────────
+
+/// The four kinds of block the Styles window can ask for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StyleRole {
+    Title,
+    Heading,
+    Quote,
+    Text,
+}
+
+impl StyleRole {
+    /// The model's word for it, in any case; `None` for a word it should not
+    /// have used.
+    pub fn parse(name: &str) -> Option<StyleRole> {
+        match name.trim().to_lowercase().as_str() {
+            "title" => Some(StyleRole::Title),
+            "heading" => Some(StyleRole::Heading),
+            "quote" => Some(StyleRole::Quote),
+            "text" => Some(StyleRole::Text),
+            _ => None,
+        }
+    }
+
+    /// The tag the page keeps the block in, and the toolbar's `formatBlock`
+    /// asks for: a title is the page's `h1`, a heading its `h2`.
+    pub fn tag(self) -> &'static str {
+        match self {
+            StyleRole::Title => "h1",
+            StyleRole::Heading => "h2",
+            StyleRole::Quote => "blockquote",
+            StyleRole::Text => "p",
+        }
+    }
+
+    /// The role a tag already plays. A third-level heading is none of the four.
+    pub fn of_tag(tag: &str) -> Option<StyleRole> {
+        match tag.to_lowercase().as_str() {
+            "h1" => Some(StyleRole::Title),
+            "h2" => Some(StyleRole::Heading),
+            "blockquote" => Some(StyleRole::Quote),
+            "p" => Some(StyleRole::Text),
+            _ => None,
+        }
+    }
+}
+
+/// One block of the page as the Styles window sees it: its words, and the role
+/// it plays now.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StyleBlock {
+    pub text: String,
+    pub role: Option<StyleRole>,
+}
+
+/// One row of the Styles window: a paragraph, and what is proposed for it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StyleRow {
+    pub para: usize,
+    /// The paragraph's opening, to know it by.
+    pub excerpt: String,
+    /// The role proposed, when it is not the one the block has already.
+    pub role: Option<StyleRole>,
+    /// Phrases to set in italics; every one is in the paragraph's words.
+    pub italic: Vec<String>,
+}
+
+/// How many characters of a paragraph stand for it in the Styles window.
+const EXCERPT_CHARS: usize = 60;
+
+/// The model's hints as rows, one per paragraph, in page order. A hint for a
+/// paragraph the page does not have (the model counted wrong), a role that
+/// is already the block's, and a phrase the paragraph does not hold would each
+/// do nothing, so they are left out; a paragraph left with nothing to change
+/// is not a row. Two hints for one paragraph are one row, the later role
+/// winning.
+pub fn style_rows(hints: &[StyleHint], blocks: &[StyleBlock]) -> Vec<StyleRow> {
+    let mut by_para: BTreeMap<usize, (Option<StyleRole>, Vec<String>)> = BTreeMap::new();
+    for hint in hints {
+        let Some(block) = blocks.get(hint.para) else { continue };
+        let entry = by_para.entry(hint.para).or_default();
+        if let Some(role) = StyleRole::parse(&hint.block) {
+            entry.0 = Some(role);
+        }
+        for phrase in &hint.italic {
+            let phrase = phrase.trim();
+            if !phrase.is_empty()
+                && block.text.contains(phrase)
+                && !entry.1.iter().any(|p| p == phrase)
+            {
+                entry.1.push(phrase.to_string());
+            }
+        }
+    }
+    by_para
+        .into_iter()
+        .filter_map(|(para, (role, italic))| {
+            let block = &blocks[para];
+            let role = role.filter(|r| Some(*r) != block.role);
+            if role.is_none() && italic.is_empty() {
+                return None;
+            }
+            let opening = block.text.split_whitespace().collect::<Vec<_>>().join(" ");
+            Some(StyleRow { para, excerpt: clip(&opening, EXCERPT_CHARS), role, italic })
+        })
+        .collect()
+}
+
+/// What a proposal was drawn from: the titles of its notes, in the order the
+/// model named them. A note that is not in `notes` (set aside since, or in
+/// another folder) is left out rather than shown as a number.
+pub fn note_titles(ids: &[i64], notes: &[NoteSummary], untitled: &str) -> Vec<(i64, String)> {
+    let mut out: Vec<(i64, String)> = Vec::new();
+    for id in ids {
+        if out.iter().any(|(seen, _)| seen == id) {
+            continue;
+        }
+        if let Some(n) = notes.iter().find(|n| n.id == *id) {
+            out.push((*id, note_label(&n.title, &n.preview, untitled)));
+        }
+    }
+    out
 }
 
 /// The text a row is searched in, lowercased once per list rather than once
@@ -599,6 +893,7 @@ mod tests {
             preview: preview.into(),
             source_session_id: None,
             quality: None,
+            quality_why: String::new(),
             words: 0,
             archived: false,
             updated_at: String::new(),
@@ -893,5 +1188,165 @@ mod tests {
                 .map(|a| a.as_str())
                 .collect();
         assert_eq!(names, vec!["continue", "ask", "reorganise", "custom"]);
+    }
+
+    fn rated(id: i64, quality: Option<f64>) -> NoteSummary {
+        NoteSummary { quality, ..note(id, "", None) }
+    }
+
+    #[test]
+    fn a_rating_of_seven_tenths_is_strong_and_nothing_below_it_is() {
+        assert!(is_strong(Some(0.7)));
+        assert!(is_strong(Some(0.82)));
+        assert!(!is_strong(Some(0.69)));
+        assert!(!is_strong(None));
+    }
+
+    #[test]
+    fn a_rating_reads_as_a_score_out_of_ten() {
+        assert_eq!(quality_score(0.82), "8/10");
+        assert_eq!(quality_score(0.4), "4/10");
+        assert_eq!(quality_score(0.0), "0/10");
+        // A model that overshoots is held to the scale.
+        assert_eq!(quality_score(1.3), "10/10");
+        assert_eq!(quality_score(-0.2), "0/10");
+    }
+
+    #[test]
+    fn the_tip_gives_the_reason_and_names_strength() {
+        assert_eq!(quality_tip(0.82, " Clear claims. ", "Strong"), "Strong: Clear claims.");
+        assert_eq!(quality_tip(0.82, "", "Strong"), "Strong");
+        assert_eq!(quality_tip(0.4, "Mostly a list.", "Strong"), "Mostly a list.");
+        assert_eq!(quality_tip(0.4, "  ", "Strong"), "4/10");
+    }
+
+    #[test]
+    fn an_older_backend_that_sends_no_reason_still_reads() {
+        let sent = r#"{"id":1,"folder_id":1,"title":"a","preview":"","source_session_id":null,
+            "quality":0.5,"words":2,"archived":false,"updated_at":""}"#;
+        let note: NoteSummary = serde_json::from_str(sent).unwrap();
+        assert_eq!(note.quality_why, "");
+        let hint: StyleHint = serde_json::from_str(r#"{"para":2,"block":"quote"}"#).unwrap();
+        assert!(hint.italic.is_empty());
+    }
+
+    fn rated_rows(list: Vec<NoteSummary>) -> Vec<NoteRow> {
+        join_rows(list, &[])
+    }
+
+    #[test]
+    fn quality_sorts_best_or_worst_first_with_unrated_notes_always_last() {
+        let mut rows = rated_rows(vec![
+            rated(1, None),
+            rated(2, Some(0.4)),
+            rated(3, Some(0.9)),
+            rated(4, Some(0.4)),
+            rated(5, None),
+        ]);
+        sort_rows(&mut rows, &[(Metric::Quality, false)], &day);
+        // Best first; the two 0.4s by newest; the unrated last, newest first.
+        assert_eq!(keys(&rows), vec![3, 4, 2, 5, 1]);
+        sort_rows(&mut rows, &[(Metric::Quality, true)], &day);
+        assert_eq!(keys(&rows), vec![4, 2, 3, 5, 1]);
+    }
+
+    #[test]
+    fn quality_stacks_under_another_rule() {
+        let mut rows = join_rows(
+            vec![
+                NoteSummary { quality: Some(0.9), ..note(1, "", Some(1)) },
+                NoteSummary { quality: Some(0.2), ..note(2, "", Some(2)) },
+                NoteSummary { quality: Some(0.5), ..note(3, "", Some(3)) },
+            ],
+            &[chat(1, "a", 2), chat(2, "b", 2), chat(3, "c", 5)],
+        );
+        sort_rows(&mut rows, &[(Metric::Ideas, false), (Metric::Quality, false)], &day);
+        // Three ideas first, then the tie on two ideas goes to the better note.
+        assert_eq!(keys(&rows), vec![3, 1, 2]);
+    }
+
+    #[test]
+    fn the_newest_dozen_leave_out_what_is_set_aside() {
+        let mut aside = note(3, "Old", None);
+        aside.archived = true;
+        let rows = rated_rows(vec![note(1, "a", None), note(9, "b", None), aside, note(5, "c", None)]);
+        assert_eq!(newest_note_ids(&rows, 12), vec![9, 5, 1]);
+        assert_eq!(newest_note_ids(&rows, 2), vec![9, 5]);
+        assert!(newest_note_ids(&[], 12).is_empty());
+    }
+
+    #[test]
+    fn a_proposal_is_drawn_from_titles_in_the_order_named_without_repeats() {
+        let notes = vec![note(1, "On rest", None), note(2, "", None), note(3, "Habits", None)];
+        let named = note_titles(&[3, 1, 3, 99], &notes, "Untitled note");
+        assert_eq!(named, vec![(3, "Habits".to_string()), (1, "On rest".to_string())]);
+        // A note with no title is named by its opening, or by nothing.
+        assert_eq!(note_titles(&[2], &notes, "Untitled note")[0].1, "Untitled note");
+    }
+
+    #[test]
+    fn roles_go_by_the_models_words_and_the_pages_tags() {
+        assert_eq!(StyleRole::parse(" Quote "), Some(StyleRole::Quote));
+        assert_eq!(StyleRole::parse("subtitle"), None);
+        assert_eq!(StyleRole::Title.tag(), "h1");
+        assert_eq!(StyleRole::Heading.tag(), "h2");
+        assert_eq!(StyleRole::of_tag("BLOCKQUOTE"), Some(StyleRole::Quote));
+        assert_eq!(StyleRole::of_tag("h3"), None);
+    }
+
+    fn block(text: &str, role: StyleRole) -> StyleBlock {
+        StyleBlock { text: text.into(), role: Some(role) }
+    }
+
+    fn hint(para: usize, role: &str, italic: &[&str]) -> StyleHint {
+        StyleHint { para, block: role.into(), italic: italic.iter().map(|s| s.to_string()).collect() }
+    }
+
+    #[test]
+    fn hints_become_rows_in_page_order_one_per_paragraph() {
+        let blocks = vec![
+            block("On rest", StyleRole::Text),
+            block("Rest is part of the work, not a break from it.", StyleRole::Text),
+            block("Plan the rest days.", StyleRole::Text),
+        ];
+        let rows = style_rows(
+            &[hint(2, "quote", &[]), hint(1, "text", &["not a break"]), hint(0, "title", &[]), hint(2, "heading", &[])],
+            &blocks,
+        );
+        assert_eq!(rows.iter().map(|r| r.para).collect::<Vec<_>>(), vec![0, 1, 2]);
+        assert_eq!(rows[0].role, Some(StyleRole::Title));
+        // Already text: the role is not a change, the phrase is.
+        assert_eq!((rows[1].role, rows[1].italic.clone()), (None, vec!["not a break".to_string()]));
+        // The later of two hints for a paragraph wins.
+        assert_eq!(rows[2].role, Some(StyleRole::Heading));
+    }
+
+    #[test]
+    fn a_hint_that_could_change_nothing_is_not_a_row() {
+        let blocks = vec![block("On rest", StyleRole::Heading), block("Some words here.", StyleRole::Text)];
+        let rows = style_rows(
+            &[
+                // Already a heading.
+                hint(0, "heading", &[]),
+                // A phrase the paragraph does not hold, and a made-up role.
+                hint(1, "banner", &["words elsewhere", "  "]),
+                // A paragraph the page does not have.
+                hint(7, "title", &["x"]),
+            ],
+            &blocks,
+        );
+        assert!(rows.is_empty());
+        assert!(style_rows(&[], &blocks).is_empty());
+    }
+
+    #[test]
+    fn a_phrase_is_listed_once_and_the_row_is_named_by_the_paragraphs_opening() {
+        let long = "word ".repeat(30);
+        let blocks = vec![block(&format!("  {long}"), StyleRole::Text)];
+        let rows = style_rows(&[hint(0, "text", &["word word", "word word"])], &blocks);
+        assert_eq!(rows[0].italic, vec!["word word".to_string()]);
+        assert!(rows[0].excerpt.ends_with('…'));
+        assert!(rows[0].excerpt.starts_with("word word"));
+        assert!(rows[0].excerpt.chars().count() <= EXCERPT_CHARS + 1);
     }
 }

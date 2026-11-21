@@ -24,6 +24,17 @@ words, the UI word is what the person sees and the code word is in parentheses.
 - **Idea** — a verified claim, a node on the map. Has a `title` (glanceable name), a
   `claim` (the sentence), a `tag` (subject, colours the map), `revision`, and may be
   `archived` or `merged_into` another idea.
+- **Main idea** — a synthesis held over the ideas that sparked it: the larger truth several ideas
+  point at. A real `ideas` row (`kind = 'main'`) so it can be edited, binned, drawn and listed, but
+  with no quote and no evidence, only sparks. The person makes one, or the model proposes one and the
+  person accepts it; `made_by` records which. Never extracted, reconciled, embedded or merged
+  ([[invariants]] #25). The UI may say something else for it; the code word is `main`.
+- **Spark** — an idea held under a main idea (`idea_links.child_id`; the main idea is the `parent_id`;
+  in `StoredIdea`, `children` are the sparks and `parents` the main ideas above). A spark may be a read
+  idea or another main idea, and may sit under several. The map draws a `holds` line from each spark up
+  to its main idea.
+- **Root (of the hierarchy)** — an idea under no main idea. `suggest_main_ideas` groups the roots by
+  default, so a first call turns sparks into main ideas and a later one turns main ideas into higher ones.
 - **Claim** — the idea's text, the sentence the map shows.
 - **Evidence** — a verified quote supporting an idea. Stored as byte ranges relative to
   the turn's text (`evidence`).
@@ -36,7 +47,12 @@ words, the UI word is what the person sees and the code word is in parentheses.
 - **Walk-back** — a later softening or partial retraction. Links two ideas, changes
   neither. Marked `Walk-back: ` (`reconcile::WALKBACK_MARK`).
 - **Addendum** — what settling a contradiction added to a claim, shown in brackets.
-- **Definition** — what the person has said a word means. Their words, verified.
+- **Definition** — what a word means to the person. `said` ones are their own words, verified
+  against a conversation; `coined` ones are terms they accepted from a suggestion made out of their
+  notes (see *Coined term*).
+- **Coined term** — a short name for an idea that recurs across several notes
+  ("imaginary self-martyrdom"), proposed by `coin_terms` and kept only when the person accepts it
+  (`accept_term`). Stored as a definition with `origin = 'coined'` and no conversation.
 - **Review queue** — uncertain pairs waiting for a person (`review_queue`). "Review" in
   the UI.
 - **Merge** — two ideas folded into one, undoable (`idea_merges`).
@@ -57,7 +73,19 @@ words, the UI word is what the person sees and the code word is in parentheses.
   `hidden_categories`.)
 - **Tag** — an idea's subject, may span several words. Different from category.
 - **Note** — a page in the notebook (home screen). Written by the person; model text is
-  marked as AI and only inserted. (`notes` table, `notes/`.)
+  marked as AI and only inserted. (`notes` table, `notes/`.) A finished conversation is also a note
+  (`source_session_id`), kept in step with it.
+- **Probe / reading** — what the model says a few notes seem to be about: a thesis, a conclusion and
+  questions (`note_probe`, `notes/reading.rs`). Shown, not stored.
+- **Style hint** — a proposed role (title, heading, quote, text) and phrases to italicise for one
+  paragraph of a page (`note_styles`, `StyleHint`). The phrases are checked verbatim.
+- **Quality / rating** — a 0..1 score and one sentence for a note (`notes.quality`,
+  `quality_why`), made by `rate_note` / `rate_notes`; and for an idea (`ideas.quality`, `quality_why`),
+  made by `rate_idea` / `rate_ideas` so the strong ones can be highlighted on the map. An opinion
+  beside the note or idea, not an edit, and null until rated.
+- **Attached notes** — notes the person attached to the live chat (`set_chat_notes`). They ride on the
+  latest message under a `[notes]` block, are re-read every send, and are never stored. See
+  [[chat-pipeline]].
 - **AI span** — `<span class="ai">` in a note body; the model's words.
 - **Make** — writing a document from a folder's conversations. Outputs are `make_outputs`.
   Not part of the map.
@@ -67,7 +95,8 @@ words, the UI word is what the person sees and the code word is in parentheses.
 - **Helper / Bubik** — the in-app helper character at the top left. Its talks are kept
   apart from real work (`talks`, `talks.rs`) and never read for ideas.
 - **Recall** — ideas from the folder attached to a message so the model can refer to
-  them (`Settings.recall`). See [[invariants]].
+  them (`Settings.recall`). See [[invariants]]. Attached notes are the same mechanism for pages of
+  the notebook.
 - **Preset** — a named Make instruction (`Preset`, `presets`). Ask has its own presets.
 - **Place** — something the window can show (conversation, map, ideas, review, notes,
   make, settings…). Four layouts show the same places (`app/places.rs`).

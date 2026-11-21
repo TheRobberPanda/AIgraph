@@ -43,12 +43,12 @@ Grep for the name before relying on it; some names are passed through variables.
 |---|---|---|
 | `chat:token`, `chat:reasoning` | streamed fragment of the reply | `commands.rs` (a variable named `event`) / UI: grep `chat:token` |
 | `extraction:progress` | progress snapshot: phase, counts, pending | `commands.rs` / read button, queue |
-| `ideas:changed` | none | `commands.rs` / UI (grep the name) |
+| `ideas:changed` | none | `commands.rs` (also from `accept_term`, `move_note`, `archive_note`, `delete_note`, `delete_session`, and the idea hierarchy: `create_main_idea`, `link_ideas`, `unlink_ideas`, `rate_idea`, and `rate_ideas` once at the end if any were rated) / UI: the ideas and definitions lists, the map |
 | `session:archived` | the archived session | `lib.rs` idle ticker and `commands.rs` / UI (grep the name) |
 | `session:annotation` | annotation for a session | `commands.rs` |
 | `settings:changed` | the settings | `commands.rs` |
 | `model:changed` | selected kind, label, model | `commands.rs` |
-| `notes:changed` | none | defined in `ui/src/shared/notes.rs`; grep the backend before relying on it |
+| `notes:changed` | none | emitted by every command that changes a note or the note list: `create_note`, `save_note`, `rename_note`, `move_note`, `archive_note`, `delete_note`, `delete_session` (when it binned notes), `restore_trash_item`, `move_session`, `set_session_archived` (a conversation and its note move together), `sync_notes`, `rate_note`, `rate_notes` (once, at the end, only if any were rated). UI constant `NOTES_CHANGED` in `ui/src/shared/notes.rs` |
 | `speech:download`, `speech:ready` | download progress; model ready | `commands.rs` |
 | `dictation:phrase`, `dictation:speaking`, `dictation:error` | dictation state | UI: grep `dictation:phrase` |
 | `intake:progress` | import progress | UI: grep `intake:progress` |
@@ -74,6 +74,8 @@ to look. Argument names are in the Rust signature in `commands.rs`.
   `save_text`, `save_document`.
 - **Reading and extraction:** `extract_session`, `extract_now`, `reextract_session`, `reextract_all`,
   `extraction_progress`, `extraction_trouble`, `stop_digest`, `engine_sweep`.
+- **Idea hierarchy (main ideas over the ideas that sparked them):** `create_main_idea`, `link_ideas`,
+  `unlink_ideas`, `suggest_main_ideas`, `rate_ideas`, `rate_idea`. Shapes below.
 - **Ideas, map, review:** `ideas`, `archived_ideas`, `idea_view`, `idea_threads`, `graph`,
   `rename_idea`, `edit_idea`, `amend_idea`, `delete_idea`, `revert_revision`, `resolve_relation`,
   `unresolve_relation`, `explain_contradiction`, `deepen_contradiction`, `list_review`, `decide_review`,
@@ -83,8 +85,11 @@ to look. Argument names are in the Rust signature in `commands.rs`.
   `merge_folders`, `folder_merges`, `unmerge_folders`, `current_folder`, `set_current_folder`,
   `foreign_recall_folders`, `category_kinds`, `set_category_meta`, `rename_category`,
   `delete_category`, `reset_default_categories`, `suggest_category_meta`, `rename_tag`.
-- **Notes:** `list_notes`, `get_note`, `create_note`, `save_note`, `archive_note`, `sync_session_notes`,
-  `note_ai`, `note_suggest_prompts` ([[notes-subsystem]]).
+- **Notes:** `list_notes`, `get_note`, `create_note`, `save_note`, `rename_note`, `move_note`,
+  `archive_note`, `delete_note`, `sync_session_notes`, `note_ai`, `note_suggest_prompts` ([[notes-subsystem]]).
+- **Reading the notebook (the model reads notes, the person decides):** `note_probe`, `note_styles`,
+  `rate_note`, `rate_notes`, `coin_terms`, `accept_term`. **Chat grounded in notes:** `set_chat_notes`,
+  `chat_notes` ([[chat-pipeline]]). Argument and return shapes below.
 - **Make, Ask, book, helper:** `compose_load`, `compose_selectable`, `compose_select`, `compose_clear`,
   `compose_send`, `compose_save_output`, `compose_revise_output`, `ask_load`, `ask_clear`, `ask_send`,
   `make_outputs`, `make_output`, `update_make_output`, `delete_make_output`,
@@ -100,6 +105,75 @@ to look. Argument names are in the Rust signature in `commands.rs`.
   `dictation_active`.
 - **Settings and folders on disk:** `get_settings`, `save_settings`, `transcripts_dir`,
   `set_transcripts_dir` ([[settings-secrets-data]]).
+
+## Notes commands, with their shapes
+
+Rust parameter names; the wire key is the camelCase of each. Every error is a plain sentence meant to
+be shown.
+
+| Command | Arguments | Returns | Emits |
+|---|---|---|---|
+| `note_probe` | `note_ids: Vec<i64>` (1 to 12; more, or none that has text, is an error) | `Probe { thesis, conclusion, questions: [string] }` | none; not stored |
+| `note_styles` | `paragraphs: Vec<String>` (the plain text of the page's blocks in order; first 80 used) | `Vec<StyleHint { para: usize, block: "title"\|"heading"\|"quote"\|"text", italic: [string] }>`, in page order, possibly empty | none |
+| `rate_note` | `note_id: i64` | the note's `NoteSummary` with `quality` and `quality_why` set | `notes:changed` |
+| `rate_notes` | `folder: Option<i64>` (null is every folder) | how many were rated (at most 40 a call) | `notes:changed`, once, if any |
+| `coin_terms` | `folder: Option<i64>` | `Vec<TermProposal { term, definition, note_ids: [i64], quotes: [string] }>`, at most 8; error if fewer than two notes have text | none; not stored |
+| `accept_term` | `term`, `definition`, `note_ids: Vec<i64>`, `quote: Option<String>` (the UI passes the proposal's first quote) | `()`; error on an empty name or meaning, or a name already in use | `ideas:changed` |
+| `set_chat_notes` | `note_ids: Vec<i64>` (empty detaches; more than 12 is an error; unknown ids ignored) | `()` | none |
+| `chat_notes` | none | `Vec<NoteSummary>` of what is attached now, in order | none |
+
+`NoteSummary` gained `quality_why: String` (empty until rated). `Definition`, returned by
+`definitions` and `archived_definitions`, gained `origin: String` (`"said"` or `"coined"`) and
+`note_ids: Vec<i64>` (empty for `"said"`); for a coined one `session_id` is 0, `session_title` is
+`""` and `started_at` is when it was accepted. `rate_note`, `rate_notes`, `note_styles` and
+`coin_terms` run with reasoning off; `note_probe` uses the setting.
+
+## Idea hierarchy commands, with their shapes
+
+Rust parameter names; the wire key is the camelCase of each (`child_ids` is `childIds`, `parent_id`
+is `parentId`). Errors are plain sentences. The invariant is [[invariants]] #25; the rules and the
+hazard list are in [[store-and-schema]].
+
+| Command | Arguments | Returns | Emits |
+|---|---|---|---|
+| `create_main_idea` | `title`, `claim`, `child_ids: Vec<i64>`, `folder: i64`, `made_by: String` | the new idea's id | `ideas:changed` |
+| `link_ideas` | `parent_id`, `child_id` | `()` | `ideas:changed` |
+| `unlink_ideas` | `parent_id`, `child_id` | `()` | `ideas:changed` |
+| `suggest_main_ideas` | `folder: Option<i64>`, `hint: Option<String>`, `among: Option<Vec<i64>>` | `Vec<MainProposal { title, claim, child_ids, why }>`, at most 6, possibly empty; error if fewer than two ideas qualify; **nothing is stored** | none |
+| `rate_ideas` | `folder: Option<i64>` (null is every folder) | how many were rated (at most 60 a call, 8 to a request) | `ideas:changed`, once, if any |
+| `rate_idea` | `idea_id` | `()`; the idea's `quality` and `quality_why` are set (even if rated before) | `ideas:changed` |
+
+- `create_main_idea`: `made_by` must be `"person"` (they wrote it) or `"model"` (the model proposed it
+  and they accepted it), else an error. `title` and `claim` are trimmed and not empty; the title is at
+  most 120 characters. At least one child, each an existing idea that is not archived (read or main);
+  one named twice counts once. The tag is the most common among the children (ties: the first). A
+  folder that is gone lands in Root. The links are drawn with the same `made_by`.
+- `link_ideas` / `unlink_ideas`: the parent must be a main idea; an error for a self-link, for a missing
+  or archived end, and for any link that would make a loop (the parent is already below the child).
+  Linking twice and unlinking a link that is not there are no-ops. The UI's link is always `person`.
+- `suggest_main_ideas`: `among` names the ideas to group. Without it, the **roots** of `folder`: ideas
+  (read or main) that sit under no main idea, so a first call groups sparks into main ideas and a later
+  one groups main ideas into higher ones. At most 150 are sent (higher rating first, an unrated one
+  counts as middling, then newest), each as `id | title | claim` with the claim cut at 300 characters.
+  A proposal names only ideas that were sent, at least two; one with the same ideas as an earlier one
+  is dropped; a title is cut to 120 characters. The proposal is shown, and the person accepts it by
+  calling `create_main_idea` with `made_by: "model"`.
+- `rate_ideas` / `rate_idea` run with reasoning off. They write `ideas.quality` (0..1),
+  `quality_why` (one short sentence) and `quality_rated_at`. `rate_ideas` takes non-archived ideas
+  standing in the folder that are unrated or changed since (an edit, or a spark added or removed).
+
+**Changed shapes.** `ideas` (the UI wrapper is `list_ideas`; the backend command is `ideas`) returns
+`StoredIdea`, which gained `kind` (`"extracted"` or `"main"`), `made_by` (`"model"` or `"person"`),
+`parents: [i64]`, `children: [i64]` (still-standing ones only), `quality: number | null` and
+`quality_why: string`. It now also returns main ideas, with empty `evidence`; a main idea is listed
+under the folder it is filed in (`folder` null lists all). `graph` nodes gained `quality: number |
+null` (null for a conversation, a bridge and an idea not yet rated). A node of `kind: "main"` is drawn
+for each main idea on the map (`idea_id` set, `label` its title, `weight` its sparks plus one,
+`shared: false`), and a new edge kind `"holds"` runs from a spark's node (`i{id}`) to the main idea's
+node, weight 1, drawn only when both ends are on the map. `edit_idea` works on a main idea (no quote to
+match); `delete_idea` bins it with its links, and `restore_trash_item` brings the links back where
+both ends stand and no loop would result. The bin lists a binned main idea as kind `idea` with detail
+`main idea`. `amend_idea`, `resolve_relation` and the review commands never see one.
 
 ## Adding one
 

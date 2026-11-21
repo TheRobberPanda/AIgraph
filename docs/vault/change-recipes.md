@@ -48,6 +48,15 @@ Notation: **B** = backend (`src-tauri/`), **U** = UI (`ui/`), **S** = the thin s
    does. Note that sync transport is not built ([[store-and-schema]]).
 6. Tests: `Store::open_in_memory()` in a `#[cfg(test)]` block.
 
+### Adding a query on `ideas`, or a new kind of idea
+
+`ideas` holds two kinds of row: ideas read out of a conversation (`kind = 'extracted'`, stand on
+evidence) and main ideas (`kind = 'main'`, no evidence, [[invariants]] #25). Before you write a query
+that selects from `ideas`, decide which it is for, and write `kind = 'extracted'` if "an idea with no
+evidence" would be wrong, dead or a candidate for it. The hazard table in [[store-and-schema]] lists
+every query already decided. A table that points at ideas and must survive a bin round trip needs its
+rows captured in `trash_idea` and put back in `trash_restore` (see `idea_links`).
+
 ## 3. Add a screen or a panel (UI)
 
 1. Read `ui/PORTING.md` rules 1–12 if you are porting a React original; otherwise follow
@@ -108,9 +117,17 @@ Prompts are the product's quality. Treat each change as a behaviour change.
   the model commits to earlier fields first). House style in `extract/style.rs` is appended
   to every generating prompt.
 - Reconciliation judge: `reconcile/prompt.rs`.
+- Grouping ideas under main ideas and rating ideas: `hierarchy/mod.rs` (`SUGGEST_BRIEF` with the
+  `MAIN: title | claim | ids: 3,7,12 | why: …` reply format and its parser, `RATE_BRIEF` with the
+  `id | score | reason` format). Change a prompt and its parser together. A proposal may only name ideas
+  that were sent; keep that check ([[invariants]] #25).
 - Chat voice: `chat/style.rs`. This is a product decision, not a quiet addition. The purity
-  test must still pass ([[invariants]] #1).
-- Notes and presets: `notes/mod.rs` (`system`, `request`), `shared/prompts/*.txt`
+  test must still pass ([[invariants]] #1). `NOTES` and `RECALL` are fixed paragraphs that ride with
+  a switch the person turns on; anything else added to the request is a new exception to write up.
+- Notes and presets: `notes/mod.rs` (`system`, `request`), and for the notebook's readings
+  `notes/reading.rs`, `styles.rs`, `rating.rs`, `terms.rs` (each has the prompt and the parser for
+  its reply: change both together, and a phrase or quote must stay verbatim-checked),
+  `shared/prompts/*.txt`
   (`self.txt`, `docs.txt`, `actions.txt`, `chat_suggest.txt`; grep the name to see which surface reads each).
 - Verify with `src-tauri/examples/engine_probe.rs` (pairs TSV) and the ignored live tests.
   If verdict meaning changes, bump `reconcile::ENGINE_VERSION` so existing ideas are

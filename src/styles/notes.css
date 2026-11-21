@@ -318,3 +318,216 @@
 
 /* Notes is home: the middle belongs to the page, with no title bar over it. */
 .center-place.is-home > .center-place-head { display: none; }
+
+/* ---- The head: the model's rating, and what the page is about ---- */
+
+.nt-head-btn { width: 1.75rem; height: 1.75rem; border-color: transparent; }
+.nt-head-btn svg { width: 14px; height: 14px; }
+.nt-quality {
+  flex: none;
+  padding: 0.08rem 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-family: var(--mono);
+  font-size: 0.64rem;
+  color: var(--muted);
+  cursor: default;
+}
+/* A strong note wears the list's own gold. */
+.nt-quality.strong {
+  color: var(--gold);
+  border-color: color-mix(in srgb, var(--gold) 45%, transparent);
+}
+
+/* ---- The Notes list: ratings and what the model can say of the lot ---- */
+
+/* Another sort button made the head wider than the list; it wraps rather than
+   clipping the search button off its right edge. */
+.rail-head { flex-wrap: wrap; row-gap: 0.25rem; }
+.nt-list-tools {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem;
+  padding: 0.2rem 0.45rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+/* A note the model rated well: a gold star after its name, and a faint edge on
+   the row, so the strong ones stand out in a long list. An open row's own
+   outline is more specific and wins. */
+.rail-strong {
+  flex: none;
+  color: var(--gold);
+  font-size: 0.78rem;
+  line-height: 1;
+  cursor: default;
+}
+.rail-item:has(.rail-strong) {
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--gold) 55%, transparent);
+}
+
+/* ---- Windows the model's help opens: Styles, Reading, Terms ---- */
+
+.sheet.nt-sheet {
+  width: min(40rem, 92vw);
+  height: auto;
+  max-height: min(88vh, 46rem);
+}
+.nt-sheet-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  padding: 0.9rem 1rem 1.1rem;
+}
+.nt-sheet-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.6rem 1rem;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+.nt-sheet-note { flex: 1; min-width: 0; font-size: 0.76rem; color: var(--muted); }
+.nt-wait { margin: 0; font-size: 0.84rem; color: var(--muted); }
+.nt-hint { margin: 0; font-size: 0.76rem; color: var(--faint); }
+
+/* The model's own words keep their own colour and type here as on the page. */
+.nt-read { display: flex; flex-direction: column; gap: 0.3rem; }
+.nt-read-label {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 0.62rem;
+  font-weight: 500;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.nt-read-text, .nt-question-text {
+  margin: 0;
+  color: var(--accent);
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 1.02rem;
+  line-height: 1.55;
+}
+.nt-questions { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.6rem; }
+.nt-question {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.nt-question-btns { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.nt-question-btns .btn svg, .sheet-head .btn svg { width: 13px; height: 13px; }
+
+.nt-styles-list { list-style: none; margin: 0; padding: 0; }
+.nt-style-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.7rem;
+  padding: 0.55rem 0;
+  border-bottom: 1px solid var(--line);
+}
+.nt-style-row:last-child { border-bottom: none; }
+.nt-style-pick { flex: 1; min-width: 0; display: flex; align-items: flex-start; gap: 0.55rem; font-size: 0.84rem; cursor: pointer; }
+.nt-style-pick input { flex: none; margin-top: 0.2rem; accent-color: var(--accent); }
+.nt-style-text { min-width: 0; overflow-wrap: anywhere; }
+.nt-style-chips { flex: none; max-width: 45%; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.3rem; }
+.nt-role {
+  padding: 0.05rem 0.5rem;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  border-radius: 999px;
+  font-family: var(--mono);
+  font-size: 0.64rem;
+  color: var(--accent);
+}
+.nt-italic {
+  padding: 0 0.5rem;
+  border: 1px dashed var(--line);
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-style: italic;
+  color: var(--muted);
+}
+
+.nt-term { display: flex; flex-direction: column; gap: 0.35rem; padding-bottom: 0.9rem; border-bottom: 1px solid var(--line); }
+.nt-term:last-child { border-bottom: none; padding-bottom: 0; }
+.nt-term-word { margin: 0; font-size: 1.05rem; font-weight: 700; }
+.nt-term-meaning { margin: 0; font-size: 0.9rem; line-height: 1.55; }
+.nt-term-from { margin: 0; font-size: 0.74rem; color: var(--muted); }
+.nt-term-link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.nt-term-quotes {
+  margin: 0;
+  padding: 0 0 0 0.6rem;
+  list-style: none;
+  border-left: 2px solid var(--line);
+  font-size: 0.74rem;
+  font-style: italic;
+  color: var(--muted);
+}
+.nt-term-quotes:empty { display: none; }
+.nt-term-btns { display: flex; gap: 0.4rem; }
+
+/* A term coined from the notes says so where a conversation's date would be. */
+.nt-from-notes {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 0.35rem;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  border-radius: 999px;
+  font-family: var(--mono);
+  font-size: 0.6rem;
+  line-height: 1.5;
+  color: var(--accent);
+}
+
+/* ---- The chat: which notes it is talking about ---- */
+
+/* `.composer > *` makes each child a full-width row; the chip sits at the start
+   of its own row and is only as wide as its words. */
+.nt-chat-line { display: flex; margin-bottom: 0.4rem; }
+.nt-chat-chip {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  max-width: 100%;
+  padding: 0.1rem 0.25rem 0.1rem 0.65rem;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent);
+  font-size: 0.74rem;
+}
+.nt-chat-chip-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nt-chat-chip-x {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.3rem;
+  height: 1.3rem;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.nt-chat-chip-x:hover { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.nt-chat-chip-x svg { width: 11px; height: 11px; }

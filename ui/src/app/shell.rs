@@ -1587,6 +1587,43 @@ impl Shell {
         }
     }
 
+    /// Bring the chat up: its own tab in the simple layout, the middle in the
+    /// others (unless it is already docked somewhere and visible, where a
+    /// second copy in the middle would fight it for the composer).
+    pub(super) fn show_chat(&self) {
+        self.deep.set(None);
+        self.expanded.set(None);
+        if self.layout.get_untracked() == Layout::Simple {
+            self.view.set(Tab::Chat);
+        } else if !self.is_place_shown(Place::Chat) {
+            self.center_place.set(None);
+        }
+    }
+
+    /// Open a note in the editor and bring the editor on screen.
+    pub(super) fn show_note(&self, id: i64) {
+        self.open_note.set(Some(id));
+        self.show_notes();
+    }
+
+    /// Take the writer from their notes to the chat. A question they picked is
+    /// left in the box for them to send or change; it is never sent for them.
+    pub(super) fn talk_about_notes(&self, question: Option<String>) {
+        self.show_chat();
+        let Some(question) = question.filter(|q| !q.trim().is_empty()) else { return };
+        self.draft.update(|d| {
+            if d.trim().is_empty() {
+                *d = question;
+            } else {
+                d.push_str("\n\n");
+                d.push_str(&question);
+            }
+        });
+        // The chat may only now be on its way onto the screen.
+        let sh = *self;
+        crate::local::frame(move || sh.focus_input());
+    }
+
     pub(super) fn toggle_expand(&self, which: Side) {
         self.expanded.update(|e| *e = if *e == Some(which) { None } else { Some(which) });
     }

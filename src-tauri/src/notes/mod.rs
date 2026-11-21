@@ -14,6 +14,19 @@
 //!
 //! No new crates: the tokenizer below is small enough to read in one sitting,
 //! which is what a security boundary should be.
+//!
+//! What the model is asked about a note or several of them lives in the
+//! submodules, each with its prompt and the parser that reads the reply back:
+//! [`reading`] (what the notes seem to be about), [`styles`] (a look for a
+//! page), [`rating`] (how good a note is) and [`terms`] (names for recurring
+//! ideas). [`text`] is what they share. None of them stores anything or writes
+//! into a note; a reply is only ever shown for the person to accept.
+
+pub mod rating;
+pub mod reading;
+pub mod styles;
+pub mod terms;
+pub mod text;
 
 use std::path::Path;
 

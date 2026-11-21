@@ -1,24 +1,111 @@
 ---
 title: Notes (the notebook)
 tags: [aigraph, backend, notes, ui]
+updated: 2026-11-21
 ---
 
 # Notes — the notebook, the app's home screen
 
 Pages the person writes. The model's words are marked and only ever inserted, never written over
 the person's. A conversation becomes a note once and is never rewritten from the transcript
-afterwards. See [[invariants]] #11.
+afterwards. See [[invariants]] #11. The notebook also has the model *read* it: say what a few
+notes seem to be about, propose a look for a page, rate a note, coin terms. All of that is shown
+for the person to accept and none of it writes into a note ([[invariants]] #11, #24).
 
 ## Code
 
 | Piece | Where |
 |---|---|
-| Body grammar, sanitiser, plain-text and markdown views, AI prompts and reply cleaning | `src-tauri/src/notes/mod.rs` |
-| Rows: list, get, create, save, archive, conversation → note | `src-tauri/src/store/notes.rs` |
-| Mirror file: `<app data>/notes/<id>.md` with AI spans as `<ai>…</ai>` | `notes/mod.rs` `write_mirror`, `to_markdown` |
-| Commands | `commands.rs` (end of file): `list_notes`, `get_note`, `create_note`, `save_note`, `archive_note`, `sync_session_notes`, `note_ai`, `note_suggest_prompts` |
+| Body grammar, sanitiser, plain-text and markdown views, AI prompts and reply cleaning (`note_ai`, suggested prompts) | `src-tauri/src/notes/mod.rs` |
+| What a handful of notes seem to be about: prompt, `Probe`, labelled-line parser | `src-tauri/src/notes/reading.rs` |
+| A look for a page: prompt, `StyleHint`, validator | `src-tauri/src/notes/styles.rs` |
+| Rating a note: prompt, batch request, `id \| score \| why` parser | `src-tauri/src/notes/rating.rs` |
+| Coining terms: prompt, `TermProposal`, quote and id checks | `src-tauri/src/notes/terms.rs` |
+| Shared: fit texts to a budget (`fit`, `clip`), strip bullets and quotes, `verbatim` | `src-tauri/src/notes/text.rs` |
+| Rows: list, get, create, save, rename, move, archive, trash, conversation → note, rating and reading queries | `src-tauri/src/store/notes.rs` |
+| Coined terms and the `definitions` table | `src-tauri/src/store/mod.rs` `accept_term`, `definitions_where` |
+| Mirror file: `<app data>/notes/<id>.md` with AI spans as `<ai>…</ai>` | `notes/mod.rs` `mirror_dir`, `write_mirror`, `to_markdown` |
+| Commands | `commands.rs`, section "Notes" at the end (see below) |
+| Chat grounded in notes | `chat/mod.rs` `ChatNote`, `set_notes`; `chat/style.rs` `NOTES`; [[chat-pipeline]] |
 | Event | `notes:changed` (constant `NOTES_CHANGED` in `ui/src/shared/notes.rs`) |
-| UI | `ui/src/components/notes.rs` (list, contenteditable page, selection menu, Continue button), `ui/src/shared/notes.rs` (types, wrappers, list label, filter, AI paragraph html), `src/styles/notes.css` |
+| UI | see [[ui-code-map]]; `ui/src/shared/notes.rs` has the wrappers |
+
+`notes_dir(state)` in `commands.rs` is `crate::notes::mirror_dir(&state.md_dir)`: the `notes`
+folder next to `transcripts/` (the sibling of `md_dir`), not a separate setting. The commands and the
+bin (`trash_restore`) both go through it so they agree.
+
+## Commands
+
+Every one is in the "Notes" section at the end of `commands.rs`, registered in `lib.rs`:
+
+- **Rows:** `list_notes(folder, archived)`, `get_note`, `create_note(folder)`, `save_note`,
+  `rename_note`, `move_note(note_id, folder)`, `archive_note(note_id, archived)`,
+  `delete_note` (the bin; refused for a note with a conversation behind it),
+  `sync_session_notes`. The ones that touch a conversation's note also emit `ideas:changed`.
+- **Writing help:** `note_ai`, `note_suggest_prompts`.
+- **Reading (all return something to show; nothing is stored unless said):**
+  `note_probe(note_ids) -> Probe`, `note_styles(paragraphs) -> Vec<StyleHint>`,
+  `rate_note(note_id) -> NoteSummary`, `rate_notes(folder) -> usize`,
+  `coin_terms(folder) -> Vec<TermProposal>`, `accept_term(term, definition, note_ids, quote)`.
+- **Chat:** `set_chat_notes(note_ids)`, `chat_notes() -> Vec<NoteSummary>`.
+
+Types (JSON field names are snake_case, arguments camelCase on the wire, see [[tauri-contract]]):
+
+```
+Probe        { thesis, conclusion, questions: [string] }
+StyleHint    { para: usize, block: "title"|"heading"|"quote"|"text", italic: [string] }
+TermProposal { term, definition, note_ids: [i64], quotes: [string] }
+NoteSummary  { id, folder_id, title, preview, source_session_id, quality, quality_why, words, archived, updated_at }
+```
+
+## What each model call asks for
+
+All go through `note_model(state, system, user, reasoning)` in `commands.rs`: one request to the
+loaded model, nothing around it, nothing kept. The store lock is never held across it
+([[invariants]] #20). Each ends the system prompt with `settings::language_instruction()`, except
+`note_styles`, whose output is verbatim phrases of the page and has no prose to translate.
+
+| Command | Asks for | Reasoning | Reply format | Checked by |
+|---|---|---|---|---|
+| `note_probe` | The topic or truth the fragments seem to point at, where they seem to be heading, 3–5 concrete questions. No flattery, tentative, may say it cannot tell. 1–12 notes, blank ones skipped, ~14,000 chars shared out (longest cut first). | the setting's | `THESIS:` `CONCLUSION:` `Q:` lines | `reading::parse`: tolerant of bullets, numbering, bold labels, wrapped lines; an empty thesis is an error |
+| `note_styles` | Per paragraph that needs it, a role and up to 3 phrases to italicise, copied exactly. First 80 paragraphs, each sent cut to 600 characters. | off | `N \| role \| phrase ; phrase` | `styles::parse`: N in range and not blank, role one of four, phrase **verbatim in the original paragraph** and shorter than it; a `text` hint with no phrase is dropped |
+| `rate_note`, `rate_notes` | Score 0–10 on: clear claim, specific, not already obvious, builds toward a larger idea. Told it is not to be kind. One short reason. 6 notes a request, at most 40 notes a call. | off | `id \| score \| why` | `rating::parse`: id must have been asked, first line per id wins, score clamped to 0–10 and divided by 10, unreadable score leaves the note unrated |
+| `coin_terms` | Up to 8 short names for ideas that recur across several of the 30 newest notes, a one-sentence definition, the notes it draws on, 1–3 quotes. | off | `TERM:` `MEANS:` `NOTES:` `QUOTE:` blocks | `terms::parse`: at least 2 distinct note ids that were sent; every kept quote is **verbatim in one of those notes** and at least 6 characters; none left means the proposal is dropped; a name already in use (any case) or repeated is skipped |
+
+## Rating
+
+Columns on `notes`: `quality` (0..1, null until rated), `quality_why`, `quality_rated_at`.
+`quality_rated_at` is the note's own `updated_at` *as read before the model call*, so a note edited
+while the model was thinking comes up again. `Store::rate_candidates` selects notes that are not
+archived, have at least `rating::MIN_WORDS` (20) words, and are unrated, unstamped, or have
+`updated_at > quality_rated_at`. `rate_note` rates any note by name, short or already rated.
+Rating is not an edit: it does not move the note in the list. A note the model did not answer for
+stays unrated, which is not the same as rated badly.
+
+`rate_notes` sends batches in order. If the first batch fails the error is returned; a later
+failure stops and keeps what was rated. `notes:changed` goes out once, at the end.
+
+## Coined terms
+
+`accept_term` stores a term the person accepted in `definitions` with `origin = 'coined'`,
+`session_id = 0`, `turn_id = 0` (the table is not rebuilt: both are NOT NULL, and no session has id
+0), `note_ids` (comma separated), `folder_id` (the first existing note's folder, else Root) and
+`quote` (the first supporting quote the UI passes). Consequences, all tested:
+
+- `definitions_where` left-joins `sessions` and lists a `session_id = 0` row by its own
+  `folder_id`, with `session_title = ""` and `started_at = created_at`. A binned conversation
+  still hides its own definitions through the join, and not the coined ones.
+- `replace_definitions` and `clear_extraction` filter by `session_id`, so a re-read of a
+  conversation never touches a coined term.
+- Archive, bin, restore and purge go by definition id and work as for any other.
+- `delete_folder` and `merge_folders` move coined terms with the folder's notes. `unmerge_folders`
+  does not, as for a page with no conversation.
+- A name already on the list (not archived, not binned, any case, from a conversation or coined) is
+  refused; an empty name or meaning is refused.
+- `ideas:changed` is what the definitions list listens to, so `accept_term` emits that.
+
+`Definition` (JSON, from `definitions` and `archived_definitions`) carries `origin` (`said` or
+`coined`) and `note_ids` (empty for `said`).
 
 ## Body grammar
 
@@ -40,20 +127,44 @@ The editor (`contenteditable`) writes and reads exactly this subset, driven thro
   over, so the person's text is never changed by it.
 - `note_suggest_prompts` offers prompts to use with a note (`suggest_system`, `suggest_request`,
   `parse_prompt_lines`, with `fallback_prompts` when the model gives nothing usable).
-- A conversation becomes a note with `sync_session_notes`: `conversation_body` renders its turns as a
-  body, once. Filing an idle conversation calls the same sync (`commands::sync_notes`, from the idle
-  ticker in `lib.rs`). It is never rewritten from the transcript afterwards.
+- The reading commands above return text the window shows beside the page. Taking any of it into a
+  page is the person's act, in the editor, as an AI span.
+
+## A conversation is also a page
+
+- `sync_session_notes` gives every finished conversation its note, once: `conversation_body`
+  renders its turns as a body. Filing an idle conversation calls the same sync
+  (`commands::sync_notes`, from the idle ticker in `lib.rs`). The note is never rewritten from the
+  transcript afterwards; `source_session_id` and its unique index make a second run a no-op.
+- The two are kept in step. `archive_note` and `set_session_archived` are the same write
+  (`put_session_archived`), as are `move_note` and `set_session_folder` (`put_session_in_folder`).
+  `rename_note` renames the page only: the conversation keeps its own title.
+- Deleting: a note with a conversation behind it is deleted by deleting the conversation.
+  `Store::trash_session` bins the conversation with its notes in one snapshot and returns their ids
+  so `delete_session` can remove their markdown copies. `delete_note` (`trash_note`) refuses such a
+  note and bins a free-standing page as a `note` entry. Restoring a conversation brings its notes
+  back (`linkable_session`, `restore_note`); one whose conversation is gone comes back as a page of
+  its own.
+- The bin's `kind` column has a `CHECK` that now includes `'note'`; `migrate` rebuilds an older bin
+  table, keeping its rows.
+- In the window the Conversations place was merged into the Notes list (one list, with the editor as
+  a separate place). That is UI only: [[ui-architecture]].
 
 ## Notes are not the map
 
 A note is writing the person keeps. It does not produce ideas or quotes by itself. Making ideas from a
-conversation is extraction ([[extraction]]), and that works from transcripts, not from notes.
+conversation is extraction ([[extraction]]), and that works from transcripts, not from notes. A coined
+term is a definition, not an idea: it has no evidence and is not on the map.
 
 ## Tests
 
-`notes/mod.rs` has 43 unit tests (the sanitiser has most of them). `store/notes.rs` has 18.
-`ui/src/shared/notes.rs` has 12.
+`notes/mod.rs` has 43 unit tests (the sanitiser has most of them). The submodules have their own:
+`text.rs`, `reading.rs`, `styles.rs`, `rating.rs`, `terms.rs`, each with messy-reply cases for its
+parser. `store/notes.rs` tests rating selection, reading queries and the bin round trip.
+`store/mod.rs` tests coined terms (accept, duplicates, re-read, archive, bin, folders) and
+`store/schema.rs` the migration of the new columns. `commands.rs` `chat_notes_tests` covers
+attaching, limits, re-reading and clearing. `ui/src/shared/notes.rs` has its own.
 
 ## Read next
 
-[[tauri-contract]] · [[store-and-schema]] · [[styles-and-classes]]
+[[chat-pipeline]] · [[tauri-contract]] · [[store-and-schema]] · [[styles-and-classes]]

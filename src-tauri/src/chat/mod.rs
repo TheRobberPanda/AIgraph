@@ -2,22 +2,32 @@
 //!
 //! # The purity rule
 //!
-//! The chat carries no persona, no tool definitions, no retrieved context, and
-//! no extraction instructions — nothing built from what the user said or from
-//! what the app knows. The one exception is the system prompt: a fixed house
-//! voice, identical for every conversation and every provider that shares its
-//! stance. There are two of them — [`style::SYSTEM_PROMPT`], which argues, and
-//! [`style::ORGANIZE_SYSTEM_PROMPT`], which doesn't — and which one is sent is
-//! a setting the person chose, not something built from what they said. It is
-//! a product decision, not a quiet addition — see `style.rs`.
+//! By default the chat carries no persona, no tool definitions, no retrieved
+//! context, and no extraction instructions — nothing built from what the user
+//! said or from what the app knows. The one exception is the system prompt: a
+//! fixed house voice, identical for every conversation and every provider that
+//! shares its stance. There are several of them — [`style::SYSTEM_PROMPT`],
+//! which argues, [`style::ORGANIZE_SYSTEM_PROMPT`], which doesn't, and the
+//! connecting one — and which one is sent is a setting the person chose, not
+//! something built from what they said. It is a product decision, not a quiet
+//! addition — see `style.rs`.
+//!
+//! Two things the person switches on may add to that, and only for the latest
+//! message: recall (their earlier ideas, [`Conversation::set_recall`]) and
+//! attached notes (pages of their own notebook, [`Conversation::set_notes`]).
+//! Each is a fixed paragraph appended to the system prompt plus a marked block
+//! on the last user turn. Neither is ever stored in the conversation, the
+//! journal or the transcript, and with both off the request is exactly what it
+//! was without them.
 //!
 //! This is enforced two ways:
 //!
 //! 1. [`Conversation`] only ever grows by real user and assistant turns; the
-//!    system prompt is carried separately and is always one of the two fixed
+//!    system prompt is carried separately and is built only from fixed
 //!    constants.
 //! 2. `tests/chat_purity.rs` asserts the serialized request body carries
-//!    nothing but the user's own words and one of those two fixed strings.
+//!    nothing but the user's own words and those fixed strings, and that
+//!    nothing attached reaches the stored turns.
 
 pub mod style;
 
@@ -334,6 +344,18 @@ pub struct RecallIdea {
     pub claim: String,
 }
 
+/// One page of the person's notebook attached to the chat: its title and its
+/// plain text, as read from the database for this message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatNote {
+    pub title: String,
+    pub text: String,
+}
+
+/// How many characters of notes go out with one message, titles included.
+/// Past this a page is not context any more, it is the whole prompt.
+pub const NOTES_BUDGET: usize = 8_000;
+
 #[derive(Debug, Clone)]
 pub struct Conversation {
     model: String,
@@ -349,6 +371,13 @@ pub struct Conversation {
     /// message's ideas, and the transcript carries none. The id travels with
     /// the title so a reply can mark exactly which idea it drew on.
     recall: Option<Vec<RecallIdea>>,
+    /// Pages of the person's notebook attached for the next message, empty when
+    /// none are.
+    ///
+    /// Like recall, added to the latest message and the system prompt for one
+    /// request and never stored. Read again from the notebook for every
+    /// message, so an edit made since the last one is what the model sees.
+    notes: Vec<ChatNote>,
     /// Extra ways of answering the person chose — see [`style::answer_style`].
     styles: Vec<crate::settings::AnswerStyle>,
     /// Whether the model may think out loud before answering.
@@ -365,6 +394,7 @@ impl Conversation {
             messages: Vec::new(),
             call_mode: false,
             recall: None,
+            notes: Vec::new(),
             styles: Vec::new(),
             reasoning: false,
             stance: crate::settings::ChatStance::default(),
@@ -423,23 +453,55 @@ impl Conversation {
         self.recall.as_ref().map(Vec::len).unwrap_or(0)
     }
 
+    /// Attach pages of the person's notebook to the next message, or none with
+    /// an empty list.
+    ///
+    /// Called with what was read from the notebook just now, for every message,
+    /// for the same reason recall is: the pages may have been edited since the
+    /// last one. They are cut to [`NOTES_BUDGET`] here, the longest first, so
+    /// whoever calls this cannot send more than that.
+    pub fn set_notes(&mut self, mut notes: Vec<ChatNote>) {
+        use crate::notes::text::{clip, fit};
+        let titles: usize = notes.iter().map(|n| n.title.chars().count()).sum();
+        let lens: Vec<usize> = notes.iter().map(|n| n.text.chars().count()).collect();
+        for (note, keep) in notes.iter_mut().zip(fit(&lens, NOTES_BUDGET.saturating_sub(titles))) {
+            note.text = clip(&note.text, keep);
+        }
+        self.notes = notes;
+    }
+
+    /// How many notes go out with the next message.
+    pub fn notes_len(&self) -> usize {
+        self.notes.len()
+    }
+
     pub fn set_answer_styles(&mut self, styles: Vec<crate::settings::AnswerStyle>) {
         self.styles = styles;
     }
 
     /// The conversation as sent: the stored turns, with this message's recall
-    /// ideas attached to the last one when there are any.
+    /// ideas and attached notes added to the last one when there are any.
     fn outgoing_messages(&self) -> Vec<Message> {
         let mut messages = self.messages.clone();
         let ideas = self.recall.as_deref().unwrap_or_default();
-        if ideas.is_empty() {
+        if ideas.is_empty() && self.notes.is_empty() {
             return messages;
         }
         if let Some(last) = messages.last_mut().filter(|m| m.role == Role::User) {
-            last.content.push_str(style::RECALL_ATTACHED);
-            for idea in ideas {
-                last.content.push_str(&format!("\n- [{}] {}", idea.id, idea.title));
-                last.content.push_str(&format!("\n  claim: {}", idea.claim));
+            if !ideas.is_empty() {
+                last.content.push_str(style::RECALL_ATTACHED);
+                for idea in ideas {
+                    last.content.push_str(&format!("\n- [{}] {}", idea.id, idea.title));
+                    last.content.push_str(&format!("\n  claim: {}", idea.claim));
+                }
+            }
+            if !self.notes.is_empty() {
+                last.content.push_str(style::NOTES_ATTACHED);
+                for note in &self.notes {
+                    let title =
+                        if note.title.trim().is_empty() { "Untitled" } else { note.title.as_str() };
+                    last.content.push_str(&format!("\n\n# {title}\n{}", note.text));
+                }
             }
         }
         messages
@@ -523,11 +585,13 @@ impl Conversation {
     }
 
     /// The request for answering the user turn at `index`, as if nothing had
-    /// been said after it. No recall: that is chosen for the latest message.
+    /// been said after it. No recall and no notes: those are chosen for the
+    /// latest message.
     pub fn request_through(&self, index: usize) -> ChatRequest {
         let mut upto = self.clone();
         upto.messages.truncate(index + 1);
         upto.recall = None;
+        upto.notes.clear();
         upto.to_request()
     }
 
@@ -581,6 +645,9 @@ impl Conversation {
                 }
                 if self.recall.is_some() {
                     sys.push_str(style::RECALL);
+                }
+                if !self.notes.is_empty() {
+                    sys.push_str(style::NOTES);
                 }
                 sys
             }),
@@ -805,6 +872,125 @@ mod tests {
         assert!(sys.contains(style::RECALL));
         assert!(!sys.contains("Debt binds"), "the system prompt stays constant");
         assert_eq!(c.messages()[2].content, "debt is a promise", "nothing attached is stored");
+    }
+
+    fn note(title: &str, text: &str) -> ChatNote {
+        ChatNote { title: title.into(), text: text.into() }
+    }
+
+    fn talking() -> Conversation {
+        let mut c = Conversation::new("m");
+        c.push_user("first");
+        c.push_assistant("reply");
+        c.push_user("what are these about?");
+        c
+    }
+
+    #[test]
+    fn with_no_notes_attached_the_request_is_exactly_what_it_was() {
+        let plain = serde_json::to_string(&talking().to_request()).unwrap();
+
+        let mut cleared = talking();
+        cleared.set_notes(vec![note("Kings", "A king is a story.")]);
+        cleared.set_notes(Vec::new());
+        assert_eq!(serde_json::to_string(&cleared.to_request()).unwrap(), plain);
+
+        assert!(!plain.contains(style::NOTES_ATTACHED.trim()));
+        assert!(!plain.contains("Some of the person's messages end with a block marked [notes]"));
+        assert_eq!(talking().notes_len(), 0);
+    }
+
+    #[test]
+    fn notes_ride_on_the_latest_message_only_and_are_never_stored() {
+        let mut c = talking();
+        c.set_notes(vec![
+            note("Kings", "A king is a story told in the dark."),
+            note("", "The price of bread."),
+        ]);
+        let req = c.to_request();
+
+        assert_eq!(req.messages[0].content, "first", "earlier turns go out as they were");
+        assert_eq!(req.messages[1].content, "reply");
+        let last = &req.messages[2].content;
+        assert!(last.starts_with("what are these about?"), "the person's words go first");
+        assert!(last.contains("\n\n[notes]\n\n# Kings\nA king is a story told in the dark."));
+        assert!(last.contains("# Untitled\nThe price of bread."), "{last}");
+        assert!(last.find("# Kings") < last.find("# Untitled"), "in the order attached");
+
+        let sys = req.system.unwrap();
+        assert!(sys.contains(style::NOTES));
+        assert!(sys.ends_with(style::NOTES), "appended, never woven in");
+        assert!(!sys.contains("told in the dark"), "the system prompt stays constant");
+
+        // Nothing attached is part of the conversation: not the turn, not the
+        // transcript that is archived and read for ideas.
+        assert_eq!(c.messages()[2].content, "what are these about?");
+        for kept in [c.to_transcript(), c.render().text] {
+            assert!(!kept.contains("[notes]") && !kept.contains("A king is a story"), "{kept}");
+        }
+        assert_eq!(c.notes_len(), 2);
+    }
+
+    #[test]
+    fn notes_are_read_again_for_each_message() {
+        let mut c = talking();
+        c.set_notes(vec![note("Kings", "The old wording.")]);
+        assert!(c.to_request().messages[2].content.contains("The old wording."));
+
+        // The note was edited, and the next send reads it again.
+        c.set_notes(vec![note("Kings", "The new wording.")]);
+        let said = &c.to_request().messages[2].content;
+        assert!(said.contains("The new wording."));
+        assert!(!said.contains("The old wording."));
+    }
+
+    #[test]
+    fn notes_go_with_the_last_turn_only_when_it_is_the_person_s() {
+        let mut c = Conversation::new("m");
+        c.push_user("one");
+        c.push_assistant("two");
+        c.set_notes(vec![note("Kings", "A king.")]);
+        let req = c.to_request();
+        assert!(req.messages.iter().all(|m| !m.content.contains("[notes]")));
+        assert!(req.system.unwrap().contains(style::NOTES));
+    }
+
+    #[test]
+    fn notes_are_cut_to_the_budget_with_the_longest_cut_first() {
+        let mut c = talking();
+        let long = "word ".repeat(10_000);
+        c.set_notes(vec![note("Short", "A short one, kept whole."), note("Long", &long)]);
+        let said = &c.to_request().messages[2].content;
+        assert!(said.contains("A short one, kept whole."));
+        let extra = said.chars().count() - "what are these about?".chars().count();
+        assert!(extra <= NOTES_BUDGET + 200, "{extra} characters of notes went out");
+        assert!(said.contains('\u{2026}'), "the cut is marked");
+    }
+
+    #[test]
+    fn recall_and_notes_can_both_be_on() {
+        let mut c = talking();
+        c.set_recall(Some(vec![RecallIdea {
+            id: 7,
+            title: "Debt binds the future".into(),
+            claim: "A promise owns the person who made it.".into(),
+        }]));
+        c.set_notes(vec![note("Kings", "A king is a story.")]);
+        let req = c.to_request();
+        let last = &req.messages[2].content;
+        assert!(last.find("[earlier ideas]") < last.find("[notes]"));
+        let sys = req.system.unwrap();
+        assert!(sys.contains(style::RECALL) && sys.contains(style::NOTES));
+        assert_eq!(c.messages()[2].content, "what are these about?");
+    }
+
+    #[test]
+    fn answering_a_turn_in_the_middle_leaves_the_notes_out() {
+        let mut c = talking();
+        c.set_notes(vec![note("Kings", "A king is a story.")]);
+        let req = c.request_through(2);
+        assert!(!req.messages[2].content.contains("[notes]"));
+        assert!(!req.system.unwrap().contains(style::NOTES));
     }
 
     #[test]

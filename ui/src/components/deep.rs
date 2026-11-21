@@ -11,6 +11,7 @@ use wasm_bindgen::JsCast;
 
 use crate::components::definitions::{Addenda, ConvTag, ConvTagKind};
 use crate::components::kit::Sheet;
+use crate::components::main_idea::{attach, detach, EditClaimSheet, IdeaPicker};
 use crate::components::markdown::Markdown;
 use crate::components::resolve::{Resolve, Side};
 use crate::format::{date_time, plain_date};
@@ -18,11 +19,16 @@ use crate::icons::IconChevron;
 use crate::on_bus;
 use crate::shared::categories::{category_of, CATEGORIES_CHANGED};
 use crate::shared::chat::list_sessions;
+use crate::shared::hierarchy::{is_strong, parent_choices, refs_for, spark_choices, Forest, IdeaRef};
 use crate::shared::ideas::{
-    extract_session, extraction_progress, unresolve_relation, ExtractionProgress, EXTRACTION_PROGRESS,
+    extract_session, extraction_progress, list_ideas, on_ideas_changed, rate_idea, unresolve_relation,
+    ExtractionProgress, Idea, EXTRACTION_PROGRESS,
 };
 use crate::shared::imports::{is_import_conversation, is_no_model_conversation};
+use crate::shared::i18n::t;
 use crate::shared::labels::label_color;
+use crate::shared::notes::{quality_score, quality_tip};
+use crate::shared::notice::warn;
 use crate::shared::recall::recall_sentences;
 use crate::shared::similarity::{mark_words, repeated_sentences};
 use crate::shared::views::{
@@ -1013,6 +1019,10 @@ fn Reply(text: String, digest: Option<String>, stance: Option<&'static str>) -> 
 }
 
 /// An idea's file: everything supporting it, and how it has changed.
+///
+/// A main idea has no quotes to show, so its file is a different page (see
+/// `MainIdeaFile`) whose sparks and parents are links to other ideas' files. Those
+/// open in place, and Back walks the way you came before it closes the file.
 #[component]
 pub fn IdeaFile(
     idea_id: i64,
@@ -1020,6 +1030,38 @@ pub fn IdeaFile(
     /// the transcript can go straight to those words and flash them, rather
     /// than opening at the top and leaving them to be found.
     on_open_conversation: Callback<(i64, Option<i64>)>,
+    on_close: Callback<()>,
+) -> impl IntoView {
+    let shown = RwSignal::new(idea_id);
+    let trail = RwSignal::new(Vec::<i64>::new());
+    let go = Callback::new(move |next: i64| {
+        trail.update(|t| t.push(shown.get_untracked()));
+        shown.set(next);
+    });
+    let back = Callback::new(move |()| match trail.try_update(Vec::pop).flatten() {
+        Some(previous) => shown.set(previous),
+        None => on_close.run(()),
+    });
+    view! {
+        {move || {
+            let id = shown.get();
+            view! {
+                <IdeaFileBody
+                    idea_id=id
+                    on_open_conversation=on_open_conversation
+                    on_open_idea=go
+                    on_close=back
+                />
+            }
+        }}
+    }
+}
+
+#[component]
+fn IdeaFileBody(
+    idea_id: i64,
+    on_open_conversation: Callback<(i64, Option<i64>)>,
+    on_open_idea: Callback<i64>,
     on_close: Callback<()>,
 ) -> impl IntoView {
     let view_ = RwSignal::new(None::<IdeaView>);
@@ -1061,7 +1103,49 @@ pub fn IdeaFile(
         });
     });
 
+    // Every idea, asked for only when this one might be a main idea: one read
+    // out of a conversation always has a quote, and a main idea never does.
+    let all = RwSignal::new(Vec::<Idea>::new());
+    let asked = RwSignal::new(false);
+    let load_all = move || {
+        leptos::task::spawn_local(async move {
+            if let Ok(list) = list_ideas(None).await {
+                let _ = all.try_set(list);
+            }
+        });
+    };
+    Effect::new(move |_| {
+        let bare = view_.with(|v| v.as_ref().is_some_and(|v| v.evidence.is_empty()))
+            || error.with(Option::is_some);
+        if bare && !asked.get_untracked() {
+            asked.set(true);
+            load_all();
+        }
+    });
+    let is_main = Memo::new(move |_| all.with(|l| l.iter().any(|i| i.id == idea_id && i.kind == "main")));
+    // Putting ideas under it and taking them away both announce themselves.
+    on_ideas_changed(move || {
+        // The event can arrive as the file is being swapped for another.
+        if is_main.try_get_untracked() == Some(true) {
+            load_all();
+        }
+    });
+
     view! {
+        {move || {
+            if is_main.get() {
+                return view! {
+                    <MainIdeaFile
+                        idea_id=idea_id
+                        all=all
+                        reload=Callback::new(move |()| load_all())
+                        on_open_idea=on_open_idea
+                        on_close=on_close
+                    />
+                }
+                .into_any();
+            }
+            view! {
         <div class="pane-inner">
             <header class="head">
                 <button class="btn" on:click=move |_| on_close.run(())>"← Back"</button>
@@ -1213,6 +1297,254 @@ pub fn IdeaFile(
                 .into_any()
             }}
         </div>
+            }
+            .into_any()
+        }}
+    }
+}
+
+/// Which list a main idea's picker offers.
+#[derive(Clone, Copy, PartialEq)]
+enum Pick {
+    /// Main ideas this one could sit under.
+    Parent,
+    /// Ideas that could become sparks of this one.
+    Spark,
+}
+
+/// One row of a main idea's sparks or parents: the idea, as a link to its own
+/// file, and a button that takes it out of the relation.
+fn relation_rows(
+    list: Vec<IdeaRef>,
+    open: Callback<i64>,
+    detach_one: impl Fn(i64) + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    view! {
+        <ul class="hy-rel">
+            {list
+                .into_iter()
+                .map(|r| {
+                    let id = r.id;
+                    view! {
+                        <li>
+                            <button type="button" class="hy-link" on:click=move |_| open.run(id)>
+                                {r.title}
+                            </button>
+                            <button type="button" class="btn" on:click=move |_| detach_one(id)>
+                                {move || t("main_idea_file_detach")}
+                            </button>
+                        </li>
+                    }
+                })
+                .collect_view()}
+        </ul>
+    }
+}
+
+/// A main idea's file. It has no quote and no evidence, only a claim, a rating,
+/// the ideas that sparked it and the larger ones it is part of; each of those is
+/// a link to that idea's own file, and each can be taken apart or added to here.
+#[component]
+fn MainIdeaFile(
+    idea_id: i64,
+    /// Every idea, so its relatives can be named.
+    all: RwSignal<Vec<Idea>>,
+    /// Read `all` again after a change made in a window.
+    reload: Callback<()>,
+    on_open_idea: Callback<i64>,
+    on_close: Callback<()>,
+) -> impl IntoView {
+    let me = Memo::new(move |_| all.with(|l| l.iter().find(|i| i.id == idea_id).cloned()));
+    let relatives = Memo::new(move |_| {
+        all.with(|l| {
+            let forest = Forest::of(l);
+            (refs_for(forest.kids(idea_id), l), refs_for(forest.parents(idea_id), l))
+        })
+    });
+    let picking = RwSignal::new(None::<Pick>);
+    let editing = RwSignal::new(false);
+    let rating = RwSignal::new(false);
+
+    let rate = move |_| {
+        if rating.get_untracked() {
+            return;
+        }
+        rating.set(true);
+        leptos::task::spawn_local(async move {
+            match rate_idea(idea_id).await {
+                Ok(()) => {
+                    reload.try_run(());
+                }
+                Err(e) => warn(e),
+            }
+            let _ = rating.try_set(false);
+        });
+    };
+
+    view! {
+        <div class="pane-inner hy-file">
+            <header class="head">
+                <button class="btn" on:click=move |_| on_close.run(())>{move || t("back")}</button>
+                <button class="btn" on:click=move |_| editing.set(true)>
+                    {move || t("ideas_tree_edit_claim")}
+                </button>
+            </header>
+
+            {move || {
+                me.get()
+                    .map(|idea| {
+                        let you = idea.made_by == "person";
+                        let name = crate::shared::hierarchy::idea_title(&idea);
+                        let claim_apart = idea.title.trim() != idea.claim.trim()
+                            && !idea.title.trim().is_empty();
+                        let quality = idea.quality;
+                        let why = idea.quality_why.clone();
+                        view! {
+                            <h2 class="deep-claim">
+                                <span class="hy-ring" aria-hidden="true"></span>
+                                {name}
+                            </h2>
+                            <p class=if you { "hy-by you" } else { "hy-by" }>
+                                {move || {
+                                    if you { t("main_idea_file_made_you") } else { t("main_idea_file_made_model") }
+                                }}
+                            </p>
+                            {claim_apart
+                                .then(|| view! {
+                                    <section class="hy-sec">
+                                        <h3 class="hy-label">{move || t("main_idea_file_claim")}</h3>
+                                        <p class="hy-claim">{idea.claim.clone()}</p>
+                                    </section>
+                                })}
+                            <section class="hy-sec">
+                                <h3 class="hy-label">{move || t("main_idea_file_rating")}</h3>
+                                {match quality {
+                                    Some(q) => {
+                                        let tip = quality_tip(q, &why, &t("notes_rate_strong"));
+                                        view! {
+                                            <p class="hy-rating">
+                                                {is_strong(Some(q))
+                                                    .then(|| view! {
+                                                        <span class="hy-star" data-tip=tip.clone()>"★"</span>
+                                                    })}
+                                                <strong>{quality_score(q)}</strong>
+                                                {(!why.trim().is_empty())
+                                                    .then(|| view! { <span class="hy-why">{why.clone()}</span> })}
+                                            </p>
+                                        }
+                                            .into_any()
+                                    }
+                                    None => view! {
+                                        <p class="muted">{move || t("main_idea_file_unrated")}</p>
+                                    }
+                                        .into_any(),
+                                }}
+                                <button
+                                    type="button"
+                                    class="btn"
+                                    disabled=move || rating.get()
+                                    on:click=rate
+                                >
+                                    {move || t("main_idea_file_rate")}
+                                </button>
+                            </section>
+                        }
+                    })
+            }}
+
+            <section class="hy-sec">
+                <h3 class="hy-label">{move || t("main_idea_file_sparks")}</h3>
+                {move || {
+                    let (sparks, _) = relatives.get();
+                    if sparks.is_empty() {
+                        view! { <p class="muted">{t("main_idea_file_sparks_none")}</p> }.into_any()
+                    } else {
+                        relation_rows(sparks, on_open_idea, move |child| detach(idea_id, child)).into_any()
+                    }
+                }}
+                <button type="button" class="btn" on:click=move |_| picking.set(Some(Pick::Spark))>
+                    {move || t("main_idea_file_add_spark")}
+                </button>
+            </section>
+
+            <section class="hy-sec">
+                <h3 class="hy-label">{move || t("main_idea_file_parents")}</h3>
+                {move || {
+                    let (_, parents) = relatives.get();
+                    if parents.is_empty() {
+                        view! { <p class="muted">{t("main_idea_file_parents_none")}</p> }.into_any()
+                    } else {
+                        relation_rows(parents, on_open_idea, move |parent| detach(parent, idea_id)).into_any()
+                    }
+                }}
+                <button type="button" class="btn" on:click=move |_| picking.set(Some(Pick::Parent))>
+                    {move || t("main_idea_file_add_under")}
+                </button>
+            </section>
+        </div>
+
+        {move || {
+            picking
+                .get()
+                .map(|which| {
+                    let close = Callback::new(move |()| picking.set(None));
+                    match which {
+                        Pick::Parent => {
+                            let choices = all.with_untracked(|l| parent_choices(l, idea_id));
+                            view! {
+                                <IdeaPicker
+                                    title="main_idea_pick_parent"
+                                    choices=choices
+                                    depth=1
+                                    on_pick=Callback::new(move |parent: i64| {
+                                        picking.set(None);
+                                        attach(parent, idea_id);
+                                    })
+                                    on_close=close
+                                />
+                            }
+                                .into_any()
+                        }
+                        Pick::Spark => {
+                            let choices = all.with_untracked(|l| spark_choices(l, idea_id));
+                            view! {
+                                <IdeaPicker
+                                    title="main_idea_pick_spark"
+                                    choices=choices
+                                    depth=1
+                                    on_pick=Callback::new(move |child: i64| {
+                                        picking.set(None);
+                                        attach(idea_id, child);
+                                    })
+                                    on_close=close
+                                />
+                            }
+                                .into_any()
+                        }
+                    }
+                })
+        }}
+
+        {move || {
+            editing
+                .get()
+                .then(|| me.get_untracked())
+                .flatten()
+                .map(|idea| {
+                    view! {
+                        <EditClaimSheet
+                            idea_id=idea_id
+                            title=idea.title.clone()
+                            claim=idea.claim.clone()
+                            depth=1
+                            on_close=Callback::new(move |()| {
+                                editing.set(false);
+                                reload.run(());
+                            })
+                        />
+                    }
+                })
+        }}
     }
 }
 

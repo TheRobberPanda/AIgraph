@@ -119,12 +119,16 @@ that no longer exists).
 
 Respect each stage's invariant:
 
-- `chat/` — user conversation, provably unsteered (see `tests/chat_purity.rs`)
+- `chat/` — user conversation, unsteered unless the person switches on recall or
+  attached notes (see `tests/chat_purity.rs` and invariant 1 in the vault)
 - `session/` — boundary detection and archiving (nothing is lost)
 - `extract/` — transcript -> proposed ideas -> verified (no unverified quote)
 - `reconcile/` — new idea or change to an existing one (under-merge, never over-merge)
 - `embed/` — local vectors for shortlisting and layout (never leaves the machine)
 - `store/` — SQLite, plus markdown the user owns (no lock-in)
+- `hierarchy/` — main ideas: curated syntheses with no quote, only sparks (the ideas
+  that point at them), linked into a reverse tree (`idea_links`). Never reconciled,
+  merged or archived by a re-read; the model proposes, the person accepts.
 - `notes/` — the notebook, now the app's home screen: pages the user writes. The
   model's words are marked `<span class="ai">` and only ever inserted, never
   written over the user's. A conversation becomes a note once (`sync_session_notes`)

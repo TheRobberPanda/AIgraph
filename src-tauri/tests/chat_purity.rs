@@ -3,18 +3,19 @@
 //! from extraction — only fixed, unconditional strings, identical for every
 //! conversation and every provider.
 //!
-//! Recall is the one deliberate exception, and it is off unless someone turns
-//! it on. The test below pins that: nothing user-derived reaches the payload
-//! until `set_recall` is called, and when it is, only titles and the claims
-//! that say what those ideas mean.
+//! Recall and attached notes are the two deliberate exceptions, and both are off
+//! unless someone turns them on. The tests below pin that: nothing user-derived
+//! reaches the payload until `set_recall` or `set_notes` is called; when one
+//! is, the system prompt gains only a fixed paragraph, the pages or ideas ride on
+//! the latest message alone, and none of it is ever stored, journaled or filed.
 //!
 //! If you are here because this test failed, the chat payload gained something
-//! beyond the user's words and that one constant string. That may be
-//! intentional, but it is a product decision, not a refactor — change the
-//! README and the pitch before you change this test.
+//! beyond the user's words and those fixed strings. That may be intentional, but
+//! it is a product decision, not a refactor — change the README and the pitch
+//! before you change this test.
 
-use aigraph_lib::chat::style::NAVIGATION;
-use aigraph_lib::chat::Conversation;
+use aigraph_lib::chat::style::{NAVIGATION, NOTES, NOTES_ATTACHED};
+use aigraph_lib::chat::{ChatNote, Conversation};
 
 const FORBIDDEN: &[&str] =
     &["tools", "tool_choice", "instructions", "context", "persona", "extract", "idea"];
@@ -127,4 +128,143 @@ fn recall_adds_nothing_until_it_is_asked_for() {
     assert!(said.contains("[7] Entitlement as the source of gratitude"));
     assert!(said.contains("claim: Feeling owed follows from entitlement"));
     assert_eq!(on.messages()[0].content, "ownership is a debt", "nothing attached is stored");
+}
+
+fn kings() -> Vec<ChatNote> {
+    vec![
+        ChatNote {
+            title: "Kings".into(),
+            text: "A crown outlives whoever wears it, which is why the tailor was never forgiven."
+                .into(),
+        },
+        ChatNote { title: "Bread".into(), text: "The price of bread is a prayer.".into() },
+    ]
+}
+
+/// Notes are opt-in. With none attached the request is the one it always was:
+/// the same bytes, with nothing of the notebook in them.
+#[test]
+fn no_notes_attached_changes_nothing() {
+    let build = |touch: bool| {
+        let mut c = Conversation::new("llama3.2");
+        c.push_user("what are these about?");
+        if touch {
+            c.set_notes(kings());
+            c.set_notes(Vec::new());
+        }
+        serde_json::to_string(&c.to_request()).unwrap()
+    };
+    let untouched = build(false);
+    assert_eq!(build(true), untouched, "attaching and then detaching leaves no trace");
+    assert!(!untouched.contains("[notes]"));
+    assert!(!untouched.contains("notebook"));
+}
+
+/// Switched on, the system prompt gains one fixed paragraph and the pages travel
+/// with the latest message only. The payload keeps its four fields.
+#[test]
+fn attached_notes_add_a_fixed_paragraph_and_ride_on_the_latest_message() {
+    let mut quiet = Conversation::new("llama3.2");
+    quiet.push_user("first");
+    quiet.push_assistant("reply");
+    quiet.push_user("what are these about?");
+    let before = serde_json::to_value(quiet.to_request()).unwrap();
+    let sys_before = before["system"].as_str().unwrap().to_string();
+
+    let mut c = quiet.clone();
+    c.set_notes(kings());
+    let json = serde_json::to_value(c.to_request()).unwrap();
+
+    let mut keys: Vec<_> = json.as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, vec!["messages", "model", "reasoning", "system"]);
+
+    let sys = json["system"].as_str().unwrap();
+    assert!(
+        sys.starts_with(&sys_before),
+        "notes are appended to the system prompt, never woven in"
+    );
+    assert_eq!(&sys[sys_before.len()..], NOTES, "and what is appended is the one fixed paragraph");
+    for page in ["crown", "tailor", "bread", "Kings", "Bread"] {
+        assert!(!sys.contains(page), "the system prompt took {page:?} from a note");
+    }
+
+    let messages = json["messages"].as_array().unwrap();
+    assert_eq!(messages[0]["content"], "first");
+    assert_eq!(messages[1]["content"], "reply");
+    let last = messages[2]["content"].as_str().unwrap();
+    assert!(last.starts_with("what are these about?"), "the person's words go first, untouched");
+    assert!(last.contains(NOTES_ATTACHED));
+    assert!(last.contains("# Kings\nA crown outlives whoever wears it"));
+    assert!(last.contains("# Bread\nThe price of bread is a prayer."));
+    for earlier in &messages[..2] {
+        assert!(!earlier["content"].as_str().unwrap().contains("[notes]"));
+    }
+}
+
+/// The pages are read afresh for each message: what was attached last time does
+/// not linger, and an edited note arrives as edited.
+#[test]
+fn attached_notes_are_re_read_for_every_message() {
+    let mut c = Conversation::new("m");
+    c.push_user("one");
+    c.set_notes(kings());
+    assert!(c.to_request().messages[0].content.contains("never forgiven"));
+
+    let mut edited = kings();
+    edited[0].text = "The crown was never the point; the dark was.".into();
+    c.set_notes(edited);
+    let said = c.to_request().messages[0].content.clone();
+    assert!(said.contains("the dark was"));
+    assert!(!said.contains("never forgiven"), "the old wording is gone");
+}
+
+/// Nothing attached is ever part of the record: not the turns, not the journal
+/// the live conversation is saved to, not the transcript that is filed, and not
+/// the markdown copy beside the database.
+#[test]
+fn nothing_attached_reaches_what_is_stored_journaled_or_archived() {
+    let mut c = Conversation::new("m");
+    c.push_user("what are these about?");
+    c.set_notes(kings());
+    let sent = c.to_request();
+    assert!(sent.messages[0].content.contains("never forgiven"), "it was sent");
+    c.push_assistant("They circle who is blamed for what a crown does.");
+
+    let secret = |text: &str| text.contains("[notes]") || text.contains("never forgiven");
+
+    assert!(c.messages().iter().all(|m| !secret(&m.content)), "the turns");
+    assert!(!secret(&c.to_transcript()), "the transcript");
+
+    let live = aigraph_lib::journal::Live { messages: c.messages().to_vec(), ..Default::default() };
+    assert!(!secret(&serde_json::to_string(&live).unwrap()), "the journal");
+
+    let dir = std::env::temp_dir().join(format!("aigraph-purity-notes-{}", std::process::id()));
+    let db = std::env::temp_dir().join(format!("aigraph-purity-db-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&db);
+    let mut store = aigraph_lib::store::Store::open(&db.join("aigraph.db")).unwrap();
+    store.archive_session(&c.render(), "m", chrono::Utc::now(), Some(&dir)).unwrap();
+    aigraph_lib::journal::save_readable(&dir, &live).unwrap();
+    let mut files = Vec::new();
+    read_all(&dir, &mut files);
+    assert!(files.len() >= 2, "the archive and the readable copy both wrote something");
+    for text in files {
+        assert!(!secret(&text), "a file on disk: {text}");
+    }
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&db);
+}
+
+/// The text of every file under `dir`.
+fn read_all(dir: &std::path::Path, out: &mut Vec<String>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            read_all(&path, out);
+        } else {
+            out.push(std::fs::read_to_string(path).unwrap());
+        }
+    }
 }

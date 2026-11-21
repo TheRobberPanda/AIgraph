@@ -46,8 +46,21 @@ pub struct NoteSummary {
     pub preview: String,
     pub source_session_id: Option<i64>,
     pub quality: Option<f64>,
+    /// The sentence the rating came with. Empty until rated.
+    pub quality_why: String,
     pub words: usize,
     pub archived: bool,
+    pub updated_at: String,
+}
+
+/// A note read for a model: its plain text, and the `updated_at` that text was
+/// current at, so a rating made from it can say what it was made from.
+#[derive(Debug, Clone)]
+pub struct NoteText {
+    pub id: i64,
+    pub title: String,
+    pub text: String,
+    pub words: usize,
     pub updated_at: String,
 }
 
@@ -56,7 +69,7 @@ const GET_NOTE: &str = "SELECT id, folder_id, title, body, source_session_id, qu
                         FROM notes WHERE id = ?1";
 
 const SUMMARY_COLUMNS: &str = "id, folder_id, title, body, source_session_id, quality, archived,
-                               updated_at";
+                               updated_at, quality_why";
 
 fn note_from_row(r: &Row) -> rusqlite::Result<Note> {
     Ok(Note {
@@ -84,9 +97,23 @@ fn summary_from_row(r: &Row) -> rusqlite::Result<NoteSummary> {
         preview,
         source_session_id: r.get(4)?,
         quality: r.get(5)?,
+        quality_why: r.get(8)?,
         words,
         archived: r.get::<_, i64>(6)? != 0,
         updated_at: r.get(7)?,
+    })
+}
+
+/// Reads `id, title, body, updated_at`.
+fn text_from_row(r: &Row) -> rusqlite::Result<NoteText> {
+    let body: String = r.get(2)?;
+    let text = notes::to_plain(&body);
+    Ok(NoteText {
+        id: r.get(0)?,
+        title: r.get(1)?,
+        words: text.split_whitespace().count(),
+        text,
+        updated_at: r.get(3)?,
     })
 }
 
@@ -140,10 +167,105 @@ impl Store {
     }
 
     fn note_summary(&self, id: i64) -> Result<NoteSummary> {
+        self.note_summary_opt(id)?.ok_or_else(|| missing(id))
+    }
+
+    fn note_summary_opt(&self, id: i64) -> Result<Option<NoteSummary>> {
         let mut stmt = self
             .conn
             .prepare_cached(&format!("SELECT {SUMMARY_COLUMNS} FROM notes WHERE id = ?1"))?;
-        stmt.query_row([id], summary_from_row).optional()?.ok_or_else(|| missing(id))
+        Ok(stmt.query_row([id], summary_from_row).optional()?)
+    }
+
+    /// The list rows of these notes, in the order given. An id with no note, or
+    /// given twice, is left out: this is for a selection that may be stale.
+    pub fn note_summaries(&self, ids: &[i64]) -> Result<Vec<NoteSummary>> {
+        let mut out: Vec<NoteSummary> = Vec::new();
+        for &id in ids {
+            if out.iter().all(|n| n.id != id) {
+                out.extend(self.note_summary_opt(id)?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The plain text of these notes, in the order given, each once. A note
+    /// that is gone is left out. Archived ones are read too: the person chose
+    /// them.
+    pub fn note_texts(&self, ids: &[i64]) -> Result<Vec<NoteText>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT id, title, body, updated_at FROM notes WHERE id = ?1")?;
+        let mut out: Vec<NoteText> = Vec::new();
+        for &id in ids {
+            if out.iter().all(|n| n.id != id) {
+                out.extend(stmt.query_row([id], text_from_row).optional()?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The plain text of the newest-edited notes that say something, set aside
+    /// ones excluded. `None` means every folder.
+    pub fn recent_note_texts(&self, folder: Option<i64>, limit: usize) -> Result<Vec<NoteText>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, title, body, updated_at FROM notes
+             WHERE (?1 IS NULL OR folder_id = ?1) AND archived = 0
+             ORDER BY updated_at DESC, id DESC",
+        )?;
+        let mut rows = stmt.query(params![folder])?;
+        let mut out = Vec::new();
+        while out.len() < limit {
+            let Some(row) = rows.next()? else { break };
+            let note = text_from_row(row)?;
+            if !note.text.trim().is_empty() {
+                out.push(note);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Notes worth rating: not set aside, long enough to judge, and either never
+    /// rated or edited since they were. Newest edit first, at most `limit`.
+    pub fn rate_candidates(&self, folder: Option<i64>, limit: usize) -> Result<Vec<NoteText>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, title, body, updated_at FROM notes
+             WHERE (?1 IS NULL OR folder_id = ?1) AND archived = 0
+               AND (quality IS NULL OR quality_rated_at IS NULL OR updated_at > quality_rated_at)
+             ORDER BY updated_at DESC, id DESC",
+        )?;
+        let mut rows = stmt.query(params![folder])?;
+        let mut out = Vec::new();
+        while out.len() < limit {
+            let Some(row) = rows.next()? else { break };
+            let note = text_from_row(row)?;
+            if note.words >= notes::rating::MIN_WORDS {
+                out.push(note);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Write a rating. `rated_at` is the `updated_at` of the text it was made
+    /// from, which may be older than the note's by now if it was edited while
+    /// the model was thinking: that note then comes up for rating again.
+    ///
+    /// Not an edit, so the note does not move in the list.
+    pub fn set_note_quality(
+        &mut self,
+        id: i64,
+        quality: f64,
+        why: &str,
+        rated_at: &str,
+    ) -> Result<NoteSummary> {
+        let changed = self.conn.execute(
+            "UPDATE notes SET quality = ?2, quality_why = ?3, quality_rated_at = ?4 WHERE id = ?1",
+            params![id, quality.clamp(0.0, 1.0), why.trim(), rated_at],
+        )?;
+        if changed == 0 {
+            return Err(missing(id));
+        }
+        self.note_summary(id)
     }
 
     /// A new, empty note. A folder that is gone lands in Root, as it does when
@@ -1388,5 +1510,176 @@ mod tests {
         let rows: i64 =
             store.conn.query_row("SELECT COUNT(*) FROM trash", [], |r| r.get(0)).unwrap();
         assert_eq!(rows, 2);
+    }
+
+    /// A note of `words` words in Root, titled `title`.
+    fn page(store: &mut Store, title: &str, words: usize) -> i64 {
+        let n = store.create_note(None).unwrap();
+        let body = format!("<p>{}</p>", vec!["word"; words].join(" "));
+        store.save_note(n.id, title, &body, None).unwrap();
+        n.id
+    }
+
+    fn candidate_ids(store: &Store, folder: Option<i64>) -> Vec<i64> {
+        store.rate_candidates(folder, 100).unwrap().into_iter().map(|n| n.id).collect()
+    }
+
+    #[test]
+    fn only_unrated_notes_long_enough_and_not_set_aside_are_up_for_rating() {
+        let mut store = Store::open_in_memory().unwrap();
+        let long = page(&mut store, "long", notes::rating::MIN_WORDS);
+        let short = page(&mut store, "short", notes::rating::MIN_WORDS - 1);
+        let aside = page(&mut store, "aside", 40);
+        store.archive_note(aside, true).unwrap();
+        let blank = store.create_note(None).unwrap().id;
+
+        let got = candidate_ids(&store, None);
+        assert_eq!(got, vec![long], "20 words is enough, 19 is not, and set aside or blank never");
+        assert!(![short, aside, blank].iter().any(|id| got.contains(id)));
+    }
+
+    #[test]
+    fn a_rated_note_waits_until_it_is_edited() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = page(&mut store, "kings", 30);
+        set_updated(&store, id, "2026-01-01T00:00:00+00:00");
+
+        let text = store.note_texts(&[id]).unwrap().remove(0);
+        assert_eq!(text.updated_at, "2026-01-01T00:00:00+00:00");
+        let summary =
+            store.set_note_quality(id, 0.7, " Names a claim. ", &text.updated_at).unwrap();
+        assert_eq!(summary.quality, Some(0.7));
+        assert_eq!(summary.quality_why, "Names a claim.");
+        assert_eq!(summary.updated_at, "2026-01-01T00:00:00+00:00", "rating is not an edit");
+        assert!(candidate_ids(&store, None).is_empty(), "rated, so not asked again");
+
+        // Edited since: the note's own stamp moves past the one it was rated at.
+        set_updated(&store, id, "2026-02-01T00:00:00+00:00");
+        assert_eq!(candidate_ids(&store, None), vec![id]);
+        assert_eq!(
+            store.get_note(id).unwrap().quality,
+            Some(0.7),
+            "the old rating stands until replaced"
+        );
+    }
+
+    #[test]
+    fn a_rating_made_from_text_that_was_edited_while_the_model_read_it_comes_up_again() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = page(&mut store, "kings", 30);
+        set_updated(&store, id, "2026-03-01T00:00:00+00:00");
+
+        // Rated from the text as it was at an earlier stamp.
+        store.set_note_quality(id, 0.5, "Fine.", "2026-02-28T00:00:00+00:00").unwrap();
+        assert_eq!(candidate_ids(&store, None), vec![id]);
+    }
+
+    #[test]
+    fn a_rating_with_no_stamp_is_asked_for_again() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = page(&mut store, "kings", 30);
+        // Rated by something that did not record when.
+        store.conn.execute("UPDATE notes SET quality = 0.9 WHERE id = ?1", [id]).unwrap();
+        assert_eq!(candidate_ids(&store, None), vec![id]);
+    }
+
+    #[test]
+    fn a_quality_is_kept_between_zero_and_one_and_a_missing_note_is_an_error() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = page(&mut store, "kings", 30);
+        assert_eq!(store.set_note_quality(id, 3.0, "", "t").unwrap().quality, Some(1.0));
+        assert_eq!(store.set_note_quality(id, -1.0, "", "t").unwrap().quality, Some(0.0));
+        assert!(store.set_note_quality(9_999, 0.5, "x", "t").is_err());
+    }
+
+    #[test]
+    fn rating_selection_is_capped_newest_first_and_can_be_scoped_to_a_folder() {
+        let mut store = Store::open_in_memory().unwrap();
+        let folder = store.create_folder("Ideas").unwrap();
+        let mut ids = Vec::new();
+        for i in 0..45 {
+            let id = page(&mut store, &format!("n{i}"), 25);
+            set_updated(&store, id, &format!("2026-01-{:02}T00:00:00+00:00", i % 28 + 1));
+            ids.push(id);
+        }
+        store.move_note(ids[3], folder).unwrap();
+
+        let capped = store.rate_candidates(None, notes::rating::PER_CALL).unwrap();
+        assert_eq!(capped.len(), notes::rating::PER_CALL);
+        assert!(capped.windows(2).all(|w| w[0].updated_at >= w[1].updated_at), "newest edit first");
+
+        let scoped = store.rate_candidates(Some(folder), 100).unwrap();
+        assert_eq!(scoped.iter().map(|n| n.id).collect::<Vec<_>>(), vec![ids[3]]);
+    }
+
+    #[test]
+    fn notes_are_read_as_plain_text_in_the_order_asked_once_each() {
+        let mut store = Store::open_in_memory().unwrap();
+        let a = store.create_note(None).unwrap().id;
+        store
+            .save_note(a, "Kings", "<h2>Heading</h2><p>A <em>king</em> is a story.</p>", None)
+            .unwrap();
+        let b = page(&mut store, "Bread", 3);
+        store.archive_note(b, true).unwrap();
+
+        let got = store.note_texts(&[b, 9_999, a, b]).unwrap();
+        assert_eq!(got.iter().map(|n| n.id).collect::<Vec<_>>(), vec![b, a]);
+        assert_eq!(got[1].title, "Kings");
+        assert_eq!(got[1].text, "Heading\n\nA king is a story.");
+        assert_eq!(got[1].words, 6);
+        assert_eq!(got[0].words, 3, "a set aside note is still read when asked for by name");
+    }
+
+    #[test]
+    fn recent_note_texts_skips_blank_and_set_aside_pages_and_stops_at_the_limit() {
+        let mut store = Store::open_in_memory().unwrap();
+        let folder = store.create_folder("Ideas").unwrap();
+        let old = page(&mut store, "old", 5);
+        let mid = page(&mut store, "mid", 5);
+        let new = page(&mut store, "new", 5);
+        let aside = page(&mut store, "aside", 5);
+        let _blank = store.create_note(None).unwrap();
+        store.archive_note(aside, true).unwrap();
+        store.move_note(mid, folder).unwrap();
+        for (id, day) in [(old, 1), (mid, 2), (new, 3), (aside, 4)] {
+            set_updated(&store, id, &format!("2026-01-0{day}T00:00:00+00:00"));
+        }
+
+        let all: Vec<i64> =
+            store.recent_note_texts(None, 10).unwrap().into_iter().map(|n| n.id).collect();
+        assert_eq!(all, vec![new, mid, old]);
+        assert_eq!(store.recent_note_texts(None, 2).unwrap().len(), 2);
+        let scoped: Vec<i64> =
+            store.recent_note_texts(Some(folder), 10).unwrap().into_iter().map(|n| n.id).collect();
+        assert_eq!(scoped, vec![mid]);
+    }
+
+    #[test]
+    fn note_summaries_follow_the_order_asked_and_skip_what_is_gone() {
+        let mut store = Store::open_in_memory().unwrap();
+        let a = page(&mut store, "a", 3);
+        let b = page(&mut store, "b", 3);
+        store.set_note_quality(b, 0.4, "Thin.", "t").unwrap();
+
+        let got = store.note_summaries(&[b, 9_999, a, b]).unwrap();
+        assert_eq!(got.iter().map(|n| n.id).collect::<Vec<_>>(), vec![b, a]);
+        assert_eq!(got[0].quality_why, "Thin.");
+        assert_eq!(got[1].quality_why, "");
+    }
+
+    #[test]
+    fn a_note_from_the_bin_keeps_its_rating_and_its_stamp() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = page(&mut store, "kings", 30);
+        let stamp = store.note_texts(&[id]).unwrap().remove(0).updated_at;
+        store.set_note_quality(id, 0.8, "Clear.", &stamp).unwrap();
+
+        store.trash_note(id, None).unwrap();
+        let bin = store.trash_list().unwrap();
+        store.trash_restore(bin[0].id, None).unwrap();
+
+        let back = store.get_note(id).unwrap();
+        assert_eq!((back.quality, back.quality_why.as_str()), (Some(0.8), "Clear."));
+        assert!(candidate_ids(&store, None).is_empty(), "restored, still rated, not asked again");
     }
 }

@@ -15,9 +15,11 @@ pub struct Message {
 
 /// The complete outgoing chat payload.
 ///
-/// No `tools` field, no `instructions` field, no retrieved context. `system` is
-/// the one deliberate exception — see `chat::style` — and it is always the
-/// same fixed string, never built from the user's words or from extraction.
+/// No `tools` field and no `instructions` field. `system` is the one deliberate
+/// slot — see `chat::style` — and it is only ever built from fixed constants
+/// chosen by the person's settings, never from the user's words or from
+/// extraction. What recall or attached notes add rides on the latest message,
+/// not here.
 #[derive(Debug, Clone, Serialize)]
 pub struct ChatRequest {
     pub model: String,

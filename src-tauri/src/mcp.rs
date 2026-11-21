@@ -220,7 +220,11 @@ fn call(store: &mut Store, dir: &Path, name: &str, args: &Value) -> Result<Value
                         })
                 })
                 .take(limit)
-                .map(|i| json!({ "id": i.id, "title": i.title, "claim": i.claim, "tag": i.tag }))
+                // `kind` tells a main idea (a synthesis with no quote behind it)
+                // from an idea read out of a conversation.
+                .map(|i| {
+                    json!({ "id": i.id, "title": i.title, "claim": i.claim, "tag": i.tag, "kind": i.kind })
+                })
                 .collect();
             json!(hits)
         }

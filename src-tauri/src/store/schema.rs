@@ -89,8 +89,41 @@ CREATE TABLE IF NOT EXISTS ideas (
     engine_version INTEGER NOT NULL DEFAULT 0,
     -- Set when this idea was folded into another. The row stays, so the merge
     -- can be undone.
-    merged_into INTEGER
+    merged_into INTEGER,
+    -- 'extracted' is an idea read out of a conversation: it stands on evidence.
+    -- 'main' is a synthesis the person (or the model, once the person accepted
+    -- it) made out of other ideas: it has no quote and no evidence, only the
+    -- ideas that sparked it (`idea_links`). Everything that treats an idea with
+    -- no evidence as dead or as a candidate must skip 'main'.
+    kind       TEXT NOT NULL DEFAULT 'extracted',
+    -- Who wrote it: 'model' for anything extracted, and for a main idea the
+    -- model proposed and the person accepted; 'person' for one they wrote.
+    made_by    TEXT NOT NULL DEFAULT 'model',
+    -- Where a main idea is filed. An extracted idea follows its conversations
+    -- instead, so this stays null for it.
+    folder_id  INTEGER,
+    -- The model's opinion of the idea, 0..1, with one sentence of why. Null
+    -- until rated. `quality_rated_at` is the idea's `updated_at` as it stood
+    -- when the rating was made, so a later `updated_at` means it changed since.
+    quality    REAL,
+    quality_why TEXT NOT NULL DEFAULT '',
+    quality_rated_at TEXT
 );
+
+-- A main idea held over the ideas that sparked it. A graph rather than a
+-- tree: an idea may sit under several main ideas, and a main idea may itself
+-- spark a higher one. `parent_id` is always a main idea; `link_ideas` refuses
+-- a cycle. Deleting either end removes the link (the bin keeps it).
+CREATE TABLE IF NOT EXISTS idea_links (
+    child_id   INTEGER NOT NULL REFERENCES ideas(id) ON DELETE CASCADE,
+    parent_id  INTEGER NOT NULL REFERENCES ideas(id) ON DELETE CASCADE,
+    -- Who drew the link: 'person' or 'model' (a grouping the person accepted).
+    made_by    TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (child_id, parent_id),
+    CHECK (child_id <> parent_id)
+);
+CREATE INDEX IF NOT EXISTS idx_idea_links_parent ON idea_links(parent_id);
 
 -- One verified quote supporting an idea. `start_byte`/`end_byte` are relative to
 -- turns.text, not to the transcript; combine via session::transcript::absolute.
@@ -365,10 +398,13 @@ CREATE TABLE IF NOT EXISTS notes (
     title             TEXT NOT NULL DEFAULT '',
     body              TEXT NOT NULL DEFAULT '',
     source_session_id INTEGER REFERENCES sessions(id) ON DELETE SET NULL,
-    -- 0..1, written by a later feature. Null until the note has been rated, so
-    -- "not rated" and "rated badly" are not the same thing.
+    -- 0..1, written by `rate_note` / `rate_notes`. Null until the note has been
+    -- rated, so "not rated" and "rated badly" are not the same thing.
     quality           REAL,
     quality_why       TEXT NOT NULL DEFAULT '',
+    -- The note's `updated_at` as it stood when the rating was made. A later
+    -- `updated_at` means the note was edited since, and wants rating again.
+    quality_rated_at  TEXT,
     -- Put out of the way without being thrown away.
     archived          INTEGER NOT NULL DEFAULT 0,
     created_at        TEXT NOT NULL,
@@ -546,6 +582,32 @@ pub fn migrate(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
         // merge can be undone.
         conn.execute_batch("ALTER TABLE ideas ADD COLUMN merged_into INTEGER;")?;
     }
+    // The idea hierarchy: a main idea is an `ideas` row of its own kind, held
+    // over the ideas that sparked it. Every existing row is an extracted idea
+    // made by the model, which is what the defaults say.
+    for (column, ddl) in [
+        ("kind", "ALTER TABLE ideas ADD COLUMN kind TEXT NOT NULL DEFAULT 'extracted';"),
+        ("made_by", "ALTER TABLE ideas ADD COLUMN made_by TEXT NOT NULL DEFAULT 'model';"),
+        ("folder_id", "ALTER TABLE ideas ADD COLUMN folder_id INTEGER;"),
+        ("quality", "ALTER TABLE ideas ADD COLUMN quality REAL;"),
+        ("quality_why", "ALTER TABLE ideas ADD COLUMN quality_why TEXT NOT NULL DEFAULT '';"),
+        ("quality_rated_at", "ALTER TABLE ideas ADD COLUMN quality_rated_at TEXT;"),
+    ] {
+        if !idea_cols.iter().any(|c| c == column) {
+            conn.execute_batch(ddl)?;
+        }
+    }
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS idea_links (
+             child_id   INTEGER NOT NULL REFERENCES ideas(id) ON DELETE CASCADE,
+             parent_id  INTEGER NOT NULL REFERENCES ideas(id) ON DELETE CASCADE,
+             made_by    TEXT NOT NULL,
+             created_at TEXT NOT NULL,
+             PRIMARY KEY (child_id, parent_id),
+             CHECK (child_id <> parent_id)
+         );
+         CREATE INDEX IF NOT EXISTS idx_idea_links_parent ON idea_links(parent_id);",
+    )?;
 
     let rejected_cols: Vec<String> = conn
         .prepare("SELECT name FROM pragma_table_info('rejected_ideas')")?
@@ -907,6 +969,37 @@ pub fn migrate(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
         // aside, 2 deleted for good — kept as a row so a re-read skips it.
         conn.execute_batch("ALTER TABLE definitions ADD COLUMN binned_at TEXT;")?;
     }
+    // A term the person accepted from a suggestion made out of their notes
+    // (`accept_term`), rather than one found in a conversation. Such a row has
+    // no conversation and no turn: `session_id` and `turn_id` are 0, which no
+    // session ever is, so a re-read of a conversation cannot touch it. The
+    // table is not rebuilt for that — both columns are NOT NULL. `note_ids` is
+    // the notes it was drawn from, comma separated; `folder_id` is where the
+    // first of them was filed, since there is no conversation to say.
+    if !definition_cols.iter().any(|c| c == "origin") {
+        conn.execute_batch(
+            "ALTER TABLE definitions ADD COLUMN origin TEXT NOT NULL DEFAULT 'said';",
+        )?;
+    }
+    if !definition_cols.iter().any(|c| c == "note_ids") {
+        conn.execute_batch(
+            "ALTER TABLE definitions ADD COLUMN note_ids TEXT NOT NULL DEFAULT '';",
+        )?;
+    }
+    if !definition_cols.iter().any(|c| c == "folder_id") {
+        conn.execute_batch("ALTER TABLE definitions ADD COLUMN folder_id INTEGER;")?;
+    }
+
+    // When a note was last rated, as the note's own `updated_at` of that moment.
+    // Probed rather than assumed: a database from before notes has the table
+    // from `SCHEMA` already, one from before ratings does not have the column.
+    let note_cols: Vec<String> = conn
+        .prepare("SELECT name FROM pragma_table_info('notes')")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    if !note_cols.is_empty() && !note_cols.iter().any(|c| c == "quality_rated_at") {
+        conn.execute_batch("ALTER TABLE notes ADD COLUMN quality_rated_at TEXT;")?;
+    }
 
     // Every folder merge, kept for good, so one can be taken apart again
     // however long ago it was: which conversations and outputs came across.
@@ -967,6 +1060,7 @@ pub const SYNCED: &[&str] = &[
     "evidence",
     "idea_revisions",
     "relations",
+    "idea_links",
     "session_nudges",
     "nudges",
     "dispute_answers",
@@ -1247,6 +1341,151 @@ mod sync_tests {
                 conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0)).unwrap();
             assert_eq!(count, 0, "{table} rows must be inert after migrate");
         }
+    }
+
+    fn columns(conn: &Connection, table: &str) -> Vec<String> {
+        conn.prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_new_database_has_the_rating_and_coined_term_columns() {
+        let conn = db();
+        assert!(columns(&conn, "notes").contains(&"quality_rated_at".to_string()));
+        let defs = columns(&conn, "definitions");
+        for column in ["origin", "note_ids", "folder_id"] {
+            assert!(defs.contains(&column.to_string()), "{column}");
+        }
+    }
+
+    #[test]
+    fn an_older_database_gains_the_columns_without_losing_a_row() {
+        let conn = db();
+        conn.execute("INSERT INTO folders (id, name, created_at) VALUES (1, 'Root', 't')", []).ok();
+        conn.execute(
+            "INSERT INTO notes (title, body, quality, quality_why, created_at, updated_at)
+             VALUES ('kept', '<p>x</p>', 0.6, 'fine', 't', 't')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO definitions (session_id, turn_id, term, definition, quote, created_at)
+             VALUES (7, 3, 'debt', 'a promise', 'q', 't')",
+            [],
+        )
+        .unwrap();
+        // The tables as the last release made them.
+        conn.execute_batch(
+            "ALTER TABLE notes DROP COLUMN quality_rated_at;
+             ALTER TABLE definitions DROP COLUMN origin;
+             ALTER TABLE definitions DROP COLUMN note_ids;
+             ALTER TABLE definitions DROP COLUMN folder_id;",
+        )
+        .unwrap();
+        assert!(!columns(&conn, "notes").contains(&"quality_rated_at".to_string()));
+
+        migrate(&conn).unwrap();
+        migrate(&conn).unwrap();
+
+        assert!(columns(&conn, "notes").contains(&"quality_rated_at".to_string()));
+        let (quality, rated): (f64, Option<String>) = conn
+            .query_row("SELECT quality, quality_rated_at FROM notes", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!((quality, rated), (0.6, None), "kept, and not yet stamped");
+        let (term, origin, note_ids, folder): (String, String, String, Option<i64>) = conn
+            .query_row("SELECT term, origin, note_ids, folder_id FROM definitions", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .unwrap();
+        assert_eq!(
+            (term.as_str(), origin.as_str(), note_ids.as_str(), folder),
+            ("debt", "said", "", None)
+        );
+    }
+
+    #[test]
+    fn a_new_database_has_the_idea_hierarchy_and_syncs_its_links() {
+        let conn = db();
+        let ideas = columns(&conn, "ideas");
+        for column in ["kind", "made_by", "folder_id", "quality", "quality_why", "quality_rated_at"]
+        {
+            assert!(ideas.contains(&column.to_string()), "{column}");
+        }
+        assert!(columns(&conn, "idea_links").contains(&"uid".to_string()), "a synced table");
+        assert!(SYNCED.contains(&"idea_links"));
+    }
+
+    #[test]
+    fn an_older_database_gains_the_idea_hierarchy_without_losing_an_idea() {
+        let conn = db();
+        conn.execute(
+            "INSERT INTO ideas (claim, title, tag, created_at, updated_at)
+             VALUES ('kept', 'Kept', 'power', 't', 't')",
+            [],
+        )
+        .unwrap();
+        // The tables as the last release made them.
+        conn.execute_batch(
+            "DROP TABLE idea_links;
+             ALTER TABLE ideas DROP COLUMN kind;
+             ALTER TABLE ideas DROP COLUMN made_by;
+             ALTER TABLE ideas DROP COLUMN folder_id;
+             ALTER TABLE ideas DROP COLUMN quality;
+             ALTER TABLE ideas DROP COLUMN quality_why;
+             ALTER TABLE ideas DROP COLUMN quality_rated_at;",
+        )
+        .unwrap();
+        assert!(!columns(&conn, "ideas").contains(&"kind".to_string()));
+
+        migrate(&conn).unwrap();
+        migrate(&conn).unwrap();
+
+        let (claim, kind, made_by, folder, quality, why, rated): (
+            String,
+            String,
+            String,
+            Option<i64>,
+            Option<f64>,
+            String,
+            Option<String>,
+        ) = conn
+            .query_row(
+                "SELECT claim, kind, made_by, folder_id, quality, quality_why, quality_rated_at
+                 FROM ideas",
+                [],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            (claim.as_str(), kind.as_str(), made_by.as_str(), folder, quality, why.as_str(), rated),
+            ("kept", "extracted", "model", None, None, "", None),
+            "every old idea is one the model read out, unrated"
+        );
+        // The links table works: a loop on one idea is refused by its CHECK.
+        assert!(conn
+            .execute(
+                "INSERT INTO idea_links (child_id, parent_id, made_by, created_at)
+                 VALUES (1, 1, 'person', 't')",
+                [],
+            )
+            .is_err());
+        assert!(columns(&conn, "idea_links").contains(&"uid".to_string()));
     }
 
     #[test]

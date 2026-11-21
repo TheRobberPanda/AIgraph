@@ -55,6 +55,15 @@ never used. See [[invariants]] #2–#5.
 Progress is emitted as `extraction:progress` with a snapshot (phase, counts, pending). The UI
 reads it in the read button and in the queue. The store lock is not held during the model call.
 
+## What extraction never makes
+
+An idea made by extraction always has a verified quote. A **main idea** (a synthesis held over other
+ideas, see [[store-and-schema]]) has none, is never produced by a read, and is never touched by one:
+the re-read cleanup (`clear_extraction`, "retire what the earlier read left") archives only
+`kind = 'extracted'` ideas, so a main idea is not archived when its sparks lose their evidence. Its
+sparks that are archived stay held, and come back under it when a read supports them again. The model
+that proposes main ideas (`suggest_main_ideas`) is not this stage and is not asked for quotes.
+
 ## Evidence offsets — the one rule that must not break
 
 - `evidence.start_byte` / `end_byte` are relative to the **turn's** text.

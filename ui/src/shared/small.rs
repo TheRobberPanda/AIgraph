@@ -77,6 +77,21 @@ pub struct Definition {
     pub session_id: i64,
     pub started_at: String,
     pub session_title: String,
+    /// "said" for a meaning found in a conversation, "coined" for a term the
+    /// model proposed from the writer's notes and the writer kept. A coined
+    /// one has no conversation behind it.
+    #[serde(default)]
+    pub origin: String,
+    /// The notes a coined term was drawn from; empty for one that was said.
+    #[serde(default)]
+    pub note_ids: Vec<i64>,
+}
+
+impl Definition {
+    /// Coined from the writer's notes rather than said in a conversation.
+    pub fn is_coined(&self) -> bool {
+        self.origin == "coined"
+    }
 }
 
 /// Definitions in one folder, or every folder when `None`.
@@ -307,4 +322,23 @@ pub fn thinking_message(tick: usize) -> &'static str {
 
 pub fn digesting_message(tick: usize) -> &'static str {
     DIGESTING[tick % DIGESTING.len()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_definition_from_before_coined_terms_was_said_in_a_conversation() {
+        let sent = r#"{"id":1,"term":"Discipline","definition":"d","quote":"q","session_id":9,
+            "started_at":"","session_title":""}"#;
+        let old: Definition = serde_json::from_str(sent).unwrap();
+        assert!(!old.is_coined());
+        assert!(old.note_ids.is_empty());
+        let coined = r#"{"id":2,"term":"Slack","definition":"d","quote":"","session_id":0,
+            "started_at":"","session_title":"","origin":"coined","note_ids":[4,7]}"#;
+        let new: Definition = serde_json::from_str(coined).unwrap();
+        assert!(new.is_coined());
+        assert_eq!(new.note_ids, vec![4, 7]);
+    }
 }

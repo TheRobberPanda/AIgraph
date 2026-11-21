@@ -2,6 +2,7 @@
 
 pub mod schema;
 
+mod hierarchy;
 mod notes;
 pub use notes::{Note, NoteSummary};
 
@@ -140,6 +141,20 @@ pub struct StoredIdea {
     /// The idea's tag. Carried so a list can colour by subject the same way
     /// the map does.
     pub tag: String,
+    /// `extracted` (read out of a conversation, stands on evidence) or `main`
+    /// (a synthesis held over other ideas: no quote, no evidence).
+    pub kind: String,
+    /// `model` for an extracted idea, and for a main idea the model proposed
+    /// and the person accepted; `person` for one they wrote.
+    pub made_by: String,
+    /// The main ideas this one sits under, still standing.
+    pub parents: Vec<i64>,
+    /// The ideas that sparked this one, still standing. Empty unless it is a
+    /// main idea.
+    pub children: Vec<i64>,
+    /// The model's rating, 0..1, once it has made one.
+    pub quality: Option<f64>,
+    pub quality_why: String,
     pub evidence: Vec<StoredEvidence>,
     /// What settling a contradiction added beside the claim.
     pub addenda: Vec<Addendum>,
@@ -559,7 +574,7 @@ pub struct GraphNode {
     pub label: String,
     /// Conversations: how many ideas came out of it.
     /// Ideas: how many conversations it appears in — an idea you keep returning
-    /// to earns a bigger dot.
+    /// to earns a bigger dot. Main ideas: how many ideas sparked it, and one.
     pub weight: i64,
     pub session_id: Option<i64>,
     pub idea_id: Option<i64>,
@@ -572,6 +587,9 @@ pub struct GraphNode {
     pub between: Option<(i64, i64)>,
     /// The idea's tag. Empty for conversations.
     pub tag: String,
+    /// The model's rating of an idea, 0..1. Null for a conversation, a bridge
+    /// and an idea not yet rated.
+    pub quality: Option<f64>,
     /// When a conversation happened. Empty for ideas.
     pub date: String,
     /// Ideas only: true when more than one conversation supports it. These are
@@ -594,7 +612,8 @@ pub struct GraphEdge {
     pub id: Option<i64>,
     pub source: String,
     pub target: String,
-    /// `from` (conversation → idea), `related`, `contradicts`, or `walkback`.
+    /// `from` (conversation → idea), `related`, `contradicts`, `walkback`,
+    /// `tag`, `bridges`, or `holds` (an idea → the main idea it sparked).
     pub kind: String,
     pub weight: f32,
     /// Why these two relate, where reconciliation said so. Absent on the
@@ -647,7 +666,13 @@ fn binned_definition(trash_id: i64) -> Option<i64> {
     (trash_id <= -DEFINITION_BIN_OFFSET).then(|| -trash_id - DEFINITION_BIN_OFFSET)
 }
 
-/// Something the person said a word means, with the words they said it in.
+/// What a word means to the person, with the words that show it.
+///
+/// Either something they said in a conversation (`origin` is `said`, and
+/// `session_id` names it), or a term they accepted from a suggestion made out of
+/// their notes (`coined`: `session_id` is 0, `session_title` is empty,
+/// `started_at` is when it was accepted, and `note_ids` are the notes it was
+/// drawn from).
 #[derive(Debug, Clone, Serialize)]
 pub struct Definition {
     pub id: i64,
@@ -657,6 +682,8 @@ pub struct Definition {
     pub session_id: i64,
     pub started_at: String,
     pub session_title: String,
+    pub origin: String,
+    pub note_ids: Vec<i64>,
 }
 
 /// An archived transcript, pre-split around one highlighted quote.
@@ -1202,9 +1229,12 @@ impl Store {
                   WHERE i.title <> '' AND i.archived = 0 AND COALESCE(s.folder_id, 1) = ?1
                   ORDER BY i.updated_at DESC LIMIT ?2"
             }
+            // Recall is "ideas from earlier conversations", so a main idea,
+            // which no conversation said, is never in it. The folder form
+            // above leaves them out by joining evidence; this one has to say so.
             None => {
                 "SELECT id, title, claim FROM ideas
-                  WHERE title <> '' AND archived = 0 AND ?1 IS NULL
+                  WHERE title <> '' AND archived = 0 AND kind = 'extracted' AND ?1 IS NULL
                   ORDER BY updated_at DESC LIMIT ?2"
             }
         };
@@ -1219,18 +1249,35 @@ impl Store {
             .conn
             // Archiving a conversation archives what came out of it. An idea
             // still supported by a conversation that is not archived stays,
-            // since it is that other conversation's idea too.
+            // since it is that other conversation's idea too. A main idea has
+            // no conversation: it is listed where it is filed.
             .prepare(
-                "SELECT i.id, i.claim, i.title, i.tag FROM ideas i
-                 WHERE i.archived = 0 AND EXISTS (
-                   SELECT 1 FROM evidence e JOIN sessions s ON s.id = e.session_id
-                   WHERE e.idea_id = i.id AND s.archived = 0
-                     AND (?1 IS NULL OR s.folder_id = ?1)
+                "SELECT i.id, i.claim, i.title, i.tag, i.kind, i.made_by, i.quality, i.quality_why
+                 FROM ideas i
+                 WHERE i.archived = 0 AND (
+                   (i.kind = 'extracted' AND EXISTS (
+                     SELECT 1 FROM evidence e JOIN sessions s ON s.id = e.session_id
+                     WHERE e.idea_id = i.id AND s.archived = 0
+                       AND (?1 IS NULL OR s.folder_id = ?1)
+                   ))
+                   OR (i.kind = 'main' AND (?1 IS NULL OR i.folder_id = ?1))
                  )
                  ORDER BY i.updated_at DESC, i.id DESC",
             )?;
-        let rows: Vec<(i64, String, String, String)> = stmt
-            .query_map([folder], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        type Head = (i64, String, String, String, String, String, Option<f64>, String);
+        let rows: Vec<Head> = stmt
+            .query_map([folder], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                ))
+            })?
             .collect::<rusqlite::Result<_>>()?;
 
         // Prepared once and reused; preparing the same SQL per idea was the
@@ -1249,11 +1296,15 @@ impl Store {
         // Addenda for all of them in one query rather than one per idea.
         let ids: Vec<i64> = rows.iter().map(|r| r.0).collect();
         let mut addenda = self.addenda_for_ideas(&ids)?;
+        let (mut parents, mut children) = self.idea_family()?;
 
         let mut out = Vec::with_capacity(rows.len());
-        for (id, claim, title, tag) in rows {
-            let evidence = ev
-                .query_map(params![id, folder], |r| {
+        for (id, claim, title, tag, kind, made_by, quality, quality_why) in rows {
+            // A main idea has no quotes to look up.
+            let evidence = if kind == "main" {
+                Vec::new()
+            } else {
+                ev.query_map(params![id, folder], |r| {
                     Ok(StoredEvidence {
                         id: r.get(0)?,
                         session_id: r.get(1)?,
@@ -1265,13 +1316,20 @@ impl Store {
                         ambiguous: r.get::<_, i64>(7)? != 0,
                     })
                 })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
+                .collect::<rusqlite::Result<Vec<_>>>()?
+            };
 
             out.push(StoredIdea {
                 id,
                 title: if title.is_empty() { claim.clone() } else { title },
                 claim,
                 tag,
+                kind,
+                made_by,
+                parents: parents.remove(&id).unwrap_or_default(),
+                children: children.remove(&id).unwrap_or_default(),
+                quality,
+                quality_why,
                 evidence,
                 addenda: addenda.remove(&id).unwrap_or_default(),
             });
@@ -1287,10 +1345,13 @@ impl Store {
     /// rather than quietly disappearing.
     pub fn archived_ideas(&self) -> Result<Vec<ArchivedIdea>> {
         let mut stmt = self.conn.prepare_cached(
+            // A main idea has no evidence by design, so "no evidence" says
+            // nothing about it: only being set aside lists it here.
             "SELECT id, title, claim, tag FROM ideas
               WHERE merged_into IS NULL
                 AND (archived = 1
-                  OR NOT EXISTS (SELECT 1 FROM evidence e WHERE e.idea_id = ideas.id))
+                  OR (kind = 'extracted'
+                      AND NOT EXISTS (SELECT 1 FROM evidence e WHERE e.idea_id = ideas.id)))
               ORDER BY updated_at DESC, id DESC",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -1310,7 +1371,9 @@ impl Store {
         // One round trip rather than five: this runs on every progress emit.
         let (ideas, rejected, normalized, done, pending) = self.conn.query_row(
             "SELECT
-               (SELECT COUNT(*) FROM ideas WHERE archived = 0),
+               -- Read ideas only: the drop rate below is about what extraction
+               -- kept against what it dropped, and a main idea is neither.
+               (SELECT COUNT(*) FROM ideas WHERE archived = 0 AND kind = 'extracted'),
                (SELECT COUNT(*) FROM rejected_ideas WHERE archived = 0),
                (SELECT COUNT(*) FROM evidence WHERE normalized = 1),
                (SELECT COUNT(*) FROM sessions WHERE extract_state = 'done'),
@@ -2095,6 +2158,7 @@ impl Store {
                 answer_id: None,
                 between: None,
                 tag: String::new(),
+                quality: None,
                 date: started.get(..10).unwrap_or(&started).to_string(),
                 just_revised: false,
                 shared: false,
@@ -2109,9 +2173,9 @@ impl Store {
                     (SELECT COUNT(DISTINCT e.session_id) FROM evidence e WHERE e.idea_id = i.id),
                     i.tag,
                     (i.revision > 0 AND i.updated_at > datetime('now', '-10 minutes')),
-                    i.title
+                    i.title, i.quality
              FROM ideas i
-             WHERE i.archived = 0 AND (
+             WHERE i.archived = 0 AND i.kind = 'extracted' AND (
                EXISTS (
                  SELECT 1 FROM evidence e JOIN sessions s ON s.id = e.session_id
                  WHERE e.idea_id = i.id AND s.archived = 0
@@ -2147,6 +2211,7 @@ impl Store {
                 answer_id: None,
                 between: None,
                 tag: r.get(3)?,
+                quality: r.get(6)?,
                 date: String::new(),
                 just_revised: r.get::<_, i64>(4)? != 0,
                 shared: sessions > 1,
@@ -2156,10 +2221,47 @@ impl Store {
             g.nodes.push(row?);
         }
 
+        // Main ideas have no conversation to be found through, so they come
+        // in by the folder they are filed in. Weighted by what sparked them,
+        // and one for itself, so a main idea always draws larger than a
+        // single spark.
+        let mut mains = self.conn.prepare_cached(
+            "SELECT i.id, i.claim, i.title, i.tag, i.quality,
+                    (SELECT COUNT(*) FROM idea_links l JOIN ideas c ON c.id = l.child_id
+                      WHERE l.parent_id = i.id AND c.archived = 0) + 1
+             FROM ideas i
+             WHERE i.kind = 'main' AND i.archived = 0
+               AND (?1 IS NULL OR i.folder_id = ?1)",
+        )?;
+        for row in mains.query_map([folder], |r| {
+            let id: i64 = r.get(0)?;
+            let claim: String = r.get(1)?;
+            let title: String = r.get(2)?;
+            Ok(GraphNode {
+                id: format!("i{id}"),
+                kind: "main",
+                label: if title.is_empty() { claim } else { title },
+                weight: r.get(5)?,
+                session_id: None,
+                idea_id: Some(id),
+                answer_id: None,
+                between: None,
+                tag: r.get(3)?,
+                quality: r.get(4)?,
+                date: String::new(),
+                just_revised: false,
+                shared: false,
+                imported: false,
+            })
+        })? {
+            g.nodes.push(row?);
+        }
+
         // Which ideas actually made this map, so a bridge is only drawn where
-        // the things it joins are there to join.
+        // the things it joins are there to join. Read ideas only: a main idea
+        // is never one side of a contradiction.
         let on_map: std::collections::HashSet<i64> =
-            g.nodes.iter().filter_map(|n| n.idea_id).collect();
+            g.nodes.iter().filter(|n| n.kind == "idea").filter_map(|n| n.idea_id).collect();
 
         // Bridges: what the person said made two contradicting ideas both
         // stand. It belongs to no conversation, only to the pair, so it is
@@ -2186,6 +2288,7 @@ impl Store {
                 answer_id: None,
                 between: Some((a, b)),
                 tag: String::new(),
+                quality: None,
                 date: String::new(),
                 just_revised: false,
                 shared: false,
@@ -2272,6 +2375,27 @@ impl Store {
             }
         }
 
+        // A main idea holds the ideas that sparked it: one line from each
+        // spark up to it. Links are stored without a folder, so only those
+        // whose two ends are both on this map are drawn.
+        let mut holds = self.conn.prepare_cached("SELECT child_id, parent_id FROM idea_links")?;
+        for row in holds.query_map([], |r| {
+            let (child, parent): (i64, i64) = (r.get(0)?, r.get(1)?);
+            Ok(GraphEdge {
+                id: None,
+                source: format!("i{child}"),
+                target: format!("i{parent}"),
+                kind: "holds".into(),
+                weight: 1.0,
+                reasoning: None,
+            })
+        })? {
+            let edge = row?;
+            if here.contains(&edge.source) && here.contains(&edge.target) {
+                g.edges.push(edge);
+            }
+        }
+
         // Ideas sharing a tag are chained together — idea 1 to idea 2,
         // idea 2 to idea 3, and so on — rather than fully connected pairwise.
         // Reconciliation's "related" edges require the model to judge two
@@ -2289,8 +2413,10 @@ impl Store {
         // off-map idea in would break the chain at every folder boundary: the
         // next on-map idea would be linked to a node that is not there, and
         // the link would be dropped, stranding the rest of the tag.
+        // A main idea is not part of the chain: it would cut the line between
+        // two ideas of one subject in half, and it already has its own lines.
         let on_map_ideas: std::collections::HashSet<i64> =
-            g.nodes.iter().filter_map(|n| n.idea_id).collect();
+            g.nodes.iter().filter(|n| n.kind == "idea").filter_map(|n| n.idea_id).collect();
         let mut prev: Option<(i64, String)> = None;
         for (id, tag) in by_tag {
             if !on_map_ideas.contains(&id) {
@@ -2437,7 +2563,7 @@ impl Store {
     pub fn tags_in(&self, folder: Option<i64>) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare(
             "SELECT i.tag, COUNT(*) c FROM ideas i
-             WHERE i.tag <> '' AND i.archived = 0
+             WHERE i.tag <> '' AND i.archived = 0 AND i.kind = 'extracted'
                AND (?1 IS NULL OR EXISTS (
                      SELECT 1 FROM evidence e JOIN sessions s ON s.id = e.session_id
                      WHERE e.idea_id = i.id AND s.folder_id = ?1))
@@ -2502,7 +2628,7 @@ impl Store {
         let mut stmt = self.conn.prepare_cached(
             "SELECT i.id, i.claim, e.vec
              FROM ideas i JOIN embeddings e ON e.idea_id = i.id
-             WHERE e.model = ?1",
+             WHERE e.model = ?1 AND i.kind = 'extracted'",
         )?;
         let rows = stmt.query_map([embed::MODEL_ID], |r| {
             let blob: Vec<u8> = r.get(2)?;
@@ -2511,11 +2637,13 @@ impl Store {
         rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
     }
 
-    /// Ideas whose claim has no vector for the current embedding model.
+    /// Ideas whose claim has no vector for the current embedding model. A main
+    /// idea never needs one: vectors are for shortlisting what to compare a new
+    /// idea with, and a main idea is never compared.
     pub fn ideas_needing_embedding(&self) -> Result<Vec<(i64, String)>> {
         let mut stmt = self.conn.prepare(
             "SELECT i.id, i.claim FROM ideas i
-             WHERE NOT EXISTS (
+             WHERE i.kind = 'extracted' AND NOT EXISTS (
                SELECT 1 FROM embeddings e WHERE e.idea_id = i.id AND e.model = ?1
              )",
         )?;
@@ -2666,6 +2794,7 @@ impl Store {
             "SELECT i.id, i.claim, i.title, i.created_at, e.vec
              FROM ideas i JOIN embeddings e ON e.idea_id = i.id
              WHERE e.model = ?1 AND i.archived = 0 AND i.merged_into IS NULL
+               AND i.kind = 'extracted'
                AND (?2 IS NULL OR EXISTS (
                  SELECT 1 FROM evidence ev JOIN sessions s ON s.id = ev.session_id
                  WHERE ev.idea_id = i.id AND s.archived = 0 AND s.folder_id = ?2
@@ -2823,6 +2952,17 @@ impl Store {
         let now = Utc::now().to_rfc3339();
         let tx = self.conn.transaction()?;
 
+        // Merging is for ideas read out of conversations. A main idea is a
+        // synthesis the person made; folding it into another would erase it.
+        let mains: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM ideas WHERE id IN (?1, ?2) AND kind = 'main'",
+            params![kept, absorbed],
+            |r| r.get(0),
+        )?;
+        if mains > 0 {
+            return Err(StoreError::Other("A main idea is never merged into another.".into()));
+        }
+
         let (claim, title, tag): (String, String, String) =
             tx.query_row("SELECT claim, title, tag FROM ideas WHERE id = ?1", [absorbed], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
@@ -2838,6 +2978,9 @@ impl Store {
             "UPDATE ideas SET merged_into = ?2, archived = 1 WHERE id = ?1",
             params![absorbed, kept],
         )?;
+        // Wherever the folded idea sat under a main idea, the survivor does.
+        // `undo_merge` does not put the links back: they stay with the survivor.
+        hierarchy::move_links(&tx, absorbed, kept)?;
 
         // A merge that rewords the surviving claim owes the same recoverable
         // history a rewrite does — see `apply_decision`.
@@ -3086,7 +3229,7 @@ impl Store {
     ) -> Result<Vec<i64>> {
         let mut stmt = self.conn.prepare(
             "SELECT id FROM ideas i
-              WHERE i.archived = 0 AND i.merged_into IS NULL
+              WHERE i.archived = 0 AND i.merged_into IS NULL AND i.kind = 'extracted'
                 AND (?5 = 1 OR i.engine_version < ?1)
                 AND (i.created_at >= ?2 OR i.updated_at >= ?2)
                 AND (?4 IS NULL OR EXISTS (
@@ -3416,9 +3559,14 @@ impl Store {
         // the thinking survives a re-read, and listed under Archived on the
         // waiting-to-be-read page. Keeping its vector lets the next read find
         // it and support it again rather than make a second copy.
+        //
+        // Only ideas read out of a conversation: a main idea has no evidence
+        // by design and is never read, so a re-read has nothing to say about
+        // it. Its sparks that are archived here stay held; they come back
+        // under it when a read supports them again.
         let archived = tx.execute(
             "UPDATE ideas SET archived = 1, updated_at = ?1
-              WHERE archived = 0 AND NOT EXISTS (
+              WHERE archived = 0 AND kind = 'extracted' AND NOT EXISTS (
                 SELECT 1 FROM evidence e WHERE e.idea_id = ideas.id
               )",
             [&now],
@@ -3580,10 +3728,19 @@ impl Store {
         // conversation still standing when the idea is restored.
         let idea_evidence =
             capture_rows(&self.conn, "SELECT * FROM evidence WHERE idea_id = ?1", [idea_id])?;
+        // Where it sat under a main idea, or held others. They cascade away
+        // with the row, and a restore draws back the ones whose other end is
+        // still there.
+        let idea_links = self.links_of(idea_id)?;
 
         let title = idea.get("title").and_then(|v| v.as_str()).unwrap_or("");
         let claim = idea.get("claim").and_then(|v| v.as_str()).unwrap_or("");
         let label = if title.trim().is_empty() { claim } else { title };
+        let detail = if idea.get("kind").and_then(|v| v.as_str()) == Some("main") {
+            "main idea"
+        } else {
+            ""
+        };
 
         let payload = serde_json::json!({
             "idea": idea,
@@ -3591,6 +3748,7 @@ impl Store {
             "idea_positions": idea_positions,
             "idea_revisions": idea_revisions,
             "relations": relations,
+            "idea_links": idea_links,
         });
 
         let tx = self.conn.transaction()?;
@@ -3598,8 +3756,8 @@ impl Store {
         tx.execute("DELETE FROM ideas WHERE id = ?1", [idea_id])?;
         tx.execute(
             "INSERT INTO trash (kind, label, detail, deleted_at, payload)
-             VALUES ('idea', ?1, '', ?2, ?3)",
-            params![label.trim(), Utc::now().to_rfc3339(), payload.to_string()],
+             VALUES ('idea', ?1, ?2, ?3, ?4)",
+            params![label.trim(), detail, Utc::now().to_rfc3339(), payload.to_string()],
         )?;
         tx.commit()?;
         Ok(())
@@ -3638,9 +3796,10 @@ impl Store {
     /// (or to having an embedder at all) put the same thought on the map twice.
     pub fn same_idea(&self, claim: &str, title: &str) -> Result<Option<i64>> {
         let (claim, title) = (same_idea_key(claim), same_idea_key(title));
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, claim, title FROM ideas WHERE archived = 0 ORDER BY id")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, claim, title FROM ideas
+                  WHERE archived = 0 AND kind = 'extracted' ORDER BY id",
+        )?;
         let rows = stmt.query_map([], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
         })?;
@@ -4135,7 +4294,20 @@ impl Store {
                 )?;
             }
             "idea" => {
-                let (old, new) = insert_row(&tx, "ideas", &data["idea"], &[])?;
+                // A main idea is filed in a folder, which may be gone by now:
+                // it comes back in Root, as a conversation does.
+                let mut overrides: Vec<(&str, serde_json::Value)> = Vec::new();
+                if data["idea"]["kind"].as_str() == Some("main") {
+                    let folder = data["idea"]["folder_id"].as_i64().unwrap_or(ROOT_FOLDER);
+                    let folder_gone = tx
+                        .query_row("SELECT 1 FROM folders WHERE id = ?1", [folder], |_| Ok(()))
+                        .optional()?
+                        .is_none();
+                    if folder_gone {
+                        overrides.push(("folder_id", serde_json::json!(ROOT_FOLDER)));
+                    }
+                }
+                let (old, new) = insert_row(&tx, "ideas", &data["idea"], &overrides)?;
                 idea_map.insert(old, new);
             }
             "note" => {
@@ -4245,6 +4417,11 @@ impl Store {
                     other => return Err(other),
                 }
             }
+        }
+        // And its place in the hierarchy, where the idea at the other end of
+        // each link is still standing.
+        if let Some(links) = data["idea_links"].as_array() {
+            hierarchy::restore_links(&tx, links, &idea_map)?;
         }
 
         tx.execute("DELETE FROM trash WHERE id = ?1", [trash_id])?;
@@ -4526,7 +4703,9 @@ impl Store {
     }
 
     /// Definitions in one folder, or in all of them, newest conversation first.
-    /// Only conversations that still exist: one in the bin hides its own.
+    /// Only conversations that still exist: one in the bin hides its own. A term
+    /// coined from notes has no conversation and is listed in the folder of its
+    /// first note.
     pub fn definitions(&self, folder: Option<i64>) -> Result<Vec<Definition>> {
         self.definitions_where(folder, 0)
     }
@@ -4537,13 +4716,22 @@ impl Store {
     }
 
     fn definitions_where(&self, folder: Option<i64>, archived: i64) -> Result<Vec<Definition>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT d.id, d.term, d.definition, d.quote, d.session_id, s.started_at, s.title
-               FROM definitions d JOIN sessions s ON s.id = d.session_id
-              WHERE d.archived = ?2 AND d.binned_at IS NULL AND (?1 IS NULL OR COALESCE(s.folder_id, 1) = ?1)
-              ORDER BY s.started_at DESC, d.id",
+        // `session_id = 0` is a term coined from notes: no conversation to join,
+        // so it carries its own date and folder.
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT d.id, d.term, d.definition, d.quote, d.session_id,
+                    CASE WHEN d.session_id = 0 THEN d.created_at ELSE s.started_at END,
+                    CASE WHEN d.session_id = 0 THEN '' ELSE s.title END,
+                    d.origin, d.note_ids
+               FROM definitions d LEFT JOIN sessions s ON s.id = d.session_id
+              WHERE d.archived = ?2 AND d.binned_at IS NULL
+                AND (d.session_id = 0 OR s.id IS NOT NULL)
+                AND (?1 IS NULL OR COALESCE(
+                       CASE WHEN d.session_id = 0 THEN d.folder_id ELSE s.folder_id END, 1) = ?1)
+              ORDER BY 6 DESC, d.id",
         )?;
         let rows = stmt.query_map(params![folder, archived], |r| {
+            let note_ids: String = r.get(8)?;
             Ok(Definition {
                 id: r.get(0)?,
                 term: r.get(1)?,
@@ -4552,6 +4740,8 @@ impl Store {
                 session_id: r.get(4)?,
                 started_at: r.get(5)?,
                 session_title: r.get(6)?,
+                origin: r.get(7)?,
+                note_ids: note_ids.split(',').filter_map(|n| n.trim().parse().ok()).collect(),
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -4590,6 +4780,66 @@ impl Store {
             params![definition_id, term.trim(), definition.trim()],
         )?;
         Ok(())
+    }
+
+    /// Keep a term coined from notes, and return its id.
+    ///
+    /// Stored beside the ones found in conversations but tied to no
+    /// conversation (`session_id` and `turn_id` are 0, which no session is), so
+    /// reading a conversation again never touches it. It can be set aside,
+    /// binned and restored like any other. `quote` is the first of the words
+    /// that supported it, if any. Notes that no longer exist are not recorded,
+    /// and the folder is the first remaining note's, or Root.
+    ///
+    /// A name already on the list, whatever its case, is refused: two meanings
+    /// for one word is a contradiction, not a second term.
+    pub fn accept_term(
+        &mut self,
+        term: &str,
+        definition: &str,
+        note_ids: &[i64],
+        quote: Option<&str>,
+    ) -> Result<i64> {
+        let term = term.split_whitespace().collect::<Vec<_>>().join(" ");
+        let definition = definition.trim();
+        if term.is_empty() {
+            return Err(StoreError::Other("A term needs a name.".into()));
+        }
+        if definition.is_empty() {
+            return Err(StoreError::Other("A term needs a definition.".into()));
+        }
+        let lower = term.to_lowercase();
+        if self.definitions_where(None, 0)?.iter().any(|d| d.term.to_lowercase() == lower) {
+            return Err(StoreError::Other(format!("\"{term}\" is already one of your terms.")));
+        }
+
+        let mut ids: Vec<i64> = Vec::new();
+        let mut folder: Option<i64> = None;
+        for &id in note_ids {
+            let filed: Option<i64> = self
+                .conn
+                .query_row("SELECT folder_id FROM notes WHERE id = ?1", [id], |r| r.get(0))
+                .optional()?;
+            if let Some(filed) = filed.filter(|_| !ids.contains(&id)) {
+                folder.get_or_insert(filed);
+                ids.push(id);
+            }
+        }
+        self.conn.execute(
+            "INSERT INTO definitions
+               (session_id, turn_id, term, definition, quote, created_at, origin, note_ids,
+                folder_id)
+             VALUES (0, 0, ?1, ?2, ?3, ?4, 'coined', ?5, ?6)",
+            params![
+                term,
+                definition,
+                quote.map(str::trim).unwrap_or_default(),
+                Utc::now().to_rfc3339(),
+                ids.iter().map(i64::to_string).collect::<Vec<_>>().join(","),
+                folder.unwrap_or(ROOT_FOLDER),
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
     }
 
     /// A person's own name for the conversation. Locked in, so it survives
@@ -4673,6 +4923,16 @@ impl Store {
             "UPDATE notes SET folder_id = ?2 WHERE folder_id = ?1",
             params![folder_id, ROOT_FOLDER],
         )?;
+        // Terms coined from notes are filed by folder, as the notes are.
+        tx.execute(
+            "UPDATE definitions SET folder_id = ?2 WHERE session_id = 0 AND folder_id = ?1",
+            params![folder_id, ROOT_FOLDER],
+        )?;
+        // So are main ideas, which have no conversation to follow.
+        tx.execute(
+            "UPDATE ideas SET folder_id = ?2 WHERE kind = 'main' AND folder_id = ?1",
+            params![folder_id, ROOT_FOLDER],
+        )?;
         tx.execute("DELETE FROM folders WHERE id = ?1", [folder_id])?;
         tx.commit()?;
         Ok(())
@@ -4738,6 +4998,16 @@ impl Store {
             params![from, into],
         )?;
         tx.execute("UPDATE notes SET folder_id = ?2 WHERE folder_id = ?1", params![from, into])?;
+        tx.execute(
+            "UPDATE definitions SET folder_id = ?2 WHERE session_id = 0 AND folder_id = ?1",
+            params![from, into],
+        )?;
+        // Main ideas follow their folder. The merge record names conversations
+        // and outputs only, so taking the merge apart leaves them where they are.
+        tx.execute(
+            "UPDATE ideas SET folder_id = ?2 WHERE kind = 'main' AND folder_id = ?1",
+            params![from, into],
+        )?;
         tx.execute("DELETE FROM folders WHERE id = ?1", [from])?;
         tx.commit()?;
         Ok(())
@@ -7262,5 +7532,219 @@ mod tests {
 
         let listed = store.session_categories_in(None).unwrap();
         assert_eq!(listed, ["money", "debt"], "most worn first, then the rest");
+    }
+
+    /// A definition the read of `session` found in its one turn.
+    fn said(
+        session: &(i64, Vec<crate::extract::verify::Turn>),
+        term: &str,
+        meaning: &str,
+        quote: &str,
+    ) -> crate::extract::VerifiedDefinition {
+        let shell = crate::llm::types::RawIdea {
+            claim: meaning.into(),
+            title: String::new(),
+            quote: quote.into(),
+            reasoning: String::new(),
+            tag: String::new(),
+        };
+        let located = crate::extract::verify::verify(&shell, &session.1).expect("quote verifies");
+        crate::extract::VerifiedDefinition {
+            raw: crate::extract::prompt::RawDefinition {
+                term: term.into(),
+                definition: meaning.into(),
+                quote: quote.into(),
+            },
+            located,
+        }
+    }
+
+    fn note_in(store: &mut Store, folder: Option<i64>, title: &str) -> i64 {
+        let n = store.create_note(folder).unwrap();
+        store.save_note(n.id, title, "<p>words</p>", None).unwrap();
+        n.id
+    }
+
+    fn terms(store: &Store, folder: Option<i64>) -> Vec<String> {
+        store.definitions(folder).unwrap().into_iter().map(|d| d.term).collect()
+    }
+
+    #[test]
+    fn a_term_coined_from_notes_is_listed_with_its_origin_and_its_notes() {
+        let mut store = Store::open_in_memory().unwrap();
+        let folder = store.create_folder("Ideas").unwrap();
+        let a = note_in(&mut store, Some(folder), "Kings");
+        let b = note_in(&mut store, None, "Bread");
+
+        let id = store
+            .accept_term(
+                "  imaginary   self-martyrdom ",
+                " Suffering for people who never asked. ",
+                &[a, b, a, 9_999],
+                Some(" I suffer so that nobody has to "),
+            )
+            .unwrap();
+
+        let all = store.definitions(None).unwrap();
+        assert_eq!(all.len(), 1);
+        let d = &all[0];
+        assert_eq!(d.id, id);
+        assert_eq!(d.term, "imaginary self-martyrdom");
+        assert_eq!(d.definition, "Suffering for people who never asked.");
+        assert_eq!(d.quote, "I suffer so that nobody has to");
+        assert_eq!((d.origin.as_str(), d.session_id, d.session_title.as_str()), ("coined", 0, ""));
+        assert_eq!(d.note_ids, vec![a, b], "once each, and not the note that does not exist");
+        let created: String = store
+            .conn
+            .query_row("SELECT created_at FROM definitions WHERE id = ?1", [id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(d.started_at, created);
+        assert!(DateTime::parse_from_rfc3339(&d.started_at).is_ok());
+
+        // Filed where its first note is.
+        assert_eq!(terms(&store, Some(folder)), vec!["imaginary self-martyrdom"]);
+        assert!(terms(&store, Some(ROOT_FOLDER)).is_empty());
+    }
+
+    #[test]
+    fn a_term_with_no_notes_left_is_filed_in_root_and_a_quote_is_optional() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.accept_term("lone term", "Means something.", &[9_999], None).unwrap();
+        let d = store.definitions(Some(ROOT_FOLDER)).unwrap().remove(0);
+        assert_eq!((d.quote.as_str(), d.note_ids.len()), ("", 0));
+    }
+
+    #[test]
+    fn what_was_said_in_a_conversation_reads_as_said() {
+        let mut store = Store::open_in_memory().unwrap();
+        let session = session_with(&mut store, "By debt I mean a promise that owns you");
+        store
+            .replace_definitions(
+                session.0,
+                &[said(&session, "debt", "A promise that owns you", "a promise that owns you")],
+                false,
+            )
+            .unwrap();
+        let d = store.definitions(None).unwrap().remove(0);
+        assert_eq!((d.origin.as_str(), d.session_id), ("said", session.0));
+        assert!(d.note_ids.is_empty());
+        assert!(!d.session_title.is_empty() || !d.started_at.is_empty());
+    }
+
+    #[test]
+    fn a_term_needs_a_name_a_meaning_and_a_name_not_already_in_use() {
+        let mut store = Store::open_in_memory().unwrap();
+        assert!(store.accept_term("  ", "x", &[], None).is_err());
+        assert!(store.accept_term("x", " \n ", &[], None).is_err());
+
+        let first = store.accept_term("Borrowed Crown", "Authority lent.", &[], None).unwrap();
+        let again = store.accept_term("borrowed   crown", "Something else.", &[], None);
+        assert!(again.unwrap_err().to_string().contains("already"));
+        assert_eq!(store.definitions(None).unwrap().len(), 1);
+
+        // Said in a conversation counts too.
+        let session = session_with(&mut store, "By debt I mean a promise that owns you");
+        store
+            .replace_definitions(
+                session.0,
+                &[said(&session, "debt", "A promise", "a promise that owns you")],
+                false,
+            )
+            .unwrap();
+        assert!(store.accept_term("DEBT", "Another meaning.", &[], None).is_err());
+
+        // Set aside, the name is free again.
+        store.set_definition_archived(first, true).unwrap();
+        store.accept_term("borrowed crown", "A second thought.", &[], None).unwrap();
+    }
+
+    #[test]
+    fn a_coined_term_survives_reading_a_conversation_again() {
+        let mut store = Store::open_in_memory().unwrap();
+        let session = session_with(&mut store, "By debt I mean a promise that owns you");
+        let found = said(&session, "debt", "A promise that owns you", "a promise that owns you");
+        store.replace_definitions(session.0, std::slice::from_ref(&found), false).unwrap();
+        store.accept_term("borrowed crown", "Authority lent.", &[], None).unwrap();
+        assert_eq!(store.definitions(None).unwrap().len(), 2);
+
+        // A full re-read clears and rewrites the conversation's own, and only those.
+        store.replace_definitions(session.0, &[], false).unwrap();
+        assert_eq!(terms(&store, None), vec!["borrowed crown"]);
+
+        // So does undoing its extraction outright.
+        store.replace_definitions(session.0, &[found], false).unwrap();
+        store.clear_extraction(session.0).unwrap();
+        assert_eq!(terms(&store, None), vec!["borrowed crown"]);
+    }
+
+    #[test]
+    fn a_coined_term_can_be_set_aside_binned_restored_and_deleted_for_good() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = store.accept_term("borrowed crown", "Authority lent.", &[], None).unwrap();
+
+        store.set_definition_archived(id, true).unwrap();
+        assert!(store.definitions(None).unwrap().is_empty());
+        assert_eq!(store.archived_definitions().unwrap()[0].term, "borrowed crown");
+        assert_eq!(store.archived_definitions().unwrap()[0].origin, "coined");
+        store.set_definition_archived(id, false).unwrap();
+        assert_eq!(terms(&store, None), vec!["borrowed crown"]);
+
+        store.trash_definition(id).unwrap();
+        assert!(store.definitions(None).unwrap().is_empty());
+        let bin = store.trash_list().unwrap();
+        assert_eq!((bin[0].kind.as_str(), bin[0].label.as_str()), ("definition", "borrowed crown"));
+        store.trash_restore(bin[0].id, None).unwrap();
+        assert_eq!(terms(&store, None), vec!["borrowed crown"]);
+
+        store.trash_definition(id).unwrap();
+        let bin = store.trash_list().unwrap();
+        store.trash_purge(bin[0].id).unwrap();
+        assert!(store.trash_list().unwrap().is_empty());
+        assert!(store.definitions(None).unwrap().is_empty());
+        assert!(store.archived_definitions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_binned_conversation_hides_what_was_said_in_it_but_not_what_was_coined() {
+        let mut store = Store::open_in_memory().unwrap();
+        let session = session_with(&mut store, "By debt I mean a promise that owns you");
+        store
+            .replace_definitions(
+                session.0,
+                &[said(&session, "debt", "A promise", "a promise that owns you")],
+                false,
+            )
+            .unwrap();
+        store.accept_term("borrowed crown", "Authority lent.", &[], None).unwrap();
+
+        store.trash_session(session.0).unwrap();
+        assert_eq!(terms(&store, None), vec!["borrowed crown"]);
+
+        let bin = store.trash_list().unwrap();
+        let conversation = bin.iter().find(|b| b.kind == "session").unwrap();
+        store.trash_restore(conversation.id, None).unwrap();
+        let mut back = terms(&store, None);
+        back.sort();
+        assert_eq!(back, vec!["borrowed crown", "debt"]);
+    }
+
+    #[test]
+    fn a_coined_term_follows_its_folder_when_the_folder_goes() {
+        let mut store = Store::open_in_memory().unwrap();
+        let doomed = store.create_folder("Doomed").unwrap();
+        let merged = store.create_folder("Merged").unwrap();
+        let target = store.create_folder("Target").unwrap();
+        let a = note_in(&mut store, Some(doomed), "a");
+        let b = note_in(&mut store, Some(merged), "b");
+        store.accept_term("one", "First.", &[a], None).unwrap();
+        store.accept_term("two", "Second.", &[b], None).unwrap();
+        assert_eq!(terms(&store, Some(doomed)), vec!["one"]);
+
+        store.delete_folder(doomed).unwrap();
+        assert_eq!(terms(&store, Some(ROOT_FOLDER)), vec!["one"], "back to Root, like its note");
+
+        store.merge_folders(merged, target).unwrap();
+        assert_eq!(terms(&store, Some(target)), vec!["two"]);
+        assert!(terms(&store, Some(merged)).is_empty());
     }
 }

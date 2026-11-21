@@ -9,6 +9,8 @@ import "./styles/workbench.css";
 import "./styles/ask.css";
 import "./styles/make.css";
 import "./styles/notes.css";
+// The idea hierarchy: main ideas, and what sparked them.
+import "./styles/hierarchy.css";
 
 // While the window is in the background, decorative loops stop: nobody is
 // looking, and the webview repaints for each frame.

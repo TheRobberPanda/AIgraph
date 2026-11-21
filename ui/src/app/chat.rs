@@ -29,12 +29,17 @@ use crate::components::quick_tune::QuickTune;
 use crate::components::session_menu::{session_menu_items, SessionChange};
 use crate::format::{auto_name, copy_text, long_date, time_only};
 use crate::icons::{
-    IconBranch, IconChevron, IconLoading, IconRemake, IconReturn, IconSpeaker, IconStop,
+    IconBranch, IconChevron, IconClose, IconLoading, IconRemake, IconReturn, IconSpeaker, IconStop,
 };
+use crate::on_bus;
 use crate::shared::chat::Turn;
 use crate::shared::folders::folder_color;
-use crate::shared::i18n::t;
+use crate::shared::i18n::{t, tv};
 use crate::shared::labels::label_color;
+use crate::shared::notes::{
+    chat_notes, note_label, set_chat_notes, NoteSummary, CHAT_NOTES_CHANGED,
+};
+use crate::shared::notice::warn;
 use crate::shared::small::thinking_message;
 
 use super::places::note_list;
@@ -1076,6 +1081,7 @@ fn composer(sh: Shell) -> AnyView {
 
     view! {
         <div class="composer">
+            <ChatNotes reset=sh.rail_version />
             // The folder stays a decision even as the chat fills: it says which
             // folder this conversation is talking to, above the box, whether or
             // not anything has been said yet. Once a conversation is under way
@@ -1639,4 +1645,62 @@ fn viewport_height() -> f64 {
         .ok()
         .and_then(|v| v.as_f64())
         .unwrap_or(0.0)
+}
+
+/// A line above the composer naming the notes the chat is talking about, when
+/// there are any, with a way to let go of them. The chat is grounded in them
+/// only while this shows: the backend lets go itself when a new conversation
+/// starts, which is what `reset` — moved by filing one — is here to catch.
+#[component]
+fn ChatNotes(reset: RwSignal<usize>) -> impl IntoView {
+    let attached = RwSignal::new(Vec::<NoteSummary>::new());
+    let refresh = move || {
+        leptos::task::spawn_local(async move {
+            if let Ok(list) = chat_notes().await {
+                let _ = attached.try_set(list);
+            }
+        });
+    };
+    // Runs once as the pane is built, and again each time a conversation is
+    // filed.
+    Effect::new(move |_| {
+        reset.track();
+        refresh();
+    });
+    on_bus!(CHAT_NOTES_CHANGED, move |()| refresh());
+    let clear = move |_| {
+        leptos::task::spawn_local(async move {
+            if let Err(e) = set_chat_notes(&[]).await {
+                warn(e);
+            }
+        });
+    };
+
+    view! {
+        {move || {
+            let list = attached.get();
+            let first = list.first().map(|n| note_label(&n.title, &n.preview, &t("notes_untitled")))?;
+            let more = list.len() - 1;
+            let mut text = tv("notes_chat_about", &[("first", &first)]);
+            if more > 0 {
+                text.push_str(&format!(" +{more}"));
+            }
+            Some(view! {
+                <div class="nt-chat-line">
+                    <div class="nt-chat-chip">
+                        <span class="nt-chat-chip-text">{text}</span>
+                        <button
+                            type="button"
+                            class="nt-chat-chip-x"
+                            data-tip=t("notes_chat_clear")
+                            aria-label=t("notes_chat_clear")
+                            on:click=clear
+                        >
+                            <IconClose />
+                        </button>
+                    </div>
+                </div>
+            })
+        }}
+    }
 }

@@ -50,6 +50,16 @@ misrepresents what someone thinks; a duplicate is merely untidy. See [[invariant
    - `Conflict { idea_id, confidence, reason }` — a separate idea, recorded as contradicting the
      other. Drawn later, settled by the person.
 
+## Main ideas are outside all of this
+
+A **main idea** (`ideas.kind = 'main'`, see [[store-and-schema]], [[invariants]] #25) is never
+shortlisted, never merged, never judged, never put in the review queue and never counted by the engine
+sweep. The guards are `kind = 'extracted'` in `engine_pool`, `ideas_for_sweep`, `same_idea` (and, for
+embedding, `ideas_with_embeddings`, `ideas_needing_embedding`), and `merge_ideas` refuses a main idea
+with an error. Reconciliation only ever sees ideas read out of a conversation, which is why a re-read
+cannot touch one either. When `merge_ideas` folds one read idea into another, the links under main ideas
+move to the survivor; undo does not move them back.
+
 ## Verdicts and what they mean
 
 | Verdict | Meaning | Map effect |
@@ -73,7 +83,7 @@ misrepresents what someone thinks; a duplicate is merely untidy. See [[invariant
 ## Engine version
 
 `ENGINE_VERSION` (currently `2`) is stored per idea (`engine_version`). When it is bumped, older
-ideas are re-checked in the background (`engine_sweep`). Bump it whenever verdict meaning, a
+ideas are re-checked in the background (`engine_sweep`; read ideas only, a main idea's stays `0`). Bump it whenever verdict meaning, a
 threshold or the judge prompt changes in a way that would give a different answer on the same
 pair.
 

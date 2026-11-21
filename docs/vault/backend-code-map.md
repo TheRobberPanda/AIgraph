@@ -52,12 +52,22 @@ Sizes (lines, approximate): `commands.rs` ~7,600 · `store/mod.rs` ~7,200 · `ch
 - `src/reconcile/recall.rs` — candidate shortlist (embedding, shared words, recency).
 - `src/embed/mod.rs` — sentence embeddings (`multilingual-e5-small`). See [[embeddings-and-nli]].
 - `src/embed/nli.rs` — NLI cross-encoder, the second judge.
+- `src/hierarchy/mod.rs` — the idea hierarchy's model side: the grouping prompt and its `MAIN:` line
+  parser (`suggest_system`, `suggest_request`, `parse_proposals`, `MainProposal`), and the idea rating
+  prompt (`rate_system`, `rate_request`; replies are read by `notes::rating::parse`, re-exported as
+  `parse_ratings`). Not a pipeline stage: it only proposes and rates. See [[store-and-schema]]
+  (the Idea hierarchy section), [[tauri-contract]] and [[invariants]] #25.
 
 ## Storage
 
 - `src/store/mod.rs` — `Store`: every query and row struct. See [[store-and-schema]].
 - `src/store/schema.rs` — schema, `migrate`, sync tracking triggers.
-- `src/store/notes.rs` — note rows and conversation-to-note sync.
+- `src/store/notes.rs` — note rows, conversation-to-note sync, and the reading and rating queries.
+- `src/store/hierarchy.rs` — main ideas: `create_main_idea`, `link_ideas`, `unlink_ideas`, the cycle
+  check, `groupable` (what a grouping request may send), `ideas_to_rate`, `set_idea_quality`, and the
+  bin helpers (`links_of`, `restore_links`, `move_links`). Tests in `store/hierarchy/tests.rs`, one
+  per hazard in [[store-and-schema]]. The guards that keep main ideas out of the pipeline are in
+  `store/mod.rs` beside each query (search for `kind = 'extracted'`).
 
 ## Model access
 
@@ -79,6 +89,11 @@ Sizes (lines, approximate): `commands.rs` ~7,600 · `store/mod.rs` ~7,200 · `ch
 
 - `src/notes/mod.rs` — note body grammar, sanitiser, plain and markdown views, AI prompts and reply
   cleaning. See [[notes-subsystem]].
+- `src/notes/reading.rs`, `styles.rs`, `rating.rs`, `terms.rs` — what the model is asked about notes
+  (what they point at, a look for a page, a rating, coined terms), each with its reply parser and
+  checks; `text.rs` is what they share. Commands in `commands.rs`, section "Notes". The commands
+  for main ideas (`create_main_idea`, `link_ideas`, `unlink_ideas`, `suggest_main_ideas`,
+  `rate_ideas`, `rate_idea`) are in the section "Idea hierarchy", after "Notes".
 - `src/compose/mod.rs` — folder-wide model context for Make and Ask. Reads conversations, not ideas.
 - `src/compose/helper.rs` — writes a Make instruction from an example of the result.
 - `src/book/mod.rs` — a folder's ideas set as a book (PDF, A5).

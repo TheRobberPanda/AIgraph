@@ -81,6 +81,31 @@ on what they said, name none.";
 /// Opens the block of earlier ideas attached to the latest message.
 pub const RECALL_ATTACHED: &str = "\n\n[earlier ideas]";
 
+/// Tells the model what the attached block of the person's notes is, and what
+/// the conversation is for while it is there.
+///
+/// A constant, like [`RECALL`]: the pages themselves ride on the latest message
+/// — see `Conversation::set_notes` — so the system prompt does not change with
+/// what is attached. The person chose the notes and asked for this, which is
+/// why it may steer: the chat is for finishing the idea they point at.
+pub const NOTES: &str = "\
+\n\nSome of the person's messages end with a block marked [notes]. The app added \
+it; the person did not type it into the message. It holds pages from their own \
+private notebook, each under its title: loose fragments written at different \
+times, probably pointers to one larger idea they have not stated outright. The \
+point of this conversation is to help them finish that idea.\
+\n\nSay, tentatively, what underlying topic or conclusion the notes seem to be \
+circling, and where they do not settle it yet. Then ask ONE probing question — \
+one, not a list — that would help them take the idea a step further, tied to \
+what their notes actually name. If they asked something directly, answer that \
+first. Do not flatter the person or the notes. Never write their notes back at \
+them: no long quotation, no walking through the pages one after another; point \
+at a page by its title or by a few words of your own. Never mention the block \
+or the app.";
+
+/// Opens the block of notes attached to the latest message.
+pub const NOTES_ATTACHED: &str = "\n\n[notes]";
+
 /// One fixed line per extra way of answering the person chose.
 pub fn answer_style(style: crate::settings::AnswerStyle) -> &'static str {
     use crate::settings::AnswerStyle::*;

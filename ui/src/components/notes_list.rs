@@ -46,10 +46,12 @@ use crate::components::folders::MoveTo;
 use crate::components::kit::{Select, SelectOption, Sheet};
 use crate::components::lists::{icon_for, Bounds, ContextMenu, MenuItem, WindowedList};
 use crate::components::markdown::Markdown;
+use crate::components::note_reading::NoteReading;
 use crate::format::{long_date, parse_ms, when_ago};
 use crate::icons::{
-    IconArchive, IconArrowUp, IconChats, IconChevron, IconClock, IconClose, IconExpand, IconGroup,
-    IconIdeas, IconPencil, IconPlus, IconRepeat, IconReturn, IconSearch, IconSend, IconTag,
+    IconArchive, IconArrowUp, IconChats, IconCheck, IconChevron, IconClock, IconClose, IconExpand,
+    IconGroup, IconIdeas, IconPencil, IconPlus, IconRepeat, IconReturn, IconSearch, IconSend,
+    IconTag, IconThink,
 };
 use crate::local::listen_dom;
 use crate::on_bus;
@@ -64,11 +66,12 @@ use crate::shared::ideas::{on_ideas_changed, reextract_session};
 use crate::shared::imports::{is_import_conversation, is_no_model_conversation, is_short};
 use crate::shared::labels::label_color;
 use crate::shared::notes::{
-    archive_note, create_note, delete_note, find_rows, is_continued, is_unread, join_rows, list_notes,
-    mark_fresh, recent_rows, rename_note, row_haystack, row_name, rows_in_view, sections as split_sections,
-    sort_rows, sync_session_notes, Metric, NoteRow, Sections, NOTES_CHANGED,
+    archive_note, create_note, delete_note, find_rows, is_continued, is_strong, is_unread, join_rows,
+    list_notes, mark_fresh, newest_note_ids, quality_tip, rate_notes, recent_rows, rename_note,
+    row_haystack, row_name, rows_in_view, sections as split_sections, sort_rows, sync_session_notes,
+    Metric, NoteRow, Sections, NOTES_CHANGED, READING_NOTES,
 };
-use crate::shared::notice::warn;
+use crate::shared::notice::{notify, warn};
 use crate::shared::settings::setting;
 use crate::shared::similarity::{
     dismiss_repeat, dismissed_repeats, later_repeats, shared_words, text_similarity,
@@ -114,12 +117,13 @@ fn ideas_line(n: i64) -> String {
     }
 }
 
-/// Which of the head's controls a button is: age and ideas order the list,
-/// category narrows it to conversations wearing one.
+/// Which of the head's controls a button is: age, ideas and quality order the
+/// list, category narrows it to conversations wearing one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SortKey {
     Age,
     Ideas,
+    Quality,
     Category,
 }
 
@@ -128,6 +132,7 @@ impl SortKey {
         match self {
             SortKey::Age => "Age",
             SortKey::Ideas => "Ideas",
+            SortKey::Quality => "Quality",
             SortKey::Category => "Category",
         }
     }
@@ -136,12 +141,13 @@ impl SortKey {
         match self {
             SortKey::Age => "Sort by age",
             SortKey::Ideas => "Sort by number of ideas",
+            SortKey::Quality => "Sort by the model's rating",
             SortKey::Category => "Filter by category",
         }
     }
 
-    /// Age and ideas order the list; category only narrows it, so it never
-    /// becomes a rule.
+    /// Age, ideas and quality order the list; category only narrows it, so it
+    /// never becomes a rule.
     fn orders(self) -> bool {
         self != SortKey::Category
     }
@@ -150,6 +156,7 @@ impl SortKey {
         match self {
             SortKey::Age => Some(Metric::Age),
             SortKey::Ideas => Some(Metric::Ideas),
+            SortKey::Quality => Some(Metric::Quality),
             SortKey::Category => None,
         }
     }
@@ -168,6 +175,7 @@ fn sort_icon(key: SortKey) -> AnyView {
     match key {
         SortKey::Age => view! { <IconClock /> }.into_any(),
         SortKey::Ideas => view! { <IconIdeas /> }.into_any(),
+        SortKey::Quality => view! { <IconCheck /> }.into_any(),
         SortKey::Category => view! { <IconTag /> }.into_any(),
     }
 }
@@ -189,6 +197,7 @@ fn sort_options(key: SortKey) -> &'static [(&'static str, Option<bool>)] {
             ("Newest", Some(false)),
             ("Off", None),
         ],
+        SortKey::Quality => &[("Worst", Some(true)), ("Best", Some(false)), ("Off", None)],
         _ => &[("Fewest", Some(true)), ("Most", Some(false)), ("Off", None)],
     }
 }
@@ -198,6 +207,8 @@ fn rule_text(key: SortKey, asc: bool) -> &'static str {
     match (key, asc) {
         (SortKey::Age, true) => "Oldest",
         (SortKey::Age, false) => "Newest",
+        (SortKey::Quality, true) => "Worst",
+        (SortKey::Quality, false) => "Best",
         (_, true) => "Fewest",
         (_, false) => "Most",
     }
@@ -373,6 +384,10 @@ pub fn NotesList(
     /// editor on screen if it is not already.
     #[prop(optional, into)]
     on_open_note: Option<Callback<i64>>,
+    /// Take the writer to the chat, with a question to leave in its box, from
+    /// the reading panel "what is all this about?" opens.
+    #[prop(optional, into)]
+    on_chat: Option<Callback<Option<String>>>,
 ) -> impl IntoView {
     // Every row of the folder, current and set aside alike; `None` until the
     // first read is in. The conversations are kept apart as well: the repeat
@@ -399,6 +414,10 @@ pub fn NotesList(
     let picking = RwSignal::new(None::<(i64, Bounds)>);
     let row_box = StoredValue::new(None::<Bounds>);
     let creating = RwSignal::new(false);
+    // Ratings are being handed out: the model reads every note, which is slow.
+    let rating = RwSignal::new(false);
+    // The notes "what is all this about?" is reading together, while it is open.
+    let reading = RwSignal::new(None::<Vec<i64>>);
     // Bumped per read: a slow answer for a read already overtaken is dropped.
     let ticket = StoredValue::new(0u64);
     // Archived ones are out of the way, not gone — one toggle brings them back.
@@ -1107,6 +1126,12 @@ pub fn NotesList(
         let digested = session.as_ref().map_or(0, |s| s.digested_turns);
         let reread = session.as_ref().is_some_and(|s| s.reread_queued);
         let repeat = session_id.and_then(|id| repeats.with(|r| r.get(&id).copied()));
+        // A note the model rated well says why when it is pointed at.
+        let strong = r
+            .note
+            .as_ref()
+            .and_then(|n| n.quality.filter(|q| is_strong(Some(*q))).map(|q| (q, &n.quality_why)))
+            .map(|(q, why)| quality_tip(q, why, &t("notes_rate_strong")));
         // The whole row, kept for the two callbacks that need one — the
         // actions and the menu they come from.
         let this = StoredValue::new(r);
@@ -1362,6 +1387,11 @@ pub fn NotesList(
                                     {no_model.then(|| view! { <ConvTag kind=ConvTagKind::NoModel compact=true /> })}
                                     {short.then(|| view! { <ConvTag kind=ConvTagKind::Short compact=true /> })}
                                     <span class="rail-title-text">{name.clone()}</span>
+                                    {strong.clone().map(|tip| view! {
+                                        <span class="rail-strong" data-tip=tip.clone() aria-label=tip>
+                                            "★"
+                                        </span>
+                                    })}
                                     {recent_note}
                                     {reread.then(|| {
                                         view! {
@@ -1667,6 +1697,34 @@ pub fn NotesList(
         });
     };
 
+    // Have the model rate the notes that have no rating. The list is read
+    // again by the `notes:changed` the backend sends, so only the answer is
+    // announced here.
+    let rate_all = move |_| {
+        if rating.get_untracked() {
+            return;
+        }
+        rating.set(true);
+        let scope = folder.get_untracked();
+        leptos::task::spawn_local(async move {
+            match rate_notes(scope).await {
+                Ok(0) => notify(t("notes_rate_none")),
+                Ok(1) => notify(t("notes_rate_done_one")),
+                Ok(n) => notify(tv("notes_rate_done", &[("n", &n)])),
+                Err(e) => warn(e),
+            }
+            let _ = rating.try_set(false);
+            refresh();
+        });
+    };
+    // The newest notes in the folder, set aside ones left out, read together.
+    let read_newest = move |_| {
+        let ids = rows.with_untracked(|all| newest_note_ids(all.as_deref().unwrap_or(&[]), READING_NOTES));
+        if !ids.is_empty() {
+            reading.set(Some(ids));
+        }
+    };
+
     // ── the list ────────────────────────────────────────────────────────────
 
     view! {
@@ -1712,7 +1770,7 @@ pub fn NotesList(
                 <span class="rail-sorts" role="group" aria-label=t("notes_list_sorts")>
                     {move || {
                         let mut out: Vec<AnyView> = Vec::new();
-                        for key in [SortKey::Age, SortKey::Ideas, SortKey::Category] {
+                        for key in [SortKey::Age, SortKey::Ideas, SortKey::Quality, SortKey::Category] {
                             let name = key.name();
                             let label = key.label();
                             let rule = rules.with(|rs| {
@@ -1908,6 +1966,46 @@ pub fn NotesList(
                     <IconSearch />
                 </button>
             </div>
+
+            // What the model can say about the notes as a whole. A row of its
+            // own: the head above has no room left for two more buttons.
+            <div class="nt-list-tools">
+                <button
+                    type="button"
+                    class="nt-tool"
+                    data-tip=move || t("notes_rate_notes_tip")
+                    aria-busy=move || rating.get().to_string()
+                    disabled=move || rating.get()
+                    on:click=rate_all
+                >
+                    <IconCheck />
+                    {move || if rating.get() { t("notes_rate_busy") } else { t("notes_rate_notes") }}
+                </button>
+                <button
+                    type="button"
+                    class="nt-tool"
+                    data-tip=move || t("notes_reading_all_tip")
+                    disabled=move || {
+                        rows.with(|all| {
+                            !all.iter().flatten().any(|r| r.note.is_some() && !r.archived())
+                        })
+                    }
+                    on:click=read_newest
+                >
+                    <IconThink />
+                    {move || t("notes_reading_all")}
+                </button>
+            </div>
+
+            {move || {
+                reading.get().map(|ids| view! {
+                    <NoteReading
+                        ids=ids
+                        on_close=Callback::new(move |()| reading.set(None))
+                        on_chat=on_chat
+                    />
+                })
+            }}
 
             {move || {
                 finding.get().then(|| {
