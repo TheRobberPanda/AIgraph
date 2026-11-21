@@ -686,6 +686,37 @@ const handlers: Record<string, (a: Args) => unknown> = {
     });
     return hints;
   },
+  // Changes to the words, to make a page fit to publish. Each rule names a phrase
+  // of the seed notes; one is offered where the paragraph holds it word for word,
+  // as the backend would have checked.
+  note_edits: async (a) => {
+    await wait(600);
+    const rules: [string, string, string][] = [
+      ["clear", "Ideas for the Tuesday review", "Agenda for the Tuesday review"],
+      ["polish", "keep it to twenty minutes", "limit it to twenty minutes"],
+      ["tighten", "and nobody presents slides", "and no slides"],
+      ["polish", "I should plan the rest days the way I plan the hard ones", "I should plan rest days as deliberately as hard ones"],
+      ["fix", "My own addition:", "My own addition —"],
+      ["clear", "You asked whether a habit survives a bad mood", "You asked whether a habit can survive a bad mood"],
+      ["tighten", "if it was small enough to do on the worst day", "if it is small enough for the worst day"],
+      ["clear", "Start with", "Begin with"],
+    ];
+    const paragraphs = (a.paragraphs as string[]) ?? [];
+    const hints: { para: number; kind: string; was: string; now: string }[] = [];
+    paragraphs.forEach((p, para) => {
+      for (const [kind, was, now] of rules) if (p.includes(was)) hints.push({ para, kind, was, now });
+    });
+    return hints;
+  },
+  note_edit_other: async (a) => {
+    await wait(700);
+    const other: Record<string, string> = {
+      "Ideas for the Tuesday review": "Plan for the Tuesday review",
+      "keep it to twenty minutes": "cap it at twenty minutes",
+      "and nobody presents slides": "and skip the slides",
+    };
+    return other[String(a.was)] && other[String(a.was)] !== a.now ? other[String(a.was)] : `${String(a.now)} (another way)`;
+  },
   rate_note: async (a) => {
     await wait(500);
     const n = findNote(a.noteId);

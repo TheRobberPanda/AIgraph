@@ -531,3 +531,59 @@
 }
 .nt-chat-chip-x:hover { background: color-mix(in srgb, var(--accent) 22%, transparent); }
 .nt-chat-chip-x svg { width: 11px; height: 11px; }
+
+/* ---- The Editor: tracked changes ----
+   Each kind of change has its own colour, set as `--chg` where the class is
+   worn: on the words in the page, and on the chip that names the kind in the
+   Editor's window and in the menu. Mid-tones, so the same hue reads on every
+   theme, and none of them near yellow, which the notebook keeps for its own
+   marks (`--gold`). The words keep the page's text colour; the colour is the
+   tint and the underline. */
+.chg-fix     { --chg: #e5607f; }
+.chg-clear   { --chg: #4f9bef; }
+.chg-tighten { --chg: #2bb3a3; }
+.chg-polish  { --chg: #9a78ea; }
+
+.nt-doc span[data-was] {
+  background: color-mix(in srgb, var(--chg) 17%, transparent);
+  border-bottom: 2px solid var(--chg);
+  border-radius: 3px 3px 0 0;
+  cursor: pointer;
+  /* A change that wraps keeps its tint and its underline on every line. */
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.nt-doc span[data-was]:hover { background: color-mix(in srgb, var(--chg) 32%, transparent); }
+
+.nt-kind {
+  padding: 0.05rem 0.5rem;
+  border: 1px solid color-mix(in srgb, var(--chg) 55%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--chg) 12%, transparent);
+  color: color-mix(in srgb, var(--chg) 70%, var(--fg));
+  font-family: var(--mono);
+  font-size: 0.64rem;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.nt-edit-text { min-width: 0; overflow-wrap: anywhere; }
+.nt-edit-was { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--faint); }
+.nt-edit-arrow { margin: 0 0.4em; color: var(--faint); }
+
+/* The menu that comes up over a change. Wider than the selection menu: three
+   buttons in a row. */
+.nt-change-menu { width: min(22rem, 92vw); gap: 0.45rem; }
+.nt-change-head { display: flex; align-items: baseline; gap: 0.5rem; min-width: 0; }
+.nt-change-head .nt-kind { flex: none; }
+.nt-change-was {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.72rem;
+  font-style: italic;
+  color: var(--muted);
+}
+.nt-change-menu .nt-menu-btn { padding: 0.35rem 0.3rem; font-size: 0.74rem; white-space: nowrap; }

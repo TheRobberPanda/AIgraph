@@ -19,6 +19,7 @@ for the person to accept and none of it writes into a note ([[invariants]] #11, 
 | Body grammar, sanitiser, plain-text and markdown views, AI prompts and reply cleaning (`note_ai`, suggested prompts) | `src-tauri/src/notes/mod.rs` |
 | What a handful of notes seem to be about: prompt, `Probe`, labelled-line parser | `src-tauri/src/notes/reading.rs` |
 | A look for a page: prompt, `StyleHint`, validator | `src-tauri/src/notes/styles.rs` |
+| The Editor: changes to a page's words to make it fit to publish: prompt, `Kind`, `EditHint`, validator, "suggest other" prompt and reply cleaning | `src-tauri/src/notes/edits.rs` |
 | Rating a note: prompt, batch request, `id \| score \| why` parser | `src-tauri/src/notes/rating.rs` |
 | Coining terms: prompt, `TermProposal`, quote and id checks | `src-tauri/src/notes/terms.rs` |
 | Shared: fit texts to a budget (`fit`, `clip`), strip bullets and quotes, `verbatim` | `src-tauri/src/notes/text.rs` |
@@ -45,6 +46,7 @@ Every one is in the "Notes" section at the end of `commands.rs`, registered in `
 - **Writing help:** `note_ai`, `note_suggest_prompts`.
 - **Reading (all return something to show; nothing is stored unless said):**
   `note_probe(note_ids) -> Probe`, `note_styles(paragraphs) -> Vec<StyleHint>`,
+  `note_edits(paragraphs) -> Vec<EditHint>`, `note_edit_other(kind, was, now, before, after) -> String`,
   `rate_note(note_id) -> NoteSummary`, `rate_notes(folder) -> usize`,
   `coin_terms(folder) -> Vec<TermProposal>`, `accept_term(term, definition, note_ids, quote)`.
 - **Chat:** `set_chat_notes(note_ids)`, `chat_notes() -> Vec<NoteSummary>`.
@@ -54,6 +56,7 @@ Types (JSON field names are snake_case, arguments camelCase on the wire, see [[t
 ```
 Probe        { thesis, conclusion, questions: [string] }
 StyleHint    { para: usize, block: "title"|"heading"|"quote"|"text", italic: [string] }
+EditHint     { para: usize, kind: "fix"|"clear"|"tighten"|"polish", was: string, now: string }
 TermProposal { term, definition, note_ids: [i64], quotes: [string] }
 NoteSummary  { id, folder_id, title, preview, source_session_id, quality, quality_why, words, archived, updated_at }
 ```
@@ -63,12 +66,14 @@ NoteSummary  { id, folder_id, title, preview, source_session_id, quality, qualit
 All go through `note_model(state, system, user, reasoning)` in `commands.rs`: one request to the
 loaded model, nothing around it, nothing kept. The store lock is never held across it
 ([[invariants]] #20). Each ends the system prompt with `settings::language_instruction()`, except
-`note_styles`, whose output is verbatim phrases of the page and has no prose to translate.
+`note_styles`, whose output is verbatim phrases of the page and has no prose to translate. (`note_edits` and `note_edit_other` do end with it: their replacements are prose, in the page's language.)
 
 | Command | Asks for | Reasoning | Reply format | Checked by |
 |---|---|---|---|---|
 | `note_probe` | The topic or truth the fragments seem to point at, where they seem to be heading, 3–5 concrete questions. No flattery, tentative, may say it cannot tell. 1–12 notes, blank ones skipped, ~14,000 chars shared out (longest cut first). | the setting's | `THESIS:` `CONCLUSION:` `Q:` lines | `reading::parse`: tolerant of bullets, numbering, bold labels, wrapped lines; an empty thesis is an error |
 | `note_styles` | Per paragraph that needs it, a role and up to 3 phrases to italicise, copied exactly. First 80 paragraphs, each sent cut to 600 characters. | off | `N \| role \| phrase ; phrase` | `styles::parse`: N in range and not blank, role one of four, phrase **verbatim in the original paragraph** and shorter than it; a `text` hint with no phrase is dropped |
+| `note_edits` | The Editor. A copy editor getting private notes ready to publish: per exact phrase, a replacement of kind `fix` (spelling, grammar, punctuation, a typo), `clear` (vague, ambiguous, clumsy wording made precise), `tighten` (padding, repetition) or `polish` (casual, slangy, hedged wording made fit to publish). Told never to add a fact, name, number, source or claim, never to make the writer sound surer than they are, to keep their voice, to leave quotations alone, and to make at most three non-overlapping changes a paragraph. First 80 paragraphs, each sent cut to 1,500 characters. | off | `N \| kind \| phrase \| replacement` | `edits::parse`: N in range and not blank, kind one of four, phrase **verbatim in the original paragraph** and at most 280 characters (one under 8 characters must occur once), replacement at most 400 characters, no longer than 4x the phrase + 40, with a word in it, and not the phrase again (a change of case alone is a change); overlapping phrases dropped, three a paragraph, forty a page, page order |
+| `note_edit_other` | Another replacement for one phrase of a tracked change: the phrase, the change already proposed, the kind wanted, the words around it. One line, plain text, not the same as either. | off | the replacement alone | `edits::clean_other`: first line, bullet, `Replacement:` label and wrapping quotes taken off; refused when it is the phrase again or the one already shown (case aside) |
 | `rate_note`, `rate_notes` | Score 0–10 on: clear claim, specific, not already obvious, builds toward a larger idea. Told it is not to be kind. One short reason. 6 notes a request, at most 40 notes a call. | off | `id \| score \| why` | `rating::parse`: id must have been asked, first line per id wins, score clamped to 0–10 and divided by 10, unreadable score leaves the note unrated |
 | `coin_terms` | Up to 8 short names for ideas that recur across several of the 30 newest notes, a one-sentence definition, the notes it draws on, 1–3 quotes. | off | `TERM:` `MEANS:` `NOTES:` `QUOTE:` blocks | `terms::parse`: at least 2 distinct note ids that were sent; every kept quote is **verbatim in one of those notes** and at least 6 characters; none left means the proposal is dropped; a name already in use (any case) or repeated is skipped |
 
@@ -113,12 +118,28 @@ Exactly this HTML subset, enforced **on save in the backend** (`sanitise`), and 
 everything (`to_plain`, `to_markdown`, previews, model context):
 
 - blocks: `p`, `h1`, `h2`, `h3`, `blockquote`
-- inline: `em`, `strong`, `br`, and `<span class="ai">` for words the model wrote
+- inline: `em`, `strong`, `br`, `<span class="ai">` for words the model wrote, and the tracked change
+  `<span class="chg-KIND" data-was="ORIGINAL">NEW</span>` (KIND is `fix`, `clear`, `tighten` or `polish`)
+  for words that replaced the person's after they ticked them in the Editor. `class` and `data-was` are the only
+  attributes ever read. A change needs a kind it knows and a non-empty original of at most 2,000 bytes
+  (`MAX_WAS_BYTES`), else it is its words and nothing more; it is never inside AI ink or another change, and
+  AI ink is never inside it. The original is kept in stored form (the six entities, whitespace collapsed) and
+  written with `"`, `<` and `>` as entities. `to_plain` and `to_markdown` read the new words, not the original.
 - everything else is removed before storage. Bodies come from a webview and from pasted web pages, so
   this is a security boundary. The tokenizer is kept small on purpose; no new crates.
 
 The editor (`contenteditable`) writes and reads exactly this subset, driven through `execCommand`
 (the `web-sys` features list includes `ClipboardEvent` and `HtmlDocument` for it).
+
+## Tracked changes (the Editor)
+
+The one place the model's words stand where the person's were. `note_edits` returns proposals; the window lists
+them; only the ones ticked go into the page, each as a tracked change (above) over a phrase that sits whole in
+one plain run of text, so that reverting restores exactly what was there. The page colours each kind (blue
+clarity, red correction, teal concise, violet polish; never yellow, which is `--gold`'s). Hovering a change
+offers **Accept change** (the new words become the person's own: the marking and original go), **Suggest
+other** (`note_edit_other`; the span's words are replaced and its original kept) and **Revert to original**.
+Nothing is stored by the commands; the page is saved like any other edit. See [[invariants]] #11.
 
 ## Where AI text comes from
 
@@ -158,8 +179,8 @@ term is a definition, not an idea: it has no evidence and is not on the map.
 
 ## Tests
 
-`notes/mod.rs` has 43 unit tests (the sanitiser has most of them). The submodules have their own:
-`text.rs`, `reading.rs`, `styles.rs`, `rating.rs`, `terms.rs`, each with messy-reply cases for its
+`notes/mod.rs` has 50 unit tests (the sanitiser has most of them, the tracked change included). The submodules have their own:
+`text.rs`, `reading.rs`, `styles.rs`, `edits.rs`, `rating.rs`, `terms.rs`, each with messy-reply cases for its
 parser. `store/notes.rs` tests rating selection, reading queries and the bin round trip.
 `store/mod.rs` tests coined terms (accept, duplicates, re-read, archive, bin, folders) and
 `store/schema.rs` the migration of the new columns. `commands.rs` `chat_notes_tests` covers

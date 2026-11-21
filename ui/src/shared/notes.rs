@@ -5,8 +5,10 @@
 //! and how plain text becomes the HTML a note's body is kept in.
 //!
 //! A body is a sanitised subset of HTML: the blocks `p`, `h1`, `h2`, `h3` and
-//! `blockquote`, the inline `em`, `strong` and `br`, and `<span class="ai">`
-//! around words a model wrote. The backend enforces it on save; the editor
+//! `blockquote`, the inline `em`, `strong` and `br`, `<span class="ai">` around
+//! words a model wrote, and `<span class="chg-KIND" data-was="…">` around words
+//! that replaced the writer's own and wait for them to accept or revert the
+//! change. The backend enforces it on save; the editor
 //! writes and reads exactly that subset, so what goes out and what comes back
 //! are the same page.
 
@@ -252,6 +254,164 @@ pub async fn note_probe(note_ids: &[i64]) -> R<Probe> {
 /// that have words in them, in order; each hint's `para` indexes that list.
 pub async fn note_styles(paragraphs: &[String]) -> R<Vec<StyleHint>> {
     invoke("note_styles", json!({ "paragraphs": paragraphs })).await
+}
+
+// ── the Editor: changes to a page's words ───────────────────────────────────
+
+/// What a change to the words is for. Each has its own colour on the page
+/// (`chg-fix`, `chg-clear`, `chg-tighten`, `chg-polish` in `styles/notes.css`);
+/// yellow is the notebook's own and none of them uses it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditKind {
+    Fix,
+    Clear,
+    Tighten,
+    Polish,
+}
+
+impl EditKind {
+    pub const ALL: [EditKind; 4] = [EditKind::Fix, EditKind::Clear, EditKind::Tighten, EditKind::Polish];
+
+    /// The backend's word for it, in any case; `None` for one it should not
+    /// have sent.
+    pub fn parse(name: &str) -> Option<EditKind> {
+        let name = name.trim().to_lowercase();
+        EditKind::ALL.into_iter().find(|k| k.name() == name)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            EditKind::Fix => "fix",
+            EditKind::Clear => "clear",
+            EditKind::Tighten => "tighten",
+            EditKind::Polish => "polish",
+        }
+    }
+
+    /// The class a change of this kind wears on the page.
+    pub fn class(self) -> &'static str {
+        match self {
+            EditKind::Fix => "chg-fix",
+            EditKind::Clear => "chg-clear",
+            EditKind::Tighten => "chg-tighten",
+            EditKind::Polish => "chg-polish",
+        }
+    }
+
+    /// The kind a class names, among others.
+    pub fn from_class(class: &str) -> Option<EditKind> {
+        EditKind::ALL.into_iter().find(|k| k.class() == class)
+    }
+
+    /// The i18n key of the kind's name.
+    pub fn label_key(self) -> &'static str {
+        match self {
+            EditKind::Fix => "notes_edit_fix",
+            EditKind::Clear => "notes_edit_clear",
+            EditKind::Tighten => "notes_edit_tighten",
+            EditKind::Polish => "notes_edit_polish",
+        }
+    }
+
+    /// The i18n key of what the kind is for.
+    pub fn tip_key(self) -> &'static str {
+        match self {
+            EditKind::Fix => "notes_edit_fix_tip",
+            EditKind::Clear => "notes_edit_clear_tip",
+            EditKind::Tighten => "notes_edit_tighten_tip",
+            EditKind::Polish => "notes_edit_polish_tip",
+        }
+    }
+}
+
+/// What a tracked change keeps of the words it replaced, as an attribute of its
+/// span. The backend reads this one and `class`, and no other.
+pub const WAS_ATTR: &str = "data-was";
+
+/// One proposed replacement, as the backend sends it. `para` counts the page's
+/// blocks that have words in them, from nought, as for a style.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct EditHint {
+    pub para: usize,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub was: String,
+    #[serde(default)]
+    pub now: String,
+}
+
+/// One row of the Editor's window: a phrase and what would stand in its place.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EditRow {
+    /// The row's place in the list, which is what the ticks are kept by.
+    pub id: usize,
+    pub para: usize,
+    pub kind: EditKind,
+    pub was: String,
+    pub now: String,
+}
+
+/// The backend's hints as rows, in the order they came. A hint for a paragraph
+/// the page does not have (the model counted wrong), of a kind not known, that
+/// replaces a phrase the paragraph does not hold or with itself would each do
+/// nothing, so they are left out, and so is a phrase that is already a row.
+pub fn edit_rows(hints: &[EditHint], blocks: &[StyleBlock]) -> Vec<EditRow> {
+    let mut rows: Vec<EditRow> = Vec::new();
+    for hint in hints {
+        let Some(block) = blocks.get(hint.para) else { continue };
+        let Some(kind) = EditKind::parse(&hint.kind) else { continue };
+        let (was, now) = (hint.was.trim(), hint.now.trim());
+        if was.is_empty()
+            || now.is_empty()
+            || was == now
+            || !block.text.contains(was)
+            || rows.iter().any(|r| r.para == hint.para && r.was == was)
+        {
+            continue;
+        }
+        rows.push(EditRow {
+            id: rows.len(),
+            para: hint.para,
+            kind,
+            was: was.to_string(),
+            now: now.to_string(),
+        });
+    }
+    rows
+}
+
+/// Where `phrase` first stands in `text`, as the start and end the browser
+/// counts in: UTF-16 units, not bytes.
+pub fn utf16_span(text: &str, phrase: &str) -> Option<(u32, u32)> {
+    let at = text.find(phrase)?;
+    let start = u32::try_from(text[..at].encode_utf16().count()).ok()?;
+    let len = u32::try_from(phrase.encode_utf16().count()).ok()?;
+    Some((start, start + len))
+}
+
+/// Propose changes to the words of a page. `paragraphs` are the plain texts of
+/// its blocks that have words in them, in order; each hint's `para` indexes that
+/// list, and each `was` is in its paragraph word for word.
+pub async fn note_edits(paragraphs: &[String]) -> R<Vec<EditHint>> {
+    invoke("note_edits", json!({ "paragraphs": paragraphs })).await
+}
+
+/// Another replacement for the phrase of a change: `was` is the phrase as the
+/// writer wrote it, `now` what stands there, `before` and `after` the page
+/// round it.
+pub async fn note_edit_other(
+    kind: EditKind,
+    was: &str,
+    now: &str,
+    before: &str,
+    after: &str,
+) -> R<String> {
+    invoke(
+        "note_edit_other",
+        json!({ "kind": kind.name(), "was": was, "now": now, "before": before, "after": after }),
+    )
+    .await
 }
 
 /// Rate one note. The page has to be saved first: it is the stored body that
@@ -951,6 +1111,64 @@ mod tests {
              <p><span class=\"ai\">Next</span></p>"
         );
         assert_eq!(ai_html("  "), "");
+    }
+
+    fn edit(para: usize, kind: &str, was: &str, now: &str) -> EditHint {
+        EditHint { para, kind: kind.into(), was: was.into(), now: now.into() }
+    }
+
+    #[test]
+    fn the_four_kinds_are_named_and_classed_once_each() {
+        for k in EditKind::ALL {
+            assert_eq!(EditKind::parse(k.name()), Some(k));
+            assert_eq!(EditKind::from_class(k.class()), Some(k));
+            assert_eq!(k.class(), format!("chg-{}", k.name()));
+        }
+        assert_eq!(EditKind::parse(" Clear "), Some(EditKind::Clear));
+        assert_eq!(EditKind::parse("style"), None);
+        assert_eq!(EditKind::from_class("ai"), None);
+        assert_eq!(EditKind::from_class("chg-yellow"), None);
+    }
+
+    #[test]
+    fn a_hint_that_would_do_nothing_is_not_a_row() {
+        let page = [
+            block("i think rest is kinda part of the work", StyleRole::Text),
+            block("Other words here", StyleRole::Text),
+        ];
+        let rows = edit_rows(
+            &[
+                edit(0, "fix", "i think", "I think"),
+                edit(0, "clear", "kinda part", "part"),
+                edit(0, "fix", "i think", "I believe"),
+                edit(0, "nonsense", "rest", "sleep"),
+                edit(0, "fix", "not here", "x"),
+                edit(0, "fix", "rest", "rest"),
+                edit(0, "fix", "rest", " "),
+                edit(5, "fix", "rest", "sleep"),
+                edit(1, "polish", "Other words", "Further words"),
+            ],
+            &page,
+        );
+        let seen: Vec<(usize, EditKind, &str)> =
+            rows.iter().map(|r| (r.para, r.kind, r.was.as_str())).collect();
+        assert_eq!(
+            seen,
+            vec![
+                (0, EditKind::Fix, "i think"),
+                (0, EditKind::Clear, "kinda part"),
+                (1, EditKind::Polish, "Other words"),
+            ]
+        );
+        assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn a_phrase_is_placed_in_the_units_the_browser_counts_in() {
+        assert_eq!(utf16_span("a kinda b", "kinda"), Some((2, 7)));
+        // One UTF-16 unit each for the accented letters, two for the emoji.
+        assert_eq!(utf16_span("żółć 😀 kinda", "kinda"), Some((8, 13)));
+        assert_eq!(utf16_span("abc", "d"), None);
     }
 
     #[test]

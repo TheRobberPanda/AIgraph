@@ -279,6 +279,8 @@ pub fn run() {
             commands::note_suggest_prompts,
             commands::note_probe,
             commands::note_styles,
+            commands::note_edits,
+            commands::note_edit_other,
             commands::rate_note,
             commands::rate_notes,
             commands::coin_terms,

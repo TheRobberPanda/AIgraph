@@ -31,7 +31,7 @@ use crate::components::settings::Settings;
 use crate::icons::IconClose;
 use crate::shared::folders::folder_color;
 
-use self::places::{chat_callback, note_callback, note_list, render_place, side_panel, Place};
+use self::places::{note_callback, note_list, render_place, side_panel, Place};
 use self::shell::{Layout, Shell, Side, Tab};
 use self::topbar::{Ribbon, StatusBar, Topbar};
 
@@ -129,7 +129,7 @@ fn page(sh: Shell) -> AnyView {
         // middle (`Shell::center_place`) and the list in a side panel.
         Tab::Notes if sh.layout.get() == Layout::Simple => view! {
             <Boundary what="Notes">
-                <Notes folder=sh.folder_sig open_note=sh.open_note on_chat=chat_callback(&sh)>
+                <Notes folder=sh.folder_sig open_note=sh.open_note>
                     {note_list(&sh, ListPrimary::OpenNote)}
                 </Notes>
             </Boundary>

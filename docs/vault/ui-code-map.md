@@ -76,7 +76,7 @@ Import:
 
 Making and asking:
 - `notes.rs` — the editor `NoteEditor` (the Notes place; contenteditable page, selection menu, Continue, the head's
-  quality chip and rate / "what am I describing?" buttons, the toolbar's Styles window `StylesSheet`) and `Notes`, the
+  quality chip, the toolbar's Editor window `EditorSheet` and the tracked-change menu `ChangeMenu`) and `Notes`, the
   Simple layout's page that sets the list (passed in as children) beside it. Which note shows is `Shell::open_note`.
 - `note_reading.rs` — `NoteReading`, the "Reading" sheet: what one or several notes seem to describe, and its questions.
   Hosts say what "Add to page" and "Answer in chat" do (`on_insert`, `on_chat`).

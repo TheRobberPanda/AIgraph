@@ -81,7 +81,7 @@ pub fn has_text(paragraphs: &[String]) -> bool {
 /// The paragraph number in the first part of a line: `3`, `[3]`, `P3`, `3.` or
 /// `#3`. Whatever surrounds it is ignored; the role and phrases are what are
 /// checked.
-fn paragraph_number(field: &str) -> Option<usize> {
+pub(super) fn paragraph_number(field: &str) -> Option<usize> {
     let from = field.find(|c: char| c.is_ascii_digit())?;
     field[from..].chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok()
 }

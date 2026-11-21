@@ -33,6 +33,7 @@ Markup that uses them: `ui/src/components/notes.rs`, `notes_list.rs`, `note_read
 |---|---|
 | `nt-shell`, `nt-grid`, `nt-list-col`, `nt-pane`, `nt-solo`, `nt-compact`, `nt-empty*` | The page of the Simple layout and the editor's frame |
 | `nt-ed-head`, `nt-title`, `nt-status`, `nt-chat-mark`, `nt-toolbar`, `nt-tool*`, `nt-scroll`, `nt-page`, `nt-doc` (and `.ai`) | The editor: head, toolbar, the page. `.nt-doc .ai` is the model's ink |
+| `chg-fix`, `chg-clear`, `chg-tighten`, `chg-polish`, `nt-kind`, `nt-change-menu`, `nt-change-head`, `nt-change-was`, `nt-edit-*` | The Editor's tracked changes. The `chg-KIND` classes are stored in note bodies and read by the backend sanitiser (`edits::Kind::class`): never rename one. They set `--chg`; `.nt-doc span[data-was]` draws the tint and underline from it, `.nt-kind` is the chip. No yellow: `--gold` is the notebook's own |
 | `nt-continue`, `nt-menu*`, `nt-chip*` | Continue button and the floating selection menu |
 | `nt-head-btn`, `nt-quality` (`.strong`) | The editor head's rate / "what am I describing?" buttons and the rating chip |
 | `nt-list-tools`, `rail-strong`, `nt-row-chat`, `nt-row-btn` | The Notes list: the tools row under its head, the gold star on a strong note, the chat mark and second button on a row. `.rail-item:has(.rail-strong)` is the faint gold edge. `notes.css` also lets `.rail-head` wrap |

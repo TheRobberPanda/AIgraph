@@ -3,7 +3,12 @@
 //! A note's body is a small HTML subset and nothing else. Block elements are
 //! `p`, `h1`, `h2`, `h3` and `blockquote`; inline ones are `em`, `strong`, `br`
 //! and `<span class="ai">` for words the model wrote, which the editor draws in
-//! another colour. HTML rather than markdown because that is what an editable
+//! another colour. The one other span is a tracked change, which the Editor makes
+//! once the writer has ticked a proposal: `<span class="chg-KIND" data-was="…">`,
+//! the new words with the original they replaced in `data-was`, so the writer can
+//! accept the change or put the original back. It is the only place the model's
+//! words stand where the writer's were, and only the writer's tick puts them there.
+//! HTML rather than markdown because that is what an editable
 //! page hands back, and a subset because the body comes from a webview and from
 //! pasted web pages, and gets put back into a page: every tag, attribute and
 //! entity that is not on the list has to be gone before it is stored.
@@ -18,10 +23,12 @@
 //! What the model is asked about a note or several of them lives in the
 //! submodules, each with its prompt and the parser that reads the reply back:
 //! [`reading`] (what the notes seem to be about), [`styles`] (a look for a
-//! page), [`rating`] (how good a note is) and [`terms`] (names for recurring
-//! ideas). [`text`] is what they share. None of them stores anything or writes
-//! into a note; a reply is only ever shown for the person to accept.
+//! page), [`edits`] (changes to a page's words, to make it fit to publish),
+//! [`rating`] (how good a note is) and [`terms`] (names for recurring ideas).
+//! [`text`] is what they share. None of them stores anything or writes into a
+//! note; a reply is only ever shown for the person to accept.
 
+pub mod edits;
 pub mod rating;
 pub mod reading;
 pub mod styles;
@@ -105,11 +112,25 @@ enum Kind {
     Quote,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How far a change's original may stretch in a stored body, entities and all.
+/// The editor writes at most `edits::MAX_WAS_CHARS` characters, which is far
+/// inside this and inside `MAX_TAG_BYTES`; a longer one is not ours.
+const MAX_WAS_BYTES: usize = 2_000;
+
+/// A tracked change: the words now on the page are its children.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Change {
+    kind: edits::Kind,
+    /// What the words were before, already in stored form.
+    was: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Mark {
     Em,
     Strong,
     Ai,
+    Edit(Change),
 }
 
 #[derive(Debug)]
@@ -233,6 +254,28 @@ impl Builder {
         self.frames.push(Frame { tag: Open::Plain, nodes: Vec::new() });
     }
 
+    /// A `<span>`. Words of the model's or a tracked change are marks, but a
+    /// tracked change is a replacement for the writer's words and holds nothing
+    /// else, and the model's ink does not hold one: either inside the other
+    /// (or a change inside a change) is the outer one's words and nothing more.
+    fn open_span(&mut self, t: &Tag) {
+        let open = |m: fn(&Mark) -> bool| self.frames.iter().any(|f| matches!(&f.tag, Open::Mark(k) if m(k)));
+        let in_edit = open(|m| matches!(m, Mark::Edit(_)));
+        let in_ai = open(|m| matches!(m, Mark::Ai));
+        if in_edit {
+            return self.open_plain();
+        }
+        if t.ai {
+            return self.open_mark(Mark::Ai);
+        }
+        match (t.edit, t.was.as_deref()) {
+            (Some(kind), Some(was)) if !was.is_empty() && !in_ai => {
+                self.open_mark(Mark::Edit(Change { kind, was: was.to_string() }));
+            }
+            _ => self.open_plain(),
+        }
+    }
+
     /// Close the innermost open element that `wanted` accepts, and everything
     /// opened inside it. A closing tag with nothing to close is ignored.
     fn close(&mut self, wanted: impl Fn(&Open) -> bool) {
@@ -266,7 +309,9 @@ impl Builder {
                 }
                 "em" | "i" => self.close(|o| matches!(o, Open::Mark(Mark::Em))),
                 "strong" | "b" => self.close(|o| matches!(o, Open::Mark(Mark::Strong))),
-                "span" => self.close(|o| matches!(o, Open::Plain | Open::Mark(Mark::Ai))),
+                "span" => self.close(|o| {
+                    matches!(o, Open::Plain | Open::Mark(Mark::Ai) | Open::Mark(Mark::Edit(_)))
+                }),
                 n if BREAKS.contains(&n) => self.end_block(),
                 _ => {}
             }
@@ -287,8 +332,7 @@ impl Builder {
             "br" => self.br(),
             "em" | "i" => self.open_mark(Mark::Em),
             "strong" | "b" => self.open_mark(Mark::Strong),
-            "span" if t.ai => self.open_mark(Mark::Ai),
-            "span" => self.open_plain(),
+            "span" => self.open_span(t),
             n if BREAKS.contains(&n) => self.end_block(),
             _ => {}
         }
@@ -365,8 +409,13 @@ fn trim_end(nodes: &mut Vec<Node>) {
 struct Tag {
     name: String,
     closing: bool,
-    /// Whether a `class` attribute names `ai`. The only attribute ever read.
+    /// Whether a `class` attribute names `ai`.
     ai: bool,
+    /// The kind of tracked change a `class` attribute names, if one.
+    edit: Option<edits::Kind>,
+    /// What a `data-was` attribute says, in stored form: the original of a
+    /// tracked change. `class` and `data-was` are the only attributes ever read.
+    was: Option<String>,
     /// Where the tag ends, just past its `>`.
     end: usize,
 }
@@ -406,6 +455,8 @@ fn lex(html: &str, at: usize) -> Option<Markup> {
     let name = html[name_start..i].to_ascii_lowercase();
 
     let mut ai = false;
+    let mut edit = None;
+    let mut was = None;
     loop {
         while i < limit && (b[i].is_ascii_whitespace() || b[i] == b'/') {
             i += 1;
@@ -425,6 +476,7 @@ fn lex(html: &str, at: usize) -> Option<Markup> {
             i += 1;
         }
         let is_class = b[name_from..i].eq_ignore_ascii_case(b"class");
+        let is_was = b[name_from..i].eq_ignore_ascii_case(b"data-was");
         while i < limit && b[i].is_ascii_whitespace() {
             i += 1;
         }
@@ -457,13 +509,18 @@ fn lex(html: &str, at: usize) -> Option<Markup> {
                 to = i;
             }
             if is_class {
-                ai |= String::from_utf8_lossy(&b[from..to])
-                    .split_ascii_whitespace()
-                    .any(|c| c == "ai");
+                let classes = String::from_utf8_lossy(&b[from..to]);
+                ai |= classes.split_ascii_whitespace().any(|c| c == "ai");
+                edit = edit.or_else(|| classes.split_ascii_whitespace().find_map(edits::Kind::from_class));
+            } else if is_was {
+                // Entities are kept to the allowed six, like any other text; a
+                // value too long to be one of ours is as good as none.
+                let value = ingest(&String::from_utf8_lossy(&b[from..to]));
+                was = Some(value).filter(|v| v.len() <= MAX_WAS_BYTES);
             }
         }
     }
-    Some(Markup::Tag(Tag { name, closing, ai, end: i }))
+    Some(Markup::Tag(Tag { name, closing, ai, edit, was, end: i }))
 }
 
 /// Where the content of a `script` or `style` element ends, just past its
@@ -564,16 +621,25 @@ fn write_nodes(nodes: &[Node], out: &mut String) {
             Node::Text(s) => out.push_str(s),
             Node::Br => out.push_str("<br>"),
             Node::Mark(m, children) => {
-                out.push_str(match m {
-                    Mark::Em => "<em>",
-                    Mark::Strong => "<strong>",
-                    Mark::Ai => "<span class=\"ai\">",
-                });
+                match m {
+                    Mark::Em => out.push_str("<em>"),
+                    Mark::Strong => out.push_str("<strong>"),
+                    Mark::Ai => out.push_str("<span class=\"ai\">"),
+                    Mark::Edit(c) => {
+                        // `ingest` kept the six entities and left `"`, `<` and
+                        // `>` as they came, which an attribute cannot hold.
+                        let was = c.was.replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;");
+                        out.push_str(&format!(
+                            "<span class=\"{}\" data-was=\"{was}\">",
+                            c.kind.class()
+                        ));
+                    }
+                }
                 write_nodes(children, out);
                 out.push_str(match m {
                     Mark::Em => "</em>",
                     Mark::Strong => "</strong>",
-                    Mark::Ai => "</span>",
+                    Mark::Ai | Mark::Edit(_) => "</span>",
                 });
             }
         }
@@ -658,6 +724,8 @@ fn markdown_nodes(nodes: &[Node], out: &mut String) {
         match node {
             Node::Text(s) => out.push_str(&decode(s)),
             Node::Br => out.push('\n'),
+            // A pending change is read as the words now on the page.
+            Node::Mark(Mark::Edit(_), children) => markdown_nodes(children, out),
             Node::Mark(m, children) => {
                 let mut inner = String::new();
                 markdown_nodes(children, &mut inner);
@@ -674,6 +742,7 @@ fn markdown_nodes(nodes: &[Node], out: &mut String) {
                     Mark::Em => ("*", "*"),
                     Mark::Strong => ("**", "**"),
                     Mark::Ai => ("<ai>", "</ai>"),
+                    Mark::Edit(_) => unreachable!("handled above"),
                 };
                 out.push_str(lead);
                 out.push_str(open);
@@ -1120,6 +1189,83 @@ mod tests {
             sanitise("<p><span class=\"ai\">a<span>b</span>c</span>d</p>"),
             "<p><span class=\"ai\">abc</span>d</p>"
         );
+    }
+
+    #[test]
+    fn a_tracked_change_keeps_its_kind_and_its_original() {
+        for kind in edits::Kind::ALL {
+            let body = format!(
+                "<p>so <span class=\"{}\" data-was=\"kinda unsure\">uncertain</span> now</p>",
+                kind.class()
+            );
+            assert_eq!(sanitise(&body), body);
+        }
+    }
+
+    #[test]
+    fn a_tracked_change_without_an_original_or_of_an_unknown_kind_is_only_its_words() {
+        assert_eq!(
+            sanitise(concat!(
+                "<p><span class=\"chg-clear\">a</span>",
+                "<span class=\"chg-clear\" data-was=\"\">b</span>",
+                "<span class=\"chg-yellow\" data-was=\"x\">c</span>",
+                "<span data-was=\"x\">d</span></p>"
+            )),
+            "<p>abcd</p>"
+        );
+    }
+
+    #[test]
+    fn the_original_of_a_change_is_escaped_and_nothing_else_is_read() {
+        let once = sanitise(
+            "<p><span class='chg-fix' onclick=\"evil()\" data-was='say \"hi\" <b>x</b> &amp; &bogus; \u{7}now'>y</span></p>",
+        );
+        assert_eq!(
+            once,
+            "<p><span class=\"chg-fix\" data-was=\"say &quot;hi&quot; &lt;b&gt;x&lt;/b&gt; &amp; &amp;bogus; now\">y</span></p>"
+        );
+        assert_eq!(sanitise(&once), once, "a body that has been through it comes out unchanged");
+    }
+
+    #[test]
+    fn an_original_too_long_to_be_ours_is_dropped_with_its_change() {
+        let long = "x".repeat(MAX_WAS_BYTES + 1);
+        assert_eq!(
+            sanitise(&format!("<p><span class=\"chg-fix\" data-was=\"{long}\">y</span></p>")),
+            "<p>y</p>"
+        );
+        let fits = "x".repeat(edits::MAX_WAS_CHARS);
+        let body = format!("<p><span class=\"chg-fix\" data-was=\"{fits}\">y</span></p>");
+        assert_eq!(sanitise(&body), body);
+    }
+
+    #[test]
+    fn a_change_is_never_inside_ai_ink_or_another_change_and_ink_is_never_inside_one() {
+        assert_eq!(
+            sanitise("<p><span class=\"ai\">a<span class=\"chg-fix\" data-was=\"x\">b</span></span></p>"),
+            "<p><span class=\"ai\">ab</span></p>"
+        );
+        assert_eq!(
+            sanitise(concat!(
+                "<p><span class=\"chg-fix\" data-was=\"x\">a",
+                "<span class=\"chg-clear\" data-was=\"y\">b</span>",
+                "<span class=\"ai\">c</span>d</span>e</p>"
+            )),
+            "<p><span class=\"chg-fix\" data-was=\"x\">abcd</span>e</p>"
+        );
+    }
+
+    #[test]
+    fn a_change_sits_inside_emphasis_and_emphasis_inside_a_change() {
+        let body = "<p><strong>a <span class=\"chg-polish\" data-was=\"b\">c <em>d</em></span></strong></p>";
+        assert_eq!(sanitise(body), body);
+    }
+
+    #[test]
+    fn plain_text_and_markdown_read_the_new_words_not_the_original() {
+        let body = "<p>so <span class=\"chg-clear\" data-was=\"kinda unsure\">uncertain</span> now</p>";
+        assert_eq!(to_plain(body), "so uncertain now");
+        assert_eq!(to_markdown("", body), "so uncertain now\n");
     }
 
     #[test]

@@ -7571,6 +7571,52 @@ pub async fn note_styles(
     Ok(styles::parse(&reply, &paragraphs))
 }
 
+/// Proposed changes to a page's words, to make it fit to publish: phrases to
+/// replace, each of a kind, every one checked to be in the page word for word.
+/// `paragraphs` are sent by the editor, as for `note_styles`. Nothing is applied
+/// or stored here; the writer ticks what they want and the page takes it as a
+/// tracked change. Reasoning is off.
+#[tauri::command]
+pub async fn note_edits(
+    state: State<'_, AppState>,
+    paragraphs: Vec<String>,
+) -> Result<Vec<crate::notes::edits::EditHint>, String> {
+    use crate::notes::edits;
+    if !edits::has_text(&paragraphs) {
+        return Ok(Vec::new());
+    }
+    let reply =
+        note_model(&state, edits::system(), edits::request(&paragraphs), Some(false)).await?;
+    Ok(edits::parse(&reply, &paragraphs))
+}
+
+/// Another replacement for the phrase of a tracked change, when the writer does
+/// not like the one proposed. `before` and `after` are the page around it. The
+/// reply is one new replacement, never the original and never the one already
+/// shown. Reasoning is off.
+#[tauri::command]
+pub async fn note_edit_other(
+    state: State<'_, AppState>,
+    kind: String,
+    was: String,
+    now: String,
+    before: String,
+    after: String,
+) -> Result<String, String> {
+    use crate::notes::edits;
+    let kind = edits::Kind::parse(&kind).ok_or("That kind of change is not one I know.")?;
+    edits::check_other(&was)?;
+    let reply = note_model(
+        &state,
+        edits::other_system(),
+        edits::other_request(kind, &was, &now, &before, &after),
+        Some(false),
+    )
+    .await?;
+    edits::clean_other(&reply, &was, &now)
+        .ok_or_else(|| "The model had nothing else to suggest. Try again.".to_string())
+}
+
 /// The model's rating of one note, even a short or already-rated one. The
 /// store is not held while the model reads it.
 #[tauri::command]

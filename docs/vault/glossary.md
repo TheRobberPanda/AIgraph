@@ -79,6 +79,9 @@ words, the UI word is what the person sees and the code word is in parentheses.
   questions (`note_probe`, `notes/reading.rs`). Shown, not stored.
 - **Style hint** — a proposed role (title, heading, quote, text) and phrases to italicise for one
   paragraph of a page (`note_styles`, `StyleHint`). The phrases are checked verbatim.
+- **Edit hint / tracked change** — a proposed replacement of one exact phrase, of kind `fix`, `clear`, `tighten` or
+  `polish`, to make a page fit to publish (`note_edits`, `EditHint`, `notes/edits.rs`). Once the person ticks it, it
+  stands in the page as `<span class="chg-KIND" data-was="…">` until they accept or revert it.
 - **Quality / rating** — a 0..1 score and one sentence for a note (`notes.quality`,
   `quality_why`), made by `rate_note` / `rate_notes`; and for an idea (`ideas.quality`, `quality_why`),
   made by `rate_idea` / `rate_ideas` so the strong ones can be highlighted on the map. An opinion
@@ -87,6 +90,7 @@ words, the UI word is what the person sees and the code word is in parentheses.
   latest message under a `[notes]` block, are re-read every send, and are never stored. See
   [[chat-pipeline]].
 - **AI span** — `<span class="ai">` in a note body; the model's words.
+- **Editor** — the editor toolbar's button (it was "Styles") that proposes changes to a page's words and look; `EditorSheet`.
 - **Make** — writing a document from a folder's conversations. Outputs are `make_outputs`.
   Not part of the map.
 - **Ask** — a question put to a folder; the answer is read, not filed.

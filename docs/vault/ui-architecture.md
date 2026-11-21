@@ -115,15 +115,16 @@ on leaving. Anything that must act on the page goes through `Ed` (`flush`, `touc
 ### The model's help for notes
 
 All of it is shown for the writer to accept, or inserted as `<span class="ai">` ink; nothing is written over the
-writer's words ([[invariants]] #11). Command wrappers and the pure logic are in `shared/notes.rs`; the backend
+writer's words except what they tick in the Editor, which stands as a tracked change they can revert ([[invariants]] #11). Command wrappers and the pure logic are in `shared/notes.rs`; the backend
 side is [[notes-subsystem]].
 
 | Feature | Where it is wired | Commands |
 |---|---|---|
-| "Styles" window: propose block kinds (title, heading, quote, text) and italic phrases; apply to the live page only | `notes.rs` `StylesSheet`, opened by the toolbar's Styles button. Rows come from `style_rows`; `apply_styles` sets a block with `formatBlock` and a phrase with `italic`, skipping paragraphs that no longer match what was read | `note_styles` |
-| "What am I describing?": thesis, direction, questions | `note_reading.rs` `NoteReading`. Opened from the editor head (reads the open note; "Add to page" inserts a question as AI ink via `insert_ai`) and from the Notes list's tools row (the 12 newest non-archived notes, `newest_note_ids`) | `note_probe` |
+| "Editor" window: propose changes to the words (tracked changes) and to the look (block kinds, italic phrases), tick, apply | `notes.rs` `EditorSheet`, opened by the toolbar's Editor button; the two questions are asked together (`futures::join!`). Wording rows come from `edit_rows`; `apply_edits` cuts the text node and puts a `span.chg-KIND[data-was]` in (`track_change`), skipping a paragraph that no longer matches what was read or a phrase that is not whole in one plain run of text. Look rows come from `style_rows`; `apply_styles` (run first: it moves no word) sets a block with `formatBlock` and a phrase with `italic`. The window closes on a clean apply, to leave the changes on the page | `note_edits`, `note_styles` |
+| Tracked-change menu | `notes.rs` `ChangeMenu`, a `position: fixed` menu over a `span[data-was]` the pointer rests on (or that is clicked): Accept change (`accept_change`), Suggest other (`note_edit_other`, shares `Ed::busy`), Revert to original (`revert_change`). `Hovered` is its anchor; `change_turn` is the counter that lets a later hover or leave call off an earlier one | `note_edit_other` |
+| "What am I describing?": thesis, direction, questions | `note_reading.rs` `NoteReading`. Opened from the Notes list's tools row (the 12 newest non-archived notes, `newest_note_ids`) | `note_probe` |
 | Chatting about notes | "Answer in chat" and "Talk about it" call `set_chat_notes`, then `on_chat` (the shell's `talk_about_notes`). The chip above the composer, `app/chat.rs` `ChatNotes`, reads `chat_notes` on mount, on `CHAT_NOTES_CHANGED` and when `rail_version` moves (a conversation was filed) | `set_chat_notes`, `chat_notes` |
-| Ratings | The list's "Rate notes" (`rate_notes`); the editor head's chip and "Rate this note" (`rate_note`). A note at or above `STRONG_QUALITY` (0.7) gets the gold star `rail-strong` in the list. Quality is a sort rule (`SortKey::Quality`, `Metric::Quality`); unrated notes sort last either way | `rate_note`, `rate_notes` |
+| Ratings | The list's "Rate notes" (`rate_notes`); the editor head shows a note's chip but has no button to rate or to open the reading (`rate_note` and the head's `NoteReading` have no caller in the editor now). A note at or above `STRONG_QUALITY` (0.7) gets the gold star `rail-strong` in the list. Quality is a sort rule (`SortKey::Quality`, `Metric::Quality`); unrated notes sort last either way | `rate_note`, `rate_notes` |
 | Coined terms | Definitions page: "Coin terms" opens `coin_terms.rs` `CoinTerms`. A kept term (`accept_term`) is a `Definition` with `origin == "coined"`; its row opens its first note | `coin_terms`, `accept_term` |
 
 Events: the backend sends `notes:changed` after ratings and `ideas:changed` when a term is coined. The one in-process

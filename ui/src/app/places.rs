@@ -176,7 +176,6 @@ pub(super) fn render_place(sh: &Shell, kind: Place, compact: bool) -> AnyView {
                 folder=sh.folder_sig
                 open_note=sh.open_note
                 compact=compact
-                on_chat=chat_callback(&sh)
             />
         }
         .into_any(),

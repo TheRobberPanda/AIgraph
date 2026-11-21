@@ -1,0 +1,504 @@
+//! The Editor: proposing changes to the words of a page so it can be published.
+//!
+//! The model reads the page as numbered paragraphs and proposes replacements for
+//! exact phrases of it, each of one of four kinds. Like a quotation in an
+//! extraction, a phrase to replace must be in the paragraph word for word or the
+//! line is dropped, so nothing the model says can reach a word it was not shown.
+//!
+//! Nothing here touches a note. The window shows the proposals, the writer ticks
+//! the ones they want, and only then does the page take them, as a tracked change
+//! (`<span class="chg-KIND" data-was="…">`, see [`super`]) that keeps the
+//! original until the writer accepts or reverts it.
+
+use serde::Serialize;
+
+use super::{styles, text};
+
+/// A longer page is edited for its first this many paragraphs.
+pub const MAX_PARAGRAPHS: usize = styles::MAX_PARAGRAPHS;
+
+/// How much of one paragraph the model is shown. Phrases are still checked
+/// against the whole of it. More than the styles window shows: a sentence cannot
+/// be reworded from its first half.
+const PARAGRAPH_CHARS: usize = 1_500;
+
+/// The phrase a change replaces is kept in the page as an attribute, and a tag
+/// has a length limit (see `MAX_TAG_BYTES`), so a change covers a sentence at
+/// most.
+pub const MAX_WAS_CHARS: usize = 280;
+pub const MAX_NOW_CHARS: usize = 400;
+
+/// A paragraph with more than this many proposals has been rewritten, not edited.
+const MAX_PER_PARAGRAPH: usize = 3;
+const MAX_EDITS: usize = 40;
+
+/// What a change is for. The page draws each in its own colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// A spelling, grammar or punctuation error.
+    Fix,
+    /// Vague, ambiguous or clumsy wording made precise.
+    Clear,
+    /// Padding and repetition cut down to what it says.
+    Tighten,
+    /// Casual or unfinished wording made fit to publish.
+    Polish,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 4] = [Kind::Fix, Kind::Clear, Kind::Tighten, Kind::Polish];
+
+    /// The model's word for it, and the UI's.
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Fix => "fix",
+            Kind::Clear => "clear",
+            Kind::Tighten => "tighten",
+            Kind::Polish => "polish",
+        }
+    }
+
+    /// The class a change of this kind wears on the page.
+    pub fn class(self) -> &'static str {
+        match self {
+            Kind::Fix => "chg-fix",
+            Kind::Clear => "chg-clear",
+            Kind::Tighten => "chg-tighten",
+            Kind::Polish => "chg-polish",
+        }
+    }
+
+    /// The kind a model's word names, in any case, with punctuation round it.
+    pub fn parse(word: &str) -> Option<Kind> {
+        let word = text::unquote(word.trim().trim_end_matches(['.', ':', ','])).to_lowercase();
+        Kind::ALL.into_iter().find(|k| k.name() == word)
+    }
+
+    /// The kind a class names; `None` for any other class.
+    pub fn from_class(class: &str) -> Option<Kind> {
+        Kind::ALL.into_iter().find(|k| k.class() == class)
+    }
+
+    fn gloss(self) -> &'static str {
+        match self {
+            Kind::Fix => "fix: correct a spelling, grammar or punctuation error",
+            Kind::Clear => "clear: make vague, ambiguous or clumsy wording precise and easy to follow",
+            Kind::Tighten => "tighten: cut padding, filler or repetition down to what it says",
+            Kind::Polish => "polish: make casual or unfinished wording fit to publish",
+        }
+    }
+}
+
+/// One proposed replacement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EditHint {
+    /// The paragraph's position in the page, from 0.
+    pub para: usize,
+    /// `fix`, `clear`, `tighten` or `polish`.
+    pub kind: String,
+    /// The phrase to replace, exactly as written in the paragraph.
+    pub was: String,
+    /// What to put there instead.
+    pub now: String,
+}
+
+const BRIEF: &str = "\
+You are a copy editor getting a writer's private notes ready to be published. \
+The page is given as numbered paragraphs. Propose small changes that make the \
+writing correct, clear and credible to a reader who does not know the writer, \
+without changing what the writer means or how they sound.
+
+Each change replaces one exact phrase of a paragraph. Four kinds:
+fix: a spelling, grammar, punctuation or capitalisation error, or a typo.
+clear: wording that is vague, ambiguous or clumsy, made precise and easy to \
+follow; a missing word that makes a sentence hard to read.
+tighten: padding, filler or repetition cut down to what it says.
+polish: casual, slangy, hedged or unfinished wording made fit to publish: \
+confident where the writer is plainly sure, measured where they are not.
+
+Rules:
+- Copy the phrase to replace exactly from the paragraph: the same letters, the \
+same case, the same punctuation. A phrase is a few words up to one sentence, \
+never a whole paragraph and never across two paragraphs.
+- The replacement is plain text on one line and says what the phrase says. \
+Never add a fact, a name, a number, a source, a quotation or a claim the writer \
+did not make. Never make the writer sound more certain than they are. Never \
+drop an idea. Keep the writer's voice, person and tense.
+- Leave quotations (words inside quotation marks) alone unless they hold an \
+error.
+- Propose only what matters. Many paragraphs need nothing; none needs more than \
+three changes. Do not rewrite what already works. Changes in one paragraph must \
+not overlap.
+
+Reply with one line per change, and nothing else, in the form:
+N | kind | phrase to replace | replacement
+where N is the paragraph's number as given.";
+
+pub fn system() -> String {
+    format!("{BRIEF}{}", crate::settings::language_instruction())
+}
+
+/// The paragraphs the model is shown, each as `[N] text` on one line. Blank
+/// paragraphs keep their number and are not listed.
+pub fn request(paragraphs: &[String]) -> String {
+    let mut out = String::from("THE PAGE:\n");
+    for (n, p) in paragraphs.iter().take(MAX_PARAGRAPHS).enumerate() {
+        let one_line = text::collapse(p);
+        if !one_line.is_empty() {
+            out.push_str(&format!("[{n}] {}\n", text::clip(&one_line, PARAGRAPH_CHARS)));
+        }
+    }
+    out.push_str("\nNow give the lines.");
+    out
+}
+
+/// Whether there is anything to ask about.
+pub fn has_text(paragraphs: &[String]) -> bool {
+    styles::has_text(paragraphs)
+}
+
+/// A reply wrapped whole in one pair of quotation marks, without them. Marks
+/// inside, or on one side only, belong to the words and are left.
+fn unwrap_quotes(s: &str) -> &str {
+    let s = s.trim();
+    for (open, close) in [('"', '"'), ('\u{201c}', '\u{201d}'), ('\'', '\''), ('`', '`')] {
+        if let Some(inner) = s.strip_prefix(open).and_then(|t| t.strip_suffix(close)) {
+            if !inner.contains(open) && !inner.contains(close) {
+                return inner.trim();
+            }
+        }
+    }
+    s
+}
+
+/// The same words in the same order, ignoring case and spacing.
+fn same_words(a: &str, b: &str) -> bool {
+    text::collapse(a).to_lowercase() == text::collapse(b).to_lowercase()
+}
+
+/// A replacement worth offering: it has words, is of a sensible length for the
+/// phrase it stands in for, and is not the phrase again. A change of case alone
+/// is a change (`i think` to `I think`); one of spacing alone is not.
+fn usable(was: &str, now: &str) -> bool {
+    let (w, n) = (was.chars().count(), now.chars().count());
+    text::has_word(now) && n <= MAX_NOW_CHARS && n <= w * 4 + 40 && text::collapse(was) != now
+}
+
+/// Check a model's lines against the page it was shown.
+///
+/// A line is kept only if its paragraph exists and is not blank, its kind is one
+/// of the four, the phrase to replace is in the paragraph exactly as written and
+/// short enough to keep (a phrase under eight characters must be the only one of
+/// its kind in the paragraph, or it could be matched somewhere else), and the
+/// replacement is usable. Phrases that overlap are dropped, later ones first. At
+/// most three a paragraph and forty a page are kept, in page order.
+pub fn parse(raw: &str, paragraphs: &[String]) -> Vec<EditHint> {
+    // (paragraph, where the phrase starts, hint)
+    let mut found: Vec<(usize, usize, EditHint)> = Vec::new();
+    for line in raw.lines() {
+        let line = text::strip_bullet(line);
+        let mut parts = line.splitn(4, '|');
+        let (Some(n), Some(kind), Some(was), Some(now)) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let Some(para) = styles::paragraph_number(n).filter(|&n| n < MAX_PARAGRAPHS) else {
+            continue;
+        };
+        let Some(paragraph) = paragraphs.get(para).filter(|p| !p.trim().is_empty()) else {
+            continue;
+        };
+        let Some(kind) = Kind::parse(kind) else { continue };
+        let ok = |c: &str| {
+            c.chars().count() <= MAX_WAS_CHARS
+                && paragraph.contains(c)
+                && (c.chars().count() >= 8 || paragraph.matches(c).count() == 1)
+        };
+        let Some(was) = text::verbatim(was, ok) else { continue };
+        let now = text::collapse(unwrap_quotes(now));
+        if !usable(was, &now) {
+            continue;
+        }
+        let Some(at) = paragraph.find(was) else { continue };
+        let span = at..at + was.len();
+        let clash = found.iter().any(|(p, from, h)| {
+            *p == para && *from < span.end && at < from + h.was.len()
+        });
+        if clash || found.iter().filter(|(p, ..)| *p == para).count() == MAX_PER_PARAGRAPH {
+            continue;
+        }
+        found.push((
+            para,
+            at,
+            EditHint { para, kind: kind.name().to_string(), was: was.to_string(), now },
+        ));
+    }
+    found.sort_by_key(|(para, at, _)| (*para, *at));
+    found.into_iter().map(|(_, _, h)| h).take(MAX_EDITS).collect()
+}
+
+const OTHER_BRIEF: &str = "\
+You are a copy editor getting a writer's private notes ready to be published. A \
+change was proposed to one phrase of the page, and the writer wants another \
+suggestion for the same phrase. You are given the phrase as written, the change \
+already proposed, the kind of change wanted, and the words around it.
+
+Give one different replacement for the phrase: plain text on one line, saying \
+what the phrase says, in the writer's voice, person and tense. Never add a fact, \
+a name, a number, a source or a claim the writer did not make, and never make \
+them sound more certain than they are. Do not repeat the change already \
+proposed. Reply with the replacement only: no quotation marks, no label, no \
+explanation.";
+
+pub fn other_system() -> String {
+    format!("{OTHER_BRIEF}{}", crate::settings::language_instruction())
+}
+
+/// The user turn for another suggestion. The page is only ever quoted as
+/// material, in fenced blocks.
+pub fn other_request(kind: Kind, was: &str, now: &str, before: &str, after: &str) -> String {
+    let fenced = |label: &str, text: &str| format!("{label}:\n\"\"\"\n{text}\n\"\"\"\n");
+    let before = super::tail(before, 1_500).trim();
+    let after = super::head(after, 800).trim();
+    let mut out = String::new();
+    if !before.is_empty() {
+        out.push_str(&fenced("THE PAGE BEFORE THE PHRASE", before));
+        out.push('\n');
+    }
+    out.push_str(&fenced("THE PHRASE AS WRITTEN", was));
+    out.push('\n');
+    out.push_str(&fenced("THE CHANGE ALREADY PROPOSED", now));
+    if !after.is_empty() {
+        out.push('\n');
+        out.push_str(&fenced("THE PAGE AFTER THE PHRASE", after));
+    }
+    out.push_str(&format!("\nKIND OF CHANGE WANTED, {}\n\nNow give the replacement.", kind.gloss()));
+    out
+}
+
+/// Refuse a request that has nothing to work on, before a model is asked.
+pub fn check_other(was: &str) -> Result<(), String> {
+    if !text::has_word(was) {
+        return Err("There is nothing to reword there.".into());
+    }
+    if was.chars().count() > MAX_WAS_CHARS {
+        return Err("That change covers too much to reword. Revert it and try again.".into());
+    }
+    Ok(())
+}
+
+/// The one replacement in a model's reply, or `None` when it gave nothing
+/// usable: its first line, without a bullet, a label or quotation marks round
+/// it, and different from both the phrase and the change already shown.
+pub fn clean_other(raw: &str, was: &str, now: &str) -> Option<String> {
+    let reply = super::clean_reply(raw);
+    let line = reply.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let line = text::strip_bullet(line);
+    // A label the brief forbade: `Replacement: …`.
+    let line = match line.split_once(':') {
+        Some((label, rest)) if label.split_whitespace().count() == 1 && label.len() < 16 && !rest.trim().is_empty() => {
+            let l = label.to_lowercase();
+            if matches!(l.as_str(), "replacement" | "suggestion" | "alternative" | "answer") {
+                rest
+            } else {
+                line
+            }
+        }
+        _ => line,
+    };
+    let now_new = text::collapse(unwrap_quotes(line));
+    (usable(was, &now_new) && !same_words(now, &now_new)).then_some(now_new)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page() -> Vec<String> {
+        [
+            "On rest",
+            "i think rest is kinda part of the work, honestly, like it really really is.",
+            "",
+            "\"The price of bread is a prayer.\"",
+            "The tailor was evil because he was patient and he was also very very patient.",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+    }
+
+    fn hint(para: usize, kind: &str, was: &str, now: &str) -> EditHint {
+        EditHint { para, kind: kind.into(), was: was.into(), now: now.into() }
+    }
+
+    #[test]
+    fn the_four_kinds_round_trip_by_name_and_by_class() {
+        for k in Kind::ALL {
+            assert_eq!(Kind::parse(k.name()), Some(k));
+            assert_eq!(Kind::from_class(k.class()), Some(k));
+        }
+        assert_eq!(Kind::parse("  \"Clear\". "), Some(Kind::Clear));
+        assert_eq!(Kind::parse("style"), None);
+        assert_eq!(Kind::from_class("ai"), None);
+        assert_eq!(Kind::from_class("chg-yellow"), None);
+    }
+
+    #[test]
+    fn the_request_numbers_paragraphs_and_skips_blank_ones() {
+        let r = request(&page());
+        assert!(r.contains("[0] On rest\n"));
+        assert!(r.contains("[4] The tailor"));
+        assert!(!r.contains("[2]"), "blank paragraphs are not listed");
+    }
+
+    #[test]
+    fn a_clean_reply_gives_kinds_phrases_and_replacements() {
+        let hints = parse(
+            "1 | fix | i think | I think\n\
+             1 | polish | kinda part of the work, honestly, like it really really is | part of the work\n\
+             4 | tighten | and he was also very very patient | and very patient",
+            &page(),
+        );
+        assert_eq!(
+            hints,
+            vec![
+                hint(1, "fix", "i think", "I think"),
+                hint(1, "polish", "kinda part of the work, honestly, like it really really is", "part of the work"),
+                hint(4, "tighten", "and he was also very very patient", "and very patient"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_phrase_that_is_not_in_the_paragraph_word_for_word_is_dropped() {
+        assert!(parse("1 | fix | I think rest | I believe rest\n4 | clear | the tailor was evil | the tailor was cruel", &page()).is_empty());
+    }
+
+    #[test]
+    fn an_unknown_kind_an_unchanged_phrase_and_a_wordless_replacement_are_dropped() {
+        for line in [
+            "1 | style | i think | I think",
+            "1 | fix | i think | i  think",
+            "1 | fix | i think | ...",
+            "1 | fix | i think |",
+        ] {
+            assert!(parse(line, &page()).is_empty(), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_change_of_case_alone_is_a_change() {
+        assert_eq!(parse("1 | fix | i think | I think", &page()), vec![hint(1, "fix", "i think", "I think")]);
+    }
+
+    #[test]
+    fn a_replacement_that_runs_away_is_dropped() {
+        let long = "x ".repeat(400);
+        assert!(parse(&format!("1 | clear | i think | {long}"), &page()).is_empty());
+        assert!(parse("1 | clear | rest | rest, which in the end means that a person who is tired should stop", &page()).is_empty());
+    }
+
+    #[test]
+    fn a_short_phrase_that_occurs_twice_is_dropped() {
+        // "really" is in paragraph 1 twice and shorter than eight characters.
+        assert!(parse("1 | tighten | really | very", &page()).is_empty());
+        assert_eq!(parse("1 | tighten | really really | really", &page()).len(), 1);
+    }
+
+    #[test]
+    fn overlapping_phrases_keep_the_first_and_a_paragraph_keeps_three() {
+        let raw = "1 | fix | i think rest | I think rest\n\
+                   1 | polish | rest is kinda | rest is somewhat\n\
+                   1 | clear | like it really really is | as it truly is";
+        let hints = parse(raw, &page());
+        assert_eq!(hints.len(), 2, "{hints:?}");
+        assert_eq!(hints[0].was, "i think rest");
+        assert_eq!(hints[1].was, "like it really really is");
+
+        let paras = vec!["alpha beta gamma delta epsilon zeta eta theta".to_string()];
+        let many = parse(
+            "0 | fix | alpha beta | Alpha beta\n0 | fix | gamma delta | Gamma delta\n\
+             0 | fix | epsilon zeta | Epsilon zeta\n0 | fix | eta theta | Eta theta",
+            &paras,
+        );
+        assert_eq!(many.len(), 3);
+    }
+
+    #[test]
+    fn replacements_come_back_in_page_order_whatever_order_they_were_given() {
+        let hints = parse(
+            "4 | tighten | very very patient | patient\n1 | fix | i think | I think",
+            &page(),
+        );
+        assert_eq!(hints.iter().map(|h| h.para).collect::<Vec<_>>(), vec![1, 4]);
+    }
+
+    #[test]
+    fn bullets_numbering_brackets_and_wrapping_quotes_are_tolerated() {
+        let hints = parse(
+            "Here you go:\n- [1] | Fix | \"i think\" | \"I think\"\n* P4 | TIGHTEN. | very very patient | `patient`",
+            &page(),
+        );
+        assert_eq!(
+            hints,
+            vec![hint(1, "fix", "i think", "I think"), hint(4, "tighten", "very very patient", "patient")]
+        );
+    }
+
+    #[test]
+    fn a_quotation_mark_that_belongs_to_the_words_is_kept() {
+        let paras = vec!["she said it was fine, and that was that".to_string()];
+        let hints = parse("0 | clear | she said it was fine | She said \"it was fine\"", &paras);
+        assert_eq!(hints, vec![hint(0, "clear", "she said it was fine", "She said \"it was fine\"")]);
+    }
+
+    #[test]
+    fn out_of_range_blank_and_malformed_lines_never_panic() {
+        for raw in [
+            "|", "||", "|||", "||||", "9 | fix | a | b", "2 | fix | a | b", "x | fix | i think | I think",
+            "-1 | fix | y | z", "99999999999999999999 | fix | y | z", "\u{0}", "1 | fix | i think",
+        ] {
+            let _ = parse(raw, &page());
+        }
+        assert!(parse("85 | fix | page | Page", &vec!["page".to_string(); 90]).is_empty());
+    }
+
+    #[test]
+    fn a_phrase_is_checked_against_the_whole_paragraph_not_the_part_shown() {
+        let mut long = "start ".repeat(400);
+        long.push_str("the hidden claim at the end");
+        let hints = parse("0 | clear | the hidden claim at the end | the claim, at the end", &[long]);
+        assert_eq!(hints.len(), 1);
+    }
+
+    #[test]
+    fn a_phrase_longer_than_a_sentence_cannot_be_kept_in_a_page_and_is_dropped() {
+        let paragraph = "word ".repeat(100);
+        let whole = paragraph.trim();
+        assert!(parse(&format!("0 | tighten | {whole} | word"), &[paragraph.clone()]).is_empty());
+    }
+
+    #[test]
+    fn another_suggestion_is_the_first_line_without_wrapping_and_never_a_repeat() {
+        let (was, now) = ("kinda part of the work", "part of the work");
+        assert_eq!(clean_other("\"an element of the work\"\nbecause it reads well", was, now).as_deref(), Some("an element of the work"));
+        assert_eq!(clean_other("Replacement: integral to the work", was, now).as_deref(), Some("integral to the work"));
+        assert_eq!(clean_other("- integral to the work.", was, now).as_deref(), Some("integral to the work."));
+        assert!(clean_other("Part of the work", was, now).is_none(), "the one already shown");
+        assert!(clean_other("kinda part of the work", was, now).is_none(), "the original");
+        assert!(clean_other("   ", was, now).is_none());
+        assert!(clean_other("...", was, now).is_none());
+    }
+
+    #[test]
+    fn the_request_for_another_quotes_the_page_as_material() {
+        let r = other_request(Kind::Polish, "kinda part", "part", "Before it.", "After it.");
+        assert!(r.contains("THE PHRASE AS WRITTEN:\n\"\"\"\nkinda part\n\"\"\""));
+        assert!(r.contains("THE CHANGE ALREADY PROPOSED:\n\"\"\"\npart\n\"\"\""));
+        assert!(r.contains("THE PAGE BEFORE THE PHRASE") && r.contains("THE PAGE AFTER THE PHRASE"));
+        assert!(r.contains("polish: make casual"));
+        assert!(check_other("").is_err() && check_other(&"x ".repeat(200)).is_err());
+        assert!(check_other("a phrase").is_ok());
+    }
+}
