@@ -1,0 +1,43 @@
+#!/bin/sh
+# Refuses a commit that carries private, generated or oversized files.
+# Enabled per clone with `git config core.hooksPath .githooks`.
+# Why and what to do instead: AGENTS.md, "Finishing a task".
+
+max=5242880 # 5 MB
+bad=
+files=$(git -c core.quotepath=off diff --cached --name-only --diff-filter=ACMR)
+
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  why=
+  case "$f" in
+    .opencode/*|*/.opencode/*|.vite/*|*/.vite/*) why="another tool's folder" ;;
+    node_modules/*|*/node_modules/*|target/*|*/target/*|dist/*|*/dist/*) why="build output" ;;
+    src/wasm/*|src-tauri/gen/*|.claude/worktrees/*) why="build output or a private working copy" ;;
+    transcripts/*|*/transcripts/*) why="private conversation transcript" ;;
+    *.db|*.db-wal|*.db-shm|*.sqlite|*.sqlite3) why="database" ;;
+    *.pem|*.key) why="key" ;;
+  esac
+  case "${f##*/}" in
+    .env.example|.env.sample) ;;
+    .env|.env.*) why="environment file" ;;
+  esac
+  if [ -z "$why" ]; then
+    size=$(git cat-file -s ":$f" 2>/dev/null) || size=0
+    if [ "$size" -gt "$max" ]; then why="over 5 MB"; fi
+  fi
+  if [ -n "$why" ]; then bad="$bad  $f ($why)
+"; fi
+done <<EOF
+$files
+EOF
+
+if [ -n "$bad" ]; then
+  {
+    echo "pre-commit: refused. These staged files must not be committed:"
+    printf '%s' "$bad"
+    echo "Unstage each with: git restore --staged <path>   then commit again."
+    echo "Do not use --no-verify."
+  } >&2
+  exit 1
+fi

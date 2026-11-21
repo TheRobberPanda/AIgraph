@@ -177,4 +177,50 @@ Things that look like failures and are not:
 - On Windows, the app's data under `%APPDATA%\app.aigraph` must be touched from
   a real terminal, not from an agent's sandboxed shell (the view is virtualised).
 
+## Finishing a task: commit, merge, push, clean up
+
+This is a standing instruction from the owner, so it is your authorisation: when a
+task changes files, you finish it yourself — commit, merge into `main`, push,
+remove your worktree. The owner works only through agents and does not follow git
+details; never hand this back to them. It covers `main` on `origin` and nothing
+else: no other branch, remote, tag, release or pull request unless the owner asks.
+A session that only read or explained something makes no commit.
+
+1. **Check it.** Run the checks for what you touched ("Build & test" above). Never
+   merge or push a change that fails them. If you could not run something, say what
+   in your report.
+2. **One commit per task.** No WIP or fixup commits: amend before pushing. Stage
+   files by name; never `git add -A` or `git add .`. Read `git status` and
+   `git diff --cached --stat` first, and only your own files may be staged.
+   Message: an imperative summary under 72 characters, a blank line, then prose on
+   what changed and why. Keep any attribution trailer the tool asks for.
+3. **Merge into `main`, fast-forward only,** from the main checkout (the folder
+   that holds `.git/`). Confirm `git branch --show-current` there prints `main`,
+   then `git merge --ff-only <branch>`. If `main` has moved, rebase the branch onto
+   it in your worktree, re-run the checks, and try again. Never a merge commit,
+   never force-push, never rewrite pushed history, never `--no-verify`.
+4. **Push:** `git push origin main`.
+5. **Clean up:** `git worktree remove <path>`, `git branch -d <branch>`,
+   `git worktree prune`. If git still reports a path as too long, empty it with
+   `robocopy <empty dir> <path> /MIR` first, only ever on a path inside
+   `.claude/worktrees/`, then remove it.
+
+**Stop and report instead of going on** when: the checks fail and you cannot fix
+them; the fast-forward is refused because the main checkout holds the owner's
+uncommitted edits to a file you changed (or is not on `main`); or the push is
+rejected. Say what happened and what was left where.
+
+**Never into a commit:** databases and transcripts, `.env` files and keys, anything
+under `.opencode/`, `.vite/`, `node_modules/` or a build output folder, any single
+file over 5 MB. `.githooks/pre-commit` refuses these; if it fires, unstage the file
+(`git restore --staged <path>`) and do not bypass it. The hook and `core.longpaths`
+are per clone, not in the repository: the agent that sets up a fresh clone runs
+`git config core.hooksPath .githooks` and `git config core.longpaths true` once.
+`.gitattributes` keeps the repository on LF line endings; do not convert files
+wholesale.
+
+**The main checkout is not yours.** It often holds the owner's own uncommitted
+edits and untracked helper scripts (at the time of writing `TODO.md`,
+`src-tauri/Cargo.toml`, `start-dev.bat`). Never commit, reset, stash or clean them.
+
 Setup, install, GPU/LM-Studio guidance: `README.md`.

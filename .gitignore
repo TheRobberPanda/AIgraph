@@ -19,3 +19,8 @@ transcripts/
 mock.html
 shots.html
 maptest.html
+
+# Other tools' folders, and agents' private working copies of this repository.
+.opencode/
+.vite/
+.claude/worktrees/

@@ -28,7 +28,8 @@ in these notes are relative to it.
    could not run.
 6. Edits to the app go through the project's own rules in `AGENTS.md` (caveman reply
    style, sub-agent workflow for code driven through Claude, no new crates without a
-   reason).
+   reason). Finishing the change (commit, merge into `main`, push, remove your
+   worktree) is in `AGENTS.md`, "Finishing a task: commit, merge, push, clean up".
 
 ## Routing table
 
