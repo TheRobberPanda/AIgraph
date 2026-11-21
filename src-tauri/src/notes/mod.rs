@@ -704,6 +704,12 @@ pub fn to_markdown(title: &str, body: &str) -> String {
     out
 }
 
+/// Where the markdown copies of notes go: `notes`, beside the conversation
+/// copies in `md_dir`. One place, so the commands and the bin agree.
+pub fn mirror_dir(md_dir: &Path) -> std::path::PathBuf {
+    md_dir.with_file_name("notes")
+}
+
 /// Write a note's markdown copy to `<dir>/<id>.md`.
 ///
 /// The database is for the app and this is for the person, so a failure to
@@ -714,6 +720,16 @@ pub fn write_mirror(dir: &Path, id: i64, title: &str, body: &str) {
         .and_then(|_| std::fs::write(dir.join(format!("{id}.md")), to_markdown(title, body)));
     if let Err(e) = written {
         tracing::warn!(error = %e, note = id, "could not write the markdown copy of a note");
+    }
+}
+
+/// Take a note's markdown copy away, as it goes to the bin. A copy that is
+/// already gone is as good as removed.
+pub fn remove_mirror(dir: &Path, id: i64) {
+    if let Err(e) = std::fs::remove_file(dir.join(format!("{id}.md"))) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!(error = %e, note = id, "could not remove the markdown copy of a note");
+        }
     }
 }
 
@@ -1426,6 +1442,23 @@ mod tests {
         std::fs::write(&file, b"x").unwrap();
         write_mirror(&file.join("inside"), 1, "T", "");
         std::fs::remove_file(&file).ok();
+    }
+
+    #[test]
+    fn a_markdown_copy_can_be_taken_away_and_missing_is_fine() {
+        let dir = std::env::temp_dir().join(format!("aigraph-notes-rm-{}", std::process::id()));
+        write_mirror(&dir, 3, "T", "<p>body</p>");
+        assert!(dir.join("3.md").exists());
+        remove_mirror(&dir, 3);
+        assert!(!dir.join("3.md").exists());
+        remove_mirror(&dir, 3);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_notes_folder_sits_beside_the_transcripts() {
+        let md = Path::new("data").join("transcripts");
+        assert_eq!(mirror_dir(&md), Path::new("data").join("notes"));
     }
 
     // -- conversation_body / preview ---------------------------------------

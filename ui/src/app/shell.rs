@@ -232,7 +232,7 @@ pub(super) struct Sides {
 
 impl Default for Sides {
     fn default() -> Self {
-        Self { left: Place::Make, right: Place::Conversations }
+        Self { left: Place::Make, right: Place::NoteList }
     }
 }
 
@@ -461,6 +461,9 @@ pub(super) struct Shell {
     pub expanded: RwSignal<Option<Side>>,
     pub popup: RwSignal<Option<Place>>,
     pub center_place: RwSignal<Option<Place>>,
+    /// The note the editor shows. Anything that lists notes sets it; the editor
+    /// follows, and sets it back to `None` when the note has gone.
+    pub open_note: RwSignal<Option<i64>>,
     pub sides: RwSignal<Sides>,
     pub panel_drag: RwSignal<Option<PanelDrag>>,
 
@@ -630,6 +633,7 @@ impl Shell {
             popup: RwSignal::new(None),
             // Notes is home: the middle starts on it, and the chat is one click away.
             center_place: RwSignal::new(Some(Place::Notes)),
+            open_note: RwSignal::new(None),
             sides: RwSignal::new(load_sides()),
             panel_drag: RwSignal::new(None),
 
@@ -1183,6 +1187,16 @@ impl Shell {
             fit_topbar();
         });
 
+        // Another folder is another set of notes: the one that was open is not
+        // in it, and the editor opens that folder's newest instead.
+        Effect::new(move |before: Option<i64>| {
+            let now = self.folder_id.get();
+            if before.is_some_and(|b| b != now) {
+                self.open_note.set(None);
+            }
+            now
+        });
+
         // The folder scopes the map and the ideas as much as the conversation.
         let sh = self.clone();
         Effect::new(move |_| {
@@ -1557,6 +1571,19 @@ impl Shell {
             self.center_place.set(Some(Place::Notes));
         } else {
             self.view.set(Tab::Notes);
+        }
+    }
+
+    /// Bring the notes page up, in whichever layout is showing: its own tab in
+    /// the simple one, the middle in the others (unless the editor is already
+    /// docked somewhere and visible).
+    pub(super) fn show_notes(&self) {
+        self.deep.set(None);
+        self.expanded.set(None);
+        if self.layout.get_untracked() == Layout::Simple {
+            self.view.set(Tab::Notes);
+        } else if !self.is_place_shown(Place::Notes) {
+            self.center_place.set(Some(Place::Notes));
         }
     }
 

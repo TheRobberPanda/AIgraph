@@ -13,14 +13,14 @@ use leptos::prelude::*;
 use crate::components::ask::Ask;
 use crate::components::bin::{Archive, Trash};
 use crate::components::boundary::Boundary;
-use crate::components::conversations_rail::ConversationsRail;
 use crate::components::definitions::Definitions;
 use crate::components::graph::Graph;
 use crate::components::ideas::Ideas;
 use crate::components::make::Make;
-use crate::components::notes::Notes;
+use crate::components::notes::NoteEditor;
+use crate::components::notes_list::{ListPrimary, NotesList};
 use crate::icons::{
-    IconArchive, IconAsk, IconBook, IconChats, IconDefinitions, IconIdeas, IconList, IconMap,
+    IconArchive, IconAsk, IconBook, IconChats, IconCopy, IconDefinitions, IconIdeas, IconMap,
     IconPencil, IconTrash,
 };
 use crate::local::cb;
@@ -38,10 +38,13 @@ pub(super) fn maybe_prop<T: Clone + Send + Sync + 'static>(m: Memo<Option<T>>) -
 /// A place the workspace can show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Place {
+    /// The editor: the note that is open, on its own.
     Notes,
+    /// The notes, and the conversations among them, as a list. It was the
+    /// Conversations place until the two lists became one.
+    NoteList,
     Chat,
     Make,
-    Conversations,
     Map,
     Ideas,
     Definitions,
@@ -53,9 +56,9 @@ pub(super) enum Place {
 /// The places advanced mode can show, in toolbar order.
 pub(super) const PLACES: [Place; 8] = [
     Place::Notes,
+    Place::NoteList,
     Place::Chat,
     Place::Make,
-    Place::Conversations,
     Place::Map,
     Place::Ideas,
     Place::Definitions,
@@ -68,8 +71,8 @@ pub(super) const BINS: [Place; 2] = [Place::Archive, Place::Trash];
 /// Classic's ribbon puts Make just above Ask.
 pub(super) const RIBBON_PLACES: [Place; 8] = [
     Place::Notes,
+    Place::NoteList,
     Place::Chat,
-    Place::Conversations,
     Place::Map,
     Place::Ideas,
     Place::Definitions,
@@ -83,9 +86,9 @@ impl Place {
     pub(super) fn name(self) -> &'static str {
         match self {
             Place::Notes => "Notes",
+            Place::NoteList => "Notes list",
             Place::Chat => "Chat",
             Place::Make => "Make",
-            Place::Conversations => "Conversations",
             Place::Map => "Map",
             Place::Ideas => "Ideas",
             Place::Definitions => "Definitions",
@@ -99,9 +102,9 @@ impl Place {
     pub(super) fn slug(self) -> &'static str {
         match self {
             Place::Notes => "notes",
+            Place::NoteList => "note-list",
             Place::Chat => "chat",
             Place::Make => "make",
-            Place::Conversations => "conversations",
             Place::Map => "map",
             Place::Ideas => "ideas",
             Place::Definitions => "definitions",
@@ -116,7 +119,9 @@ impl Place {
             "notes" => Place::Notes,
             "chat" => Place::Chat,
             "make" => Place::Make,
-            "conversations" => Place::Conversations,
+            // Saved layouts, and replies that ask to open it, still say what
+            // the place was called before the lists became one.
+            "note-list" | "conversations" => Place::NoteList,
             "map" => Place::Map,
             "ideas" => Place::Ideas,
             "definitions" => Place::Definitions,
@@ -133,9 +138,9 @@ impl Place {
     pub(super) fn icon(self) -> AnyView {
         match self {
             Place::Notes => view! { <IconPencil /> }.into_any(),
+            Place::NoteList => view! { <IconCopy /> }.into_any(),
             Place::Chat => view! { <IconChats /> }.into_any(),
             Place::Make => view! { <IconBook /> }.into_any(),
-            Place::Conversations => view! { <IconList /> }.into_any(),
             Place::Map => view! { <IconMap /> }.into_any(),
             Place::Ideas => view! { <IconIdeas /> }.into_any(),
             Place::Definitions => view! { <IconDefinitions /> }.into_any(),
@@ -153,7 +158,10 @@ pub(super) fn render_place(sh: &Shell, kind: Place, compact: bool) -> AnyView {
     match kind {
         // The chat itself, when a swap has moved it into a panel.
         Place::Chat => view! { <super::chat::ChatPane sh=sh.clone() /> }.into_any(),
-        Place::Notes => view! { <Notes folder=sh.folder_sig compact=compact /> }.into_any(),
+        Place::Notes => view! {
+            <NoteEditor folder=sh.folder_sig open_note=sh.open_note compact=compact />
+        }
+        .into_any(),
         Place::Make => {
             // `folder` is a plain value on the ported component, so the panel
             // is rebuilt when the folder moves rather than reading it again.
@@ -163,21 +171,7 @@ pub(super) fn render_place(sh: &Shell, kind: Place, compact: bool) -> AnyView {
             }
             .into_any()
         }
-        Place::Conversations => view! {
-            <ConversationsRail
-                folder=maybe_prop(sh.folder_sig)
-                action=sh.read_action()
-                version=Signal::from(sh.rail_version)
-                on_continue=cb(move |id: i64| {
-                    let sh = sh.clone();
-                    leptos::task::spawn_local(async move { sh.resume(id).await });
-                })
-                open_id=maybe_prop(sh.open_id)
-                busy=Signal::from(sh.opening_now)
-                on_gone=cb(move |id: i64| sh.let_go(id))
-            />
-        }
-        .into_any(),
+        Place::NoteList => note_list(&sh, ListPrimary::OpenNote),
         Place::Map => {
             let folder = sh.folder_id;
             let open_file = cb(move |(what, id): (String, i64)| {
@@ -236,6 +230,31 @@ pub(super) fn render_place(sh: &Shell, kind: Place, compact: bool) -> AnyView {
             }
         }
     }
+}
+
+/// The Notes list, wired to the shell. Wherever it sits it is the same list;
+/// what a click on a row does is the one thing that differs (`ListPrimary`),
+/// and a note opened from it brings the editor on screen.
+pub(super) fn note_list(sh: &Shell, primary: ListPrimary) -> AnyView {
+    let sh = sh.clone();
+    view! {
+        <NotesList
+            folder=maybe_prop(sh.folder_sig)
+            action=sh.read_action()
+            version=Signal::from(sh.rail_version)
+            on_continue=cb(move |id: i64| {
+                let sh = sh.clone();
+                leptos::task::spawn_local(async move { sh.resume(id).await });
+            })
+            open_id=maybe_prop(sh.open_id)
+            busy=Signal::from(sh.opening_now)
+            on_gone=cb(move |id: i64| sh.let_go(id))
+            open_note=sh.open_note
+            primary=primary
+            on_open_note=cb(move |_: i64| sh.show_notes())
+        />
+    }
+    .into_any()
 }
 
 /// Which place a side panel holds.

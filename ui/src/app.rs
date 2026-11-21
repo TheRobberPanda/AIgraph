@@ -26,11 +26,12 @@ use crate::components::ideas::Ideas;
 use crate::components::lists::FolderMark;
 use crate::components::make::Make;
 use crate::components::notes::Notes;
+use crate::components::notes_list::ListPrimary;
 use crate::components::settings::Settings;
 use crate::icons::IconClose;
 use crate::shared::folders::folder_color;
 
-use self::places::{render_place, side_panel, Place};
+use self::places::{note_list, render_place, side_panel, Place};
 use self::shell::{Layout, Shell, Side, Tab};
 use self::topbar::{Ribbon, StatusBar, Topbar};
 
@@ -123,11 +124,14 @@ fn page(sh: Shell) -> AnyView {
             </Boundary>
         }
         .into_any(),
-        // Where the window opens: a page of its own in simple mode; the other
-        // layouts start with it in the middle (`Shell::center_place`).
+        // Where the window opens: a page of its own in simple mode, the list
+        // beside the editor; the other layouts start with the editor in the
+        // middle (`Shell::center_place`) and the list in a side panel.
         Tab::Notes if sh.layout.get() == Layout::Simple => view! {
             <Boundary what="Notes">
-                <Notes folder=sh.folder_sig />
+                <Notes folder=sh.folder_sig open_note=sh.open_note>
+                    {note_list(&sh, ListPrimary::OpenNote)}
+                </Notes>
             </Boundary>
         }
         .into_any(),

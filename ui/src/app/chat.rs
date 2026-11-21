@@ -15,7 +15,6 @@ use leptos::prelude::*;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
-use crate::components::conversations_rail::ConversationsRail;
 use crate::components::definitions::{ConvTag, ConvTagKind};
 use crate::shared::imports::{is_no_model_conversation, is_short};
 use crate::components::folders::FolderMismatch;
@@ -25,20 +24,20 @@ use crate::components::kit::Confirm;
 use crate::components::lists::{ContextMenu, FolderMark, MenuItem};
 use crate::components::markdown::Markdown;
 use crate::components::mic::Mic;
+use crate::components::notes_list::ListPrimary;
 use crate::components::quick_tune::QuickTune;
 use crate::components::session_menu::{session_menu_items, SessionChange};
 use crate::format::{auto_name, copy_text, long_date, time_only};
 use crate::icons::{
     IconBranch, IconChevron, IconLoading, IconRemake, IconReturn, IconSpeaker, IconStop,
 };
-use crate::local::cb;
 use crate::shared::chat::Turn;
 use crate::shared::folders::folder_color;
 use crate::shared::i18n::t;
 use crate::shared::labels::label_color;
 use crate::shared::small::thinking_message;
 
-use super::places::maybe_prop;
+use super::places::note_list;
 use super::shell::{HeadMenu, Layout, Shell, TurnAction, TurnActionKind, TurnMenu};
 use super::voice::CallToggle;
 
@@ -159,24 +158,9 @@ pub(super) fn ChatPane(sh: Shell) -> impl IntoView {
                 if sh.layout.get() != Layout::Simple || !sh.rail_open.get() {
                     return ().into_any();
                 }
-                view! {
-                    <ConversationsRail
-                        folder=maybe_prop(sh.folder_sig)
-                        action=sh.read_action()
-                        version=Signal::from(sh.rail_version)
-                        on_continue=cb({
-                            let sh = sh.clone();
-                            move |id: i64| {
-                                let sh = sh.clone();
-                                leptos::task::spawn_local(async move { sh.resume(id).await });
-                            }
-                        })
-                        open_id=maybe_prop(sh.open_id)
-                        busy=Signal::from(sh.opening_now)
-                        on_gone=cb(move |id: i64| sh.let_go(id))
-                    />
-                }
-                .into_any()
+                // Here a row picks its conversation back up; a note the writer
+                // made has no conversation, so it opens on the Notes page.
+                note_list(&sh, ListPrimary::ContinueChat)
             }}
         </div>
     }

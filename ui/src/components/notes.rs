@@ -1,4 +1,5 @@
-//! Notes: a small rich-text editor and the list of what has been written.
+//! Notes: a small rich-text editor, and the page of the Simple layout that sets
+//! it beside the list.
 //!
 //! The window opens here. A note is a short document the writer shapes by
 //! hand; the model can add to it, and everything it adds is set in its own
@@ -6,6 +7,9 @@
 //! The model only ever inserts — after the paragraph it was asked about —
 //! and never replaces a word the writer put down. To drop what it wrote the
 //! writer deletes it, like any other text.
+//!
+//! The list of notes is `notes_list.rs`, a place of its own: the editor shows
+//! whichever note `open_note` names, and anything that can pick a note sets it.
 //!
 //! The document is a `contenteditable` element driven through the browser's
 //! own editing commands; its `innerHTML` is the note's body, in the small
@@ -19,26 +23,27 @@
 //! on a timer that the screen outlived.
 
 use std::cell::Cell;
+use std::rc::Rc;
 
 use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
 use send_wrapper::SendWrapper;
+use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Element, Node};
 
-use crate::format::when_ago;
-use crate::icons::{IconArchive, IconChats, IconPencil, IconPlus, IconReturn, IconSearch};
+use crate::icons::{IconArchive, IconChats, IconPencil, IconPlus, IconReturn};
 use crate::local::{listen_dom, on_cleanup, sleep};
+use crate::on_bus;
 use crate::shared::escape::use_escape_layer;
-use crate::shared::i18n::{t, tv};
+use crate::shared::i18n::t;
 use crate::shared::notes::{
-    ai_html, archive_note, canonical_html, clip, create_note, filter_notes, get_note, join_blocks,
-    list_notes, note_ai, note_label, note_suggest_prompts, paste_html, save_note,
-    sync_session_notes, AiAction, NoteSummary, NOTES_CHANGED,
+    ai_html, archive_note, canonical_html, clip, create_note, get_note, join_blocks, list_notes,
+    mark_fresh, note_ai, note_suggest_prompts, paste_html, save_note, take_fresh, AiAction,
+    NoteChange, NoteSummary, NOTE_CHANGED,
 };
 use crate::shared::notice::{notify, warn};
-use crate::tauri::listen_scoped;
 
 /// How long after the last keystroke the note is written.
 const AUTOSAVE_MS: i32 = 800;
@@ -53,105 +58,78 @@ const MENU_ROOM: f64 = 230.0;
 
 // ── the screen ──────────────────────────────────────────────────────────────
 
-/// The list of notes beside the editor for the one that is open.
+/// The Notes page of the Simple layout, which has no side panels to dock the
+/// list in: the list beside the editor, stacked in a narrow window. The list is
+/// the caller's — it is wired to the shell, which this file knows nothing of —
+/// and is handed in as the children. The other layouts put the list and the
+/// editor in places of their own.
 #[component]
 pub fn Notes(
-    /// The folder whose notes are listed and in which new ones are made;
-    /// `None` lists every folder.
+    /// The folder whose notes are shown and in which new ones are made;
+    /// `None` means every folder.
     #[prop(into)]
     folder: Signal<Option<i64>>,
-    /// Shown in a side panel: the list stacks above the page.
+    /// The note the editor shows.
+    open_note: RwSignal<Option<i64>>,
+    /// The Notes list.
+    children: Children,
+) -> impl IntoView {
+    view! {
+        <div class="nt-shell">
+            <div class="nt-grid">
+                <aside class="nt-list-col">{children()}</aside>
+                <NoteEditor folder=folder open_note=open_note />
+            </div>
+        </div>
+    }
+}
+
+/// One note, open for writing: the editor on its own, with the note it shows
+/// named from outside (`open_note`), so a list anywhere in the window can pick
+/// it. With none named it opens the newest in `folder`, and with none to open
+/// it offers to start one.
+#[component]
+pub fn NoteEditor(
+    /// The folder whose newest note is opened when none is, and in which a new
+    /// note is made; `None` means every folder.
+    #[prop(into)]
+    folder: Signal<Option<i64>>,
+    /// The note shown. Set by whatever picks one; set to `None` when the note
+    /// shown has gone, which is when the next one opens.
+    open_note: RwSignal<Option<i64>>,
+    /// Shown in a side panel: the page gives up some of its margins.
     #[prop(optional)]
     compact: bool,
 ) -> impl IntoView {
-    let notes = RwSignal::new(Vec::<NoteSummary>::new());
-    let loaded = RwSignal::new(false);
-    let error = RwSignal::new(None::<String>);
-    let query = RwSignal::new(String::new());
-    let set_aside = RwSignal::new(false);
-    // Which note is open. Kept apart from the list so a refresh never closes it.
-    let open_id = RwSignal::new(None::<i64>);
-    // The note just made, so its title is where the caret goes.
-    let fresh = StoredValue::new(None::<i64>);
-    // Bumped per list request: a slow answer for a view already left is dropped.
-    let ticket = StoredValue::new(0u64);
+    // Whether the newest note has been looked for, so that an empty folder is
+    // not mistaken for one that has not answered yet.
+    let looked = RwSignal::new(false);
     let creating = RwSignal::new(false);
 
-    let refresh = move || {
-        let (Some(folder), Some(archived)) =
-            (folder.try_get_untracked(), set_aside.try_get_untracked())
-        else {
-            return;
-        };
-        let Some(mine) = ticket.try_update_value(|n| {
-            *n += 1;
-            *n
-        }) else {
-            return;
-        };
+    // Nothing open: take the newest note in scope, when there is one. Run on
+    // mount, and again each time the note shown is let go of (set aside,
+    // deleted, another folder's). Not when one was picked while it looked.
+    let open_newest = move || {
+        let Some(scope) = folder.try_get_untracked() else { return };
+        // Until it has answered, an empty folder is not yet known to be one.
+        looked.set(false);
         leptos::task::spawn_local(async move {
-            let got = list_notes(folder, archived).await;
-            if ticket.try_get_value() != Some(mine) {
+            let got = list_notes(scope, false).await;
+            let _ = looked.try_set(true);
+            if open_note.try_get_untracked().flatten().is_some() {
                 return;
             }
-            match got {
-                Ok(list) => {
-                    let _ = notes.try_set(list);
-                    let _ = error.try_set(None);
-                }
-                Err(e) => {
-                    let _ = error.try_set(Some(e));
-                }
+            if let Some(first) = got.ok().and_then(|l| l.into_iter().next()) {
+                let _ = open_note.try_set(Some(first.id));
             }
-            let _ = loaded.try_set(true);
         });
     };
-
     Effect::new(move |_| {
-        folder.track();
-        set_aside.track();
-        refresh();
-    });
-    // Conversations that finished while the notes were not looked at are made
-    // into notes once, here. The list does not wait for it, which could be a
-    // while with many; it is read again when the notes are in.
-    leptos::task::spawn_local(async move {
-        let _ = sync_session_notes().await;
-        refresh();
-    });
-    listen_scoped::<serde_json::Value>(NOTES_CHANGED, move |_| refresh());
-
-    // Another folder is another set of notes: the one that was open is not in it.
-    Effect::new(move |before: Option<Option<i64>>| {
-        let now = folder.get();
-        if before.is_some_and(|b| b != now) {
-            open_id.set(None);
+        if open_note.get().is_none() {
+            open_newest();
         }
-        now
     });
 
-    // The newest note is open from the start, when there is one.
-    Effect::new(move |done: Option<bool>| {
-        if done == Some(true) {
-            return true;
-        }
-        if !loaded.get() {
-            return false;
-        }
-        if open_id.get_untracked().is_none() {
-            if let Some(first) = notes.with_untracked(|l| l.first().map(|n| n.id)) {
-                open_id.set(Some(first));
-            }
-        }
-        true
-    });
-
-    let select = Callback::new(move |id: i64| {
-        if open_id.get_untracked() != Some(id) {
-            fresh.set_value(None);
-            open_id.set(Some(id));
-        }
-    });
     let create = move || {
         if creating.get_untracked() {
             return;
@@ -161,172 +139,54 @@ pub fn Notes(
         leptos::task::spawn_local(async move {
             match create_note(into).await {
                 Ok(note) => {
-                    // A new note would be hidden by a search or the set-aside view.
-                    let _ = query.try_set(String::new());
-                    let _ = set_aside.try_set(false);
-                    fresh.try_set_value(Some(note.id));
-                    let _ = open_id.try_set(Some(note.id));
-                    refresh();
+                    mark_fresh(note.id);
+                    let _ = open_note.try_set(Some(note.id));
                 }
                 Err(e) => warn(e),
             }
             let _ = creating.try_set(false);
         });
     };
-    // The open note was set aside or put back: it has left this list.
+    // The note on the page was set aside: it has left, so the next one opens.
     let gone = Callback::new(move |id: i64| {
-        if open_id.get_untracked() == Some(id) {
-            open_id.set(None);
+        if open_note.get_untracked() == Some(id) {
+            open_note.set(None);
         }
-        refresh();
     });
 
-    let shown = Memo::new(move |_| notes.with(|l| query.with(|q| filter_notes(l, q))));
     // The editor is rebuilt per note, and only when the note changes.
-    let open_now = Memo::new(move |_| open_id.get());
-    let nothing_yet = move || {
-        loaded.get()
-            && notes.with(Vec::is_empty)
-            && query.with(|q| q.trim().is_empty())
-            && !set_aside.get()
-    };
+    let open_now = Memo::new(move |_| open_note.get());
 
     view! {
-        <div class=if compact { "nt-shell nt-compact" } else { "nt-shell" }>
-            <div class="nt-grid">
-                <aside class="nt-list-col">
-                    <div class="nt-list-head">
-                        <label class="nt-search">
-                            <IconSearch />
-                            <input
-                                class="field nt-search-input"
-                                type="search"
-                                placeholder=move || t("notes_search")
-                                aria-label=move || t("notes_search")
-                                prop:value=move || query.get()
-                                on:input=move |e| query.set(event_target_value(&e))
-                            />
-                        </label>
-                        <button
-                            class="btn nt-new"
-                            disabled=move || creating.get()
-                            on:click=move |_| create()
-                        >
-                            <IconPlus />
-                            {move || t("notes_new")}
-                        </button>
-                    </div>
-                    <div class="nt-list">
-                        <For
-                            each=move || shown.get()
-                            key=|n| (n.id, n.updated_at.clone())
-                            let:n
-                        >
-                            {note_row(n, open_id, select)}
-                        </For>
-                        {move || {
-                            let text = if let Some(e) = error.get() {
-                                e
-                            } else if !loaded.get() {
-                                t("notes_loading")
-                            } else if shown.with(Vec::is_empty) && !nothing_yet() {
-                                if query.with(|q| q.trim().is_empty()) {
-                                    t("notes_none_aside")
-                                } else {
-                                    t("notes_no_match")
-                                }
-                            } else {
-                                return ().into_any();
-                            };
-                            view! { <p class="nt-list-note">{text}</p> }.into_any()
-                        }}
-                    </div>
-                    <div class="nt-list-foot">
-                        <button
-                            type="button"
-                            class=move || if set_aside.get() { "btn nt-aside-toggle on" } else { "btn nt-aside-toggle" }
-                            aria-pressed=move || set_aside.get().to_string()
-                            data-tip=move || t("notes_aside_tip")
-                            on:click=move |_| set_aside.update(|on| *on = !*on)
-                        >
-                            <IconArchive />
-                            {move || t("notes_show_aside")}
-                        </button>
-                    </div>
-                </aside>
-                <section class="nt-pane">
-                    {move || match open_now.get() {
-                        Some(id) => view! {
-                            <Editor id=id fresh=fresh.get_value() == Some(id) list=notes on_gone=gone />
-                        }
-                        .into_any(),
-                        None => view! {
-                            <div class="nt-empty">
-                                <h2 class="nt-empty-title">
-                                    {move || {
-                                        if nothing_yet() { t("notes_empty_title") } else { t("notes_pick") }
-                                    }}
-                                </h2>
-                                {move || nothing_yet().then(|| view! {
-                                    <p class="nt-empty-hint">{t("notes_empty_hint")}</p>
-                                })}
-                                <button class="btn" on:click=move |_| create()>
-                                    <IconPlus />
-                                    {move || t("notes_new")}
-                                </button>
-                            </div>
-                        }
-                        .into_any(),
-                    }}
-                </section>
-            </div>
+        <div class=if compact { "nt-shell nt-solo nt-compact" } else { "nt-shell nt-solo" }>
+            <section class="nt-pane">
+                // `try_get`: when a layout change rebuilds the page this closure can
+                // be woken once more after its own memo has been disposed with the
+                // component, and reading it then panicked the whole window.
+                {move || match open_now.try_get().flatten() {
+                    Some(id) => view! {
+                        <Editor id=id fresh=take_fresh(id) on_gone=gone />
+                    }
+                    .into_any(),
+                    None if looked.try_get().unwrap_or(false) => view! {
+                        <div class="nt-empty">
+                            <h2 class="nt-empty-title">{move || t("notes_empty_title")}</h2>
+                            <p class="nt-empty-hint">{move || t("notes_empty_hint")}</p>
+                            <button
+                                class="btn"
+                                disabled=move || creating.try_get().unwrap_or(false)
+                                on:click=move |_| create()
+                            >
+                                <IconPlus />
+                                {move || t("notes_new")}
+                            </button>
+                        </div>
+                    }
+                    .into_any(),
+                    None => ().into_any(),
+                }}
+            </section>
         </div>
-    }
-}
-
-/// One note in the list: what it is called, how it opens, when it last changed.
-fn note_row(
-    n: NoteSummary,
-    open_id: RwSignal<Option<i64>>,
-    select: Callback<i64>,
-) -> impl IntoView {
-    let id = n.id;
-    let (title, preview) = (n.title.clone(), n.preview.clone());
-    let label = {
-        let (title, preview) = (title.clone(), preview.clone());
-        move || note_label(&title, &preview, &t("notes_untitled"))
-    };
-    // Without a title the label already is the opening, and saying it twice
-    // is noise.
-    let opening = (!title.trim().is_empty() && !preview.trim().is_empty()).then_some(preview);
-    let meta = {
-        let (at, words) = (n.updated_at.clone(), n.words);
-        move || {
-            let when = when_ago(&at);
-            match words {
-                0 => when,
-                1 => format!("{when} · {}", t("notes_word")),
-                _ => format!("{when} · {}", tv("notes_words", &[("n", &words)])),
-            }
-        }
-    };
-    view! {
-        <button
-            type="button"
-            class=move || if open_id.get() == Some(id) { "nt-row on" } else { "nt-row" }
-            on:click=move |_| select.run(id)
-        >
-            <span class="nt-row-top">
-                <span class="nt-row-title">{label}</span>
-                {n.source_session_id.map(|_| view! {
-                    <span class="nt-row-chat" data-tip=move || t("notes_from_chat")>
-                        <IconChats />
-                    </span>
-                })}
-            </span>
-            {opening.map(|p| view! { <span class="nt-row-preview">{p}</span> })}
-            <span class="nt-row-meta">{meta}</span>
-        </button>
     }
 }
 
@@ -409,7 +269,6 @@ struct Ed {
     cont: RwSignal<Option<(f64, f64)>>,
     /// One request to the model at a time, from either the button or the menu.
     busy: RwSignal<bool>,
-    list: RwSignal<Vec<NoteSummary>>,
     snap: StoredValue<Snap>,
     /// The paragraph the Continue button hangs under.
     active: StoredValue<Option<SendWrapper<Element>>>,
@@ -464,7 +323,7 @@ impl Ed {
         let Some(title) = self.title.try_get_untracked() else { return };
         let _ = self.status.try_set(Status::Saving);
         match save(self.id, &title, &body).await {
-            Ok(summary) => {
+            Ok(_) => {
                 let _ = self.snap.try_update_value(|s| {
                     if s.epoch == epoch {
                         s.dirty = false;
@@ -472,12 +331,6 @@ impl Ed {
                 });
                 let clean = self.snap.try_with_value(|s| !s.dirty).unwrap_or(false);
                 let _ = self.status.try_set(if clean { Status::Saved } else { Status::Pending });
-                // The row takes its new name without waiting for the list.
-                let _ = self.list.try_update(|rows| {
-                    if let Some(row) = rows.iter_mut().find(|r| r.id == summary.id) {
-                        *row = summary;
-                    }
-                });
             }
             Err(_) => {
                 let _ = self.status.try_set(Status::Failed);
@@ -643,9 +496,7 @@ fn Editor(
     id: i64,
     /// Made a moment ago: the title is where the caret starts.
     fresh: bool,
-    /// The list, to have a saved note's row renamed in place.
-    list: RwSignal<Vec<NoteSummary>>,
-    /// The note was set aside or put back, and so left this list.
+    /// The note was set aside, and so has no page to show any more.
     on_gone: Callback<i64>,
 ) -> impl IntoView {
     let title_ref = NodeRef::<html::Input>::new();
@@ -664,7 +515,6 @@ fn Editor(
         marks: RwSignal::new(Marks::default()),
         cont: RwSignal::new(None),
         busy: RwSignal::new(false),
-        list,
         snap: StoredValue::new(Snap::default()),
         active: StoredValue::new(None),
         hover_y: StoredValue::new(None),
@@ -673,12 +523,32 @@ fn Editor(
     let doc = ed.doc;
     let page = ed.page;
 
+    // The page can change width after it has loaded (the list beside it
+    // finishes drawing, a panel opens, the window is resized), and the Continue
+    // button was placed for the old wrapping. The browser may still deliver a
+    // notification after this page has gone, so the callback is made inert by a
+    // flag rather than dropped.
+    let gone = Rc::new(Cell::new(false));
+    {
+        let gone = gone.clone();
+        on_cleanup(move || gone.set(true));
+    }
+
     // Read the note in. A save that was sent as the previous note closed is
     // waited for first, in case it is this very note.
     leptos::task::spawn_local(async move {
         settled().await;
         let got = get_note(id).await;
         let Some(el) = mounted(doc).await else { return };
+        let on_resize = Closure::<dyn FnMut()>::new(move || {
+            if !gone.get() {
+                ed.reposition();
+            }
+        });
+        if let Ok(observer) = web_sys::ResizeObserver::new(on_resize.as_ref().unchecked_ref()) {
+            observer.observe(&el);
+        }
+        on_resize.forget();
         match got {
             Ok(note) => {
                 let body = if note.body.trim().is_empty() { EMPTY_PAGE } else { note.body.as_str() };
@@ -708,6 +578,18 @@ fn Editor(
                 let _ = load_error.try_set(Some(e));
             }
         }
+    });
+
+    // Renamed or set aside from the list while this page is open: take it as
+    // it now is, or the next save would write the old title back over it.
+    on_bus!(NOTE_CHANGED, move |change: NoteChange| match change {
+        NoteChange::Renamed(renamed, title) if renamed == id => {
+            let _ = ed.title.try_set(title);
+        }
+        NoteChange::Archived(archived_id, now) if archived_id == id => {
+            let _ = archived.try_set(now);
+        }
+        _ => {}
     });
 
     // Switching notes, or leaving the screen: write what is pending now. The
@@ -793,8 +675,13 @@ fn Editor(
         leptos::task::spawn_local(async move {
             ed.flush().await;
             match archive_note(id, put_away).await {
+                // Setting a note aside moves on to the next one; putting one
+                // back leaves it where it is, now among the current ones.
                 Ok(()) => {
-                    on_gone.try_run(id);
+                    let _ = archived.try_set(put_away);
+                    if put_away {
+                        on_gone.try_run(id);
+                    }
                 }
                 Err(e) => warn(e),
             }

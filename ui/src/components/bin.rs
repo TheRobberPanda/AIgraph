@@ -89,8 +89,13 @@ fn items(n: usize) -> String {
 }
 
 /// The bin's sections, in the order they are shown: (kind, heading, one).
-const TRASH_KINDS: [(&str, &str, &str); 5] = [
+///
+/// Notes have a section of their own. A conversation takes its note into the
+/// bin with it and the backend brings both back; a note with no conversation
+/// behind it is binned by itself.
+const TRASH_KINDS: [(&str, &str, &str); 6] = [
     ("session", "Conversations", "conversation"),
+    ("note", "Notes", "note"),
     ("idea", "Ideas", "idea"),
     ("make_output", "Outputs", "output"),
     ("definition", "Terms", "term"),
@@ -104,10 +109,10 @@ fn one_of(kind: &str) -> &'static str {
 /// The bin.
 ///
 /// Every delete lands here instead of gone: conversations with their turns
-/// and their ideas, ideas with their quotes, outputs with their text. A
-/// restore puts the whole thing back where it was. This is the only place
-/// anything can be destroyed for good, and it asks three times before it
-/// does — for one thing, for a selection, or for the whole bin.
+/// and their ideas, notes with their pages, ideas with their quotes, outputs
+/// with their text. A restore puts the whole thing back where it was. This is
+/// the only place anything can be destroyed for good, and it asks three times
+/// before it does — for one thing, for a selection, or for the whole bin.
 #[component]
 pub fn Trash(
     on_close: Callback<()>,
@@ -344,7 +349,7 @@ pub fn Trash(
                     } else if count() == 0 {
                         view! {
                             <p class="empty">
-                                "Nothing here. Deleted conversations, ideas, outputs, terms and messages wait in this bin rather than vanishing — restore them, or delete them for good from here."
+                                "Nothing here. Deleted conversations, notes, ideas, outputs, terms and messages wait in this bin rather than vanishing — restore them, or delete them for good from here."
                             </p>
                         }
                             .into_any()
@@ -406,7 +411,11 @@ pub fn Trash(
                                                             view! {
                                                                 <button
                                                                     class="icon-btn"
-                                                                    data-tip="Put it back where it was"
+                                                                    data-tip=if kind == "note" {
+                                                                        "Put it back in the notes"
+                                                                    } else {
+                                                                        "Put it back where it was"
+                                                                    }
                                                                     on:click=move |_| restore(vec![id])
                                                                 >
                                                                     <IconRewind />
@@ -461,6 +470,11 @@ pub fn Trash(
 }
 
 /// One thing set aside.
+///
+/// Notes are not among them. A conversation set aside is listed here, and its
+/// note is set aside with it; a note the writer made and set aside is listed
+/// in the Notes list's own Archived view, which is where it is put back from.
+/// Listing the pair here as well would show one thing twice.
 #[derive(Clone, Debug, PartialEq)]
 struct Row {
     key: String,

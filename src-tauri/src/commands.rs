@@ -3688,8 +3688,16 @@ pub async fn delete_session(
     state: State<'_, AppState>,
     session_id: i64,
 ) -> Result<(), String> {
-    state.store.lock().await.trash_session(session_id).map_err(|e| e.to_string())?;
+    let noted = state.store.lock().await.trash_session(session_id).map_err(|e| e.to_string())?;
+    // The notes went to the bin with it; their markdown copies go too.
+    let dir = notes_dir(&state);
+    for id in &noted {
+        crate::notes::remove_mirror(&dir, *id);
+    }
     let _ = app.emit("ideas:changed", ());
+    if !noted.is_empty() {
+        let _ = app.emit("notes:changed", ());
+    }
     Ok(())
 }
 
@@ -3786,7 +3794,9 @@ pub async fn restore_trash_item(
         .await
         .trash_restore(trash_id, Some(&state.md_dir))
         .map_err(|e| e.to_string())?;
+    // A note, or a conversation with its notes, may have come back.
     let _ = app.emit("ideas:changed", ());
+    let _ = app.emit("notes:changed", ());
     Ok(())
 }
 
@@ -5724,7 +5734,8 @@ pub async fn foreign_recall_folders(
         .collect())
 }
 
-/// Move a conversation, and the ideas it produced, to another folder.
+/// Move a conversation, the ideas it produced and the notes it became to
+/// another folder.
 #[tauri::command]
 pub async fn move_session(
     app: tauri::AppHandle,
@@ -5739,6 +5750,7 @@ pub async fn move_session(
         .set_session_folder(session_id, folder_id)
         .map_err(|e| e.to_string())?;
     let _ = app.emit("ideas:changed", ());
+    let _ = app.emit("notes:changed", ());
     Ok(())
 }
 
@@ -5768,6 +5780,7 @@ pub async fn set_session_archived(
         .set_session_archived(session_id, archived)
         .map_err(|e| e.to_string())?;
     let _ = app.emit("ideas:changed", ());
+    let _ = app.emit("notes:changed", ());
     Ok(())
 }
 
@@ -7259,7 +7272,7 @@ pub async fn export_everything(state: State<'_, AppState>, path: String) -> Resu
 /// Where the markdown copies of notes go: `notes`, beside the transcripts and
 /// anchored on the same `md_dir` the conversation copies are written to.
 fn notes_dir(state: &AppState) -> PathBuf {
-    state.md_dir.with_file_name("notes")
+    crate::notes::mirror_dir(&state.md_dir)
 }
 
 /// Give every finished conversation its note, and tell the window if any were
@@ -7357,6 +7370,42 @@ pub async fn save_note(
     Ok(summary)
 }
 
+/// Give a note a new title. Returns its list row.
+#[tauri::command]
+pub async fn rename_note(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    note_id: i64,
+    title: String,
+) -> Result<crate::store::NoteSummary, String> {
+    let dir = notes_dir(&state);
+    let summary = state
+        .store
+        .lock()
+        .await
+        .rename_note(note_id, &title, Some(&dir))
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit("notes:changed", ());
+    Ok(summary)
+}
+
+/// File a note in another folder. One that began as a conversation takes the
+/// conversation with it, so `ideas:changed` goes out as well.
+#[tauri::command]
+pub async fn move_note(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    note_id: i64,
+    folder: i64,
+) -> Result<(), String> {
+    state.store.lock().await.move_note(note_id, folder).map_err(|e| e.to_string())?;
+    let _ = app.emit("notes:changed", ());
+    let _ = app.emit("ideas:changed", ());
+    Ok(())
+}
+
+/// Set a note aside, or bring it back. One that began as a conversation sets
+/// the conversation aside with it, so `ideas:changed` goes out as well.
 #[tauri::command]
 pub async fn archive_note(
     app: tauri::AppHandle,
@@ -7366,6 +7415,22 @@ pub async fn archive_note(
 ) -> Result<(), String> {
     state.store.lock().await.archive_note(note_id, archived).map_err(|e| e.to_string())?;
     let _ = app.emit("notes:changed", ());
+    let _ = app.emit("ideas:changed", ());
+    Ok(())
+}
+
+/// Move a note to the bin. Only for a note with no conversation behind it: a
+/// note that has one is deleted by deleting the conversation (`delete_session`).
+#[tauri::command]
+pub async fn delete_note(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    note_id: i64,
+) -> Result<(), String> {
+    let dir = notes_dir(&state);
+    state.store.lock().await.trash_note(note_id, Some(&dir)).map_err(|e| e.to_string())?;
+    let _ = app.emit("notes:changed", ());
+    let _ = app.emit("ideas:changed", ());
     Ok(())
 }
 

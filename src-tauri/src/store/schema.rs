@@ -379,12 +379,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS notes_source_session
     ON notes(source_session_id) WHERE source_session_id IS NOT NULL;
 
 -- Deleted on purpose, destroyed by accident. Every delete of a conversation,
--- an idea or an output moves its rows here whole, in one JSON snapshot, until
--- it is restored or the bin is emptied. No foreign keys: a bin entry stands
--- alone, holding its own copy of everything it needs to come back.
+-- an idea, an output or a note moves its rows here whole, in one JSON snapshot,
+-- until it is restored or the bin is emptied. No foreign keys: a bin entry
+-- stands alone, holding its own copy of everything it needs to come back. A
+-- conversation's notes ride inside its own snapshot rather than as entries of
+-- their own, so restoring the conversation restores them with it.
 CREATE TABLE IF NOT EXISTS trash (
     id         INTEGER PRIMARY KEY,
-    kind       TEXT NOT NULL CHECK (kind IN ('session','idea','make_output')),
+    kind       TEXT NOT NULL CHECK (kind IN ('session','idea','make_output','note')),
     label      TEXT NOT NULL DEFAULT '',
     detail     TEXT NOT NULL DEFAULT '',
     deleted_at TEXT NOT NULL,
@@ -810,13 +812,37 @@ pub fn migrate(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS trash (
              id         INTEGER PRIMARY KEY,
-             kind       TEXT NOT NULL CHECK (kind IN ('session','idea','make_output')),
+             kind       TEXT NOT NULL CHECK (kind IN ('session','idea','make_output','note')),
              label      TEXT NOT NULL DEFAULT '',
              detail     TEXT NOT NULL DEFAULT '',
              deleted_at TEXT NOT NULL,
              payload    TEXT NOT NULL
          );",
     )?;
+
+    // A bin made before notes existed refuses their kind. Rebuilt from its own
+    // stored SQL, as `relations` is above, so the `uid` the sync layer added
+    // keeps its place and `SELECT *` still lines up. The sync triggers and the
+    // uid index go with the old table and are put back by `sync_tracking`
+    // below, which runs after this.
+    let trash_sql: String = conn.query_row(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='trash'",
+        [],
+        |r| r.get(0),
+    )?;
+    if !trash_sql.contains("'note'") {
+        let rebuilt = trash_sql
+            .replace("CREATE TABLE trash", "CREATE TABLE trash_new")
+            .replace("'make_output')", "'make_output','note')");
+        conn.execute_batch(&format!(
+            "BEGIN;
+             {rebuilt};
+             INSERT INTO trash_new SELECT * FROM trash;
+             DROP TABLE trash;
+             ALTER TABLE trash_new RENAME TO trash;
+             COMMIT;"
+        ))?;
+    }
 
     // Messages taken out of the live conversation — deleted one at a time or
     // rewound past. Not in `trash`: its kinds are fixed by a CHECK that only

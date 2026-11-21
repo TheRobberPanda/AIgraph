@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
-use rusqlite::{params, OptionalExtension, Row};
+use rusqlite::{params, OptionalExtension, Row, Transaction};
 use serde::Serialize;
 
 use super::{Result, Store, StoreError, ROOT_FOLDER};
@@ -15,6 +15,9 @@ use crate::notes;
 
 /// How much of a note a list row shows.
 const PREVIEW_CHARS: usize = 140;
+
+/// How much of an untitled note names it in the bin.
+const BIN_LABEL_CHARS: usize = 60;
 
 /// A whole note, as the editor opens it.
 #[derive(Debug, Clone, Serialize)]
@@ -210,15 +213,130 @@ impl Store {
         self.note_summary(id)
     }
 
-    /// Put a note out of the way, or bring it back. Not an edit, so it does not
-    /// move the note in the list.
-    pub fn archive_note(&mut self, id: i64, archived: bool) -> Result<()> {
+    /// Give a note a new title, from a list rather than from the page.
+    ///
+    /// Always an edit, where `save_note` is one only if something changed: the
+    /// person asked for this, so the note moves to the top. The conversation a
+    /// note began as keeps its own title.
+    pub fn rename_note(
+        &mut self,
+        id: i64,
+        title: &str,
+        notes_dir: Option<&Path>,
+    ) -> Result<NoteSummary> {
+        let title = clean_title(title.trim());
         let changed = self.conn.execute(
-            "UPDATE notes SET archived = ?2 WHERE id = ?1",
-            params![id, archived as i64],
+            "UPDATE notes SET title = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, title, Utc::now().to_rfc3339()],
         )?;
         if changed == 0 {
             return Err(missing(id));
+        }
+        if let Some(dir) = notes_dir {
+            let body: String =
+                self.conn.query_row("SELECT body FROM notes WHERE id = ?1", [id], |r| r.get(0))?;
+            notes::write_mirror(dir, id, &title, &body);
+        }
+        self.note_summary(id)
+    }
+
+    /// File a note in another folder. One that began as a conversation takes
+    /// the conversation with it, and the other way round (`set_session_folder`
+    /// is the same write), so the two never end up in different places. Not an
+    /// edit, so it does not move the note in the list.
+    pub fn move_note(&mut self, id: i64, folder: i64) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let session = tx
+            .query_row("SELECT source_session_id FROM notes WHERE id = ?1", [id], |r| {
+                r.get::<_, Option<i64>>(0)
+            })
+            .optional()?
+            .ok_or_else(|| missing(id))?;
+        let folder_stands = tx
+            .query_row("SELECT 1 FROM folders WHERE id = ?1", [folder], |_| Ok(()))
+            .optional()?
+            .is_some();
+        if !folder_stands {
+            return Err(StoreError::Other(format!("folder {folder} does not exist")));
+        }
+        tx.execute("UPDATE notes SET folder_id = ?2 WHERE id = ?1", params![id, folder])?;
+        if let Some(session) = session {
+            super::put_session_in_folder(&tx, session, folder)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Put a note out of the way, or bring it back. Not an edit, so it does not
+    /// move the note in the list. One that began as a conversation sets the
+    /// conversation aside with it, and the other way round (`set_session_archived`
+    /// is the same write).
+    pub fn archive_note(&mut self, id: i64, archived: bool) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let session = tx
+            .query_row("SELECT source_session_id FROM notes WHERE id = ?1", [id], |r| {
+                r.get::<_, Option<i64>>(0)
+            })
+            .optional()?
+            .ok_or_else(|| missing(id))?;
+        tx.execute("UPDATE notes SET archived = ?2 WHERE id = ?1", params![id, archived as i64])?;
+        if let Some(session) = session {
+            super::put_session_archived(&tx, session, archived)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Move a note to the bin, whole, to be restored from there.
+    ///
+    /// Only for a page with no conversation behind it. A note that is the other
+    /// face of a live conversation goes with it (`trash_session`), because
+    /// binning one and not the other is how the two drift apart. The markdown
+    /// copy is removed once the bin entry is committed.
+    pub fn trash_note(&mut self, id: i64, notes_dir: Option<&Path>) -> Result<()> {
+        let note = self.get_note(id)?;
+        let conversation_stands = match note.source_session_id {
+            Some(session) => self.conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM sessions WHERE id = ?1)",
+                [session],
+                |r| r.get::<_, bool>(0),
+            )?,
+            None => false,
+        };
+        if conversation_stands {
+            return Err(StoreError::Other(
+                "this note belongs to a conversation; delete the conversation instead".into(),
+            ));
+        }
+        let row = super::capture_rows(&self.conn, "SELECT * FROM notes WHERE id = ?1", [id])?
+            .into_iter()
+            .next()
+            .ok_or_else(|| missing(id))?;
+
+        // What the bin list shows: the title, else how the page begins.
+        let (preview, words) = notes::summarise(&note.body, BIN_LABEL_CHARS);
+        let title = note.title.trim();
+        let label = if !title.is_empty() {
+            title.to_string()
+        } else if preview.is_empty() {
+            "Untitled note".to_string()
+        } else {
+            preview
+        };
+        let detail = format!("{words} {}", if words == 1 { "word" } else { "words" });
+        let payload = serde_json::json!({ "note": row }).to_string();
+
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO trash (kind, label, detail, deleted_at, payload)
+             VALUES ('note', ?1, ?2, ?3, ?4)",
+            params![label, detail, Utc::now().to_rfc3339(), payload],
+        )?;
+        tx.execute("DELETE FROM notes WHERE id = ?1", [id])?;
+        tx.commit()?;
+
+        if let Some(dir) = notes_dir {
+            notes::remove_mirror(dir, id);
         }
         Ok(())
     }
@@ -307,6 +425,53 @@ impl Store {
         }
         Ok(created.len())
     }
+}
+
+/// A note that came back from the bin: its id now, and what its markdown copy
+/// is written from.
+pub(super) struct RestoredNote {
+    pub(super) id: i64,
+    pub(super) title: String,
+    pub(super) body: String,
+}
+
+/// The conversation a binned note may be linked to again: the one it was, if
+/// that is still filed and no other note has taken its place. Anything else
+/// leaves the note a page of its own.
+pub(super) fn linkable_session(tx: &Transaction, was: Option<i64>) -> Result<Option<i64>> {
+    let Some(session) = was else {
+        return Ok(None);
+    };
+    let free = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sessions WHERE id = ?1)
+            AND NOT EXISTS (SELECT 1 FROM notes WHERE source_session_id = ?1)",
+        [session],
+        |r| r.get::<_, bool>(0),
+    )?;
+    Ok(free.then_some(session))
+}
+
+/// Put one binned note row back, under its own id where that is free. It is
+/// linked to `session` as the caller decided (see [`linkable_session`]; a
+/// conversation restored with its notes passes the id it came back under), and
+/// lands in Root if its folder has gone since.
+pub(super) fn restore_note(
+    tx: &Transaction,
+    row: &serde_json::Value,
+    session: Option<i64>,
+) -> Result<RestoredNote> {
+    let folder = row["folder_id"].as_i64().unwrap_or(ROOT_FOLDER);
+    let folder_stands = tx
+        .query_row("SELECT 1 FROM folders WHERE id = ?1", [folder], |_| Ok(()))
+        .optional()?
+        .is_some();
+    let mut overrides = vec![("source_session_id", serde_json::json!(session))];
+    if !folder_stands {
+        overrides.push(("folder_id", serde_json::json!(ROOT_FOLDER)));
+    }
+    let (_, id) = super::insert_row(tx, "notes", row, &overrides)?;
+    let text = |key: &str| row[key].as_str().unwrap_or_default().to_string();
+    Ok(RestoredNote { id, title: text("title"), body: text("body") })
 }
 
 #[cfg(test)]
@@ -617,7 +782,7 @@ mod tests {
     }
 
     #[test]
-    fn a_conversation_in_the_bin_gets_no_note_and_its_note_stays_when_it_goes() {
+    fn a_conversation_in_the_bin_gets_no_note_and_takes_its_note_with_it() {
         let mut store = Store::open_in_memory().unwrap();
         file(
             &store,
@@ -639,11 +804,11 @@ mod tests {
         assert_eq!(store.sync_session_notes(None).unwrap(), 1);
         assert_eq!(title_for_session(&store, 2), "Kept");
 
-        // The note outlives its conversation: it is the person's now.
+        // The note is the other face of the conversation: it goes too, and the
+        // sync has nothing left to make.
         store.trash_session(2).unwrap();
-        let n = &store.list_notes(None, false).unwrap()[0];
-        assert_eq!(n.title, "Kept");
-        assert_eq!(n.source_session_id, None);
+        assert!(store.list_notes(None, false).unwrap().is_empty());
+        assert!(store.list_notes(None, true).unwrap().is_empty());
         assert_eq!(store.sync_session_notes(None).unwrap(), 0);
     }
 
@@ -732,5 +897,496 @@ mod tests {
         store.delete_folder(b).unwrap();
         assert_eq!(store.get_note(in_a).unwrap().folder_id, ROOT_FOLDER);
         assert_eq!(store.get_note(in_b).unwrap().folder_id, ROOT_FOLDER);
+    }
+
+    // -- a conversation and its note stay together --------------------------
+
+    const OLD: &str = "2020-01-01T00:00:00+00:00";
+
+    fn plain_note(store: &mut Store, title: &str, body: &str) -> i64 {
+        let id = store.create_note(None).unwrap().id;
+        store.save_note(id, title, body, None).unwrap();
+        id
+    }
+
+    /// A finished conversation, filed and given its note; returns the note.
+    fn conversation_note(store: &mut Store, session: i64, title: &str) -> i64 {
+        file(
+            store,
+            session,
+            title,
+            "2024-01-01T00:00:00+00:00",
+            Some("2024-01-01T01:00:00+00:00"),
+            &[("user", "hello there"), ("assistant", "hi")],
+        );
+        store.sync_session_notes(None).unwrap();
+        store
+            .conn
+            .query_row("SELECT id FROM notes WHERE source_session_id = ?1", [session], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn session_state(store: &Store, id: i64) -> (i64, bool) {
+        store
+            .conn
+            .query_row("SELECT folder_id, archived FROM sessions WHERE id = ?1", [id], |r| {
+                Ok((r.get(0)?, r.get::<_, i64>(1)? != 0))
+            })
+            .unwrap()
+    }
+
+    fn bin_payload(store: &Store, trash_id: i64) -> serde_json::Value {
+        let payload: String = store
+            .conn
+            .query_row("SELECT payload FROM trash WHERE id = ?1", [trash_id], |r| r.get(0))
+            .unwrap();
+        serde_json::from_str(&payload).unwrap()
+    }
+
+    fn set_bin_payload(store: &Store, trash_id: i64, payload: &serde_json::Value) {
+        store
+            .conn
+            .execute(
+                "UPDATE trash SET payload = ?2 WHERE id = ?1",
+                params![trash_id, payload.to_string()],
+            )
+            .unwrap();
+    }
+
+    fn only_bin_entry(store: &Store) -> crate::store::TrashItem {
+        let mut bin = store.trash_list().unwrap();
+        assert_eq!(bin.len(), 1);
+        bin.remove(0)
+    }
+
+    #[test]
+    fn renaming_trims_flattens_bumps_and_rewrites_the_copy() {
+        let dir = temp("notes-rename");
+        let mut store = Store::open_in_memory().unwrap();
+        let id = plain_note(&mut store, "Old", "<p>body</p>");
+        set_updated(&store, id, OLD);
+
+        let s = store.rename_note(id, "  Two\nlines \r\n ", Some(&dir)).unwrap();
+        assert_eq!(s.title, "Two lines");
+        assert!(s.updated_at.as_str() > OLD, "a rename is an edit");
+        assert_eq!(store.get_note(id).unwrap().title, "Two lines");
+        assert_eq!(store.get_note(id).unwrap().body, "<p>body</p>");
+        let md = std::fs::read_to_string(dir.join(format!("{id}.md"))).unwrap();
+        assert_eq!(md, "# Two lines\n\nbody\n");
+        std::fs::remove_dir_all(&dir).ok();
+
+        let long = "x".repeat(300);
+        let s = store.rename_note(id, &long, None).unwrap();
+        assert_eq!(s.title.chars().count(), notes::MAX_TITLE_CHARS);
+
+        // Said again, it is still the person's doing.
+        store.rename_note(id, "Same", None).unwrap();
+        set_updated(&store, id, OLD);
+        let s = store.rename_note(id, "Same", None).unwrap();
+        assert!(s.updated_at.as_str() > OLD);
+
+        let s = store.rename_note(id, "   ", None).unwrap();
+        assert_eq!(s.title, "");
+        assert!(store.rename_note(9_999, "x", None).is_err());
+    }
+
+    #[test]
+    fn moving_a_note_moves_its_conversation_and_moving_the_conversation_moves_the_note() {
+        let mut store = Store::open_in_memory().unwrap();
+        let work = store.create_folder("Work").unwrap();
+        let play = store.create_folder("Play").unwrap();
+        let plain = plain_note(&mut store, "Alone", "<p>x</p>");
+        let talk = conversation_note(&mut store, 1, "Talk");
+        set_updated(&store, talk, OLD);
+
+        store.move_note(plain, work).unwrap();
+        assert_eq!(store.get_note(plain).unwrap().folder_id, work);
+
+        store.move_note(talk, work).unwrap();
+        let n = store.get_note(talk).unwrap();
+        assert_eq!(n.folder_id, work);
+        assert_eq!(n.updated_at, OLD, "moving is not an edit");
+        assert_eq!(session_state(&store, 1).0, work);
+
+        // The other way round, through the one write the commands use.
+        store.set_session_folder(1, play).unwrap();
+        assert_eq!(store.get_note(talk).unwrap().folder_id, play);
+        assert_eq!(session_state(&store, 1).0, play);
+        assert_eq!(store.get_note(plain).unwrap().folder_id, work, "other notes stay put");
+
+        // A folder that is not there, and a note that is not there, change nothing.
+        assert!(store.move_note(talk, 9_999).is_err());
+        assert!(store.move_note(9_999, work).is_err());
+        assert_eq!(store.get_note(talk).unwrap().folder_id, play);
+        assert_eq!(session_state(&store, 1).0, play);
+    }
+
+    #[test]
+    fn archiving_a_note_or_its_conversation_sets_both_aside() {
+        let mut store = Store::open_in_memory().unwrap();
+        let plain = plain_note(&mut store, "Alone", "<p>x</p>");
+        let talk = conversation_note(&mut store, 1, "Talk");
+        let other = conversation_note(&mut store, 2, "Other");
+
+        store.archive_note(talk, true).unwrap();
+        assert!(store.get_note(talk).unwrap().archived);
+        assert!(session_state(&store, 1).1);
+        assert!(!session_state(&store, 2).1, "only its own conversation");
+        assert!(!store.get_note(other).unwrap().archived);
+
+        store.archive_note(talk, false).unwrap();
+        assert!(!store.get_note(talk).unwrap().archived);
+        assert!(!session_state(&store, 1).1);
+
+        store.set_session_archived(2, true).unwrap();
+        assert!(store.get_note(other).unwrap().archived);
+        assert!(session_state(&store, 2).1);
+        store.set_session_archived(2, false).unwrap();
+        assert!(!store.get_note(other).unwrap().archived);
+
+        // A page with no conversation is still just a page.
+        store.archive_note(plain, true).unwrap();
+        assert!(store.get_note(plain).unwrap().archived);
+        assert!(store.archive_note(9_999, true).is_err());
+    }
+
+    #[test]
+    fn deleting_a_note_bins_it_under_a_name_and_takes_its_copy_away() {
+        let dir = temp("notes-delete");
+        let mut store = Store::open_in_memory().unwrap();
+        let titled = plain_note(&mut store, "My plan", "<p>one two three</p>");
+        let untitled = plain_note(
+            &mut store,
+            "",
+            "<p>First thing I wrote about the long road to somewhere far away and then more</p>",
+        );
+        let blank = plain_note(&mut store, "  ", "");
+        let single = plain_note(&mut store, "Word", "<p>solo</p>");
+        for id in [titled, untitled, blank, single] {
+            notes::write_mirror(&dir, id, "t", "<p>b</p>");
+            store.trash_note(id, Some(&dir)).unwrap();
+            assert!(!dir.join(format!("{id}.md")).exists());
+        }
+        assert!(store.list_notes(None, false).unwrap().is_empty());
+
+        let bin = store.trash_list().unwrap();
+        assert_eq!(bin.len(), 4);
+        assert!(bin.iter().all(|t| t.kind == "note"));
+        let by_label = |label: &str| bin.iter().find(|t| t.label == label);
+        assert_eq!(by_label("My plan").unwrap().detail, "3 words");
+        assert_eq!(by_label("Untitled note").unwrap().detail, "0 words");
+        assert_eq!(by_label("Word").unwrap().detail, "1 word");
+        let opening = bin.iter().find(|t| t.label.starts_with("First thing")).unwrap();
+        assert!(opening.label.chars().count() <= 60);
+        assert_eq!(opening.detail, "15 words");
+
+        assert!(store.trash_note(titled, None).is_err(), "it is gone");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_note_with_a_conversation_behind_it_is_not_deleted_on_its_own() {
+        let mut store = Store::open_in_memory().unwrap();
+        let talk = conversation_note(&mut store, 1, "Talk");
+        let err = store.trash_note(talk, None).unwrap_err().to_string();
+        assert_eq!(err, "this note belongs to a conversation; delete the conversation instead");
+        assert!(store.trash_list().unwrap().is_empty());
+        assert_eq!(store.get_note(talk).unwrap().source_session_id, Some(1));
+    }
+
+    #[test]
+    fn a_binned_note_comes_back_whole_under_its_own_id() {
+        let dir = temp("notes-restore");
+        let md_dir = dir.join("transcripts");
+        let mut store = Store::open_in_memory().unwrap();
+        let folder = store.create_folder("Ideas").unwrap();
+        let id = plain_note(&mut store, "Keep me", "<p>one <span class=\"ai\">two</span></p>");
+        store.move_note(id, folder).unwrap();
+        store.archive_note(id, true).unwrap();
+        store
+            .conn
+            .execute("UPDATE notes SET quality = 0.8, quality_why = 'clear' WHERE id = ?1", [id])
+            .unwrap();
+        let before = store.get_note(id).unwrap();
+
+        store.trash_note(id, None).unwrap();
+        store.trash_restore(only_bin_entry(&store).id, Some(&md_dir)).unwrap();
+
+        let after = store.get_note(id).unwrap();
+        assert_eq!(
+            (after.title.as_str(), after.body.as_str(), after.folder_id, after.archived),
+            (before.title.as_str(), before.body.as_str(), folder, true)
+        );
+        assert_eq!(after.quality, Some(0.8));
+        assert_eq!(after.quality_why, "clear");
+        assert_eq!((after.created_at, after.updated_at), (before.created_at, before.updated_at));
+        assert!(store.trash_list().unwrap().is_empty(), "the bin entry is spent");
+        let md = std::fs::read_to_string(dir.join("notes").join(format!("{id}.md"))).unwrap();
+        assert_eq!(md, "# Keep me\n\none <ai>two</ai>\n");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_binned_note_takes_a_new_id_when_its_own_is_taken() {
+        let dir = temp("notes-restore-taken");
+        let md_dir = dir.join("transcripts");
+        let mut store = Store::open_in_memory().unwrap();
+        let id = plain_note(&mut store, "Mine", "<p>mine</p>");
+        store.trash_note(id, None).unwrap();
+        let squatter = plain_note(&mut store, "Theirs", "<p>theirs</p>");
+        assert_eq!(squatter, id, "the empty table hands the id out again");
+
+        store.trash_restore(only_bin_entry(&store).id, Some(&md_dir)).unwrap();
+        let all = store.list_notes(None, false).unwrap();
+        assert_eq!(all.len(), 2);
+        let restored = all.iter().find(|n| n.title == "Mine").unwrap();
+        assert_ne!(restored.id, id);
+        assert_eq!(store.get_note(id).unwrap().title, "Theirs");
+        let md = std::fs::read_to_string(dir.join("notes").join(format!("{}.md", restored.id)));
+        assert_eq!(md.unwrap(), "# Mine\n\nmine\n");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_binned_note_whose_folder_has_gone_lands_in_root() {
+        let mut store = Store::open_in_memory().unwrap();
+        let folder = store.create_folder("Short lived").unwrap();
+        let id = plain_note(&mut store, "Orphan", "<p>x</p>");
+        store.move_note(id, folder).unwrap();
+        store.trash_note(id, None).unwrap();
+        store.delete_folder(folder).unwrap();
+
+        store.trash_restore(only_bin_entry(&store).id, None).unwrap();
+        assert_eq!(store.get_note(id).unwrap().folder_id, ROOT_FOLDER);
+    }
+
+    #[test]
+    fn a_binned_note_is_linked_to_its_conversation_only_if_that_is_still_there_and_free() {
+        let mut store = Store::open_in_memory().unwrap();
+
+        // Notes are only binned with no conversation behind them, so the link
+        // is written into the entry by hand: what an entry from elsewhere,
+        // or one binned some other way, might carry.
+        fn bin_linked_to(store: &mut Store, session: i64) -> i64 {
+            let id = plain_note(store, "Linked", "<p>x</p>");
+            store.trash_note(id, None).unwrap();
+            let entry = only_bin_entry(store).id;
+            let mut payload = bin_payload(store, entry);
+            payload["note"]["source_session_id"] = serde_json::json!(session);
+            set_bin_payload(store, entry, &payload);
+            entry
+        }
+        fn linked(store: &Store) -> Option<i64> {
+            store.list_notes(None, false).unwrap().last().unwrap().source_session_id
+        }
+
+        // Its conversation stands and has no note: the link is kept, and the
+        // next sync has nothing to add.
+        file(
+            &store,
+            5,
+            "Five",
+            "2024-01-01T00:00:00+00:00",
+            Some("2024-01-01T01:00:00+00:00"),
+            &[("user", "a")],
+        );
+        let entry = bin_linked_to(&mut store, 5);
+        store.trash_restore(entry, None).unwrap();
+        assert_eq!(linked(&store), Some(5));
+        assert_eq!(store.sync_session_notes(None).unwrap(), 0);
+
+        // Another note has the conversation now: this one is a page of its own.
+        store.conn.execute("DELETE FROM notes", []).unwrap();
+        store.conn.execute("DELETE FROM sessions WHERE id = 5", []).unwrap();
+        let taken = conversation_note(&mut store, 6, "Six");
+        let entry = bin_linked_to(&mut store, 6);
+        store.trash_restore(entry, None).unwrap();
+        let restored: Vec<_> =
+            store.list_notes(None, false).unwrap().into_iter().filter(|n| n.id != taken).collect();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].source_session_id, None);
+        assert_eq!(store.get_note(taken).unwrap().source_session_id, Some(6));
+
+        // Its conversation is gone.
+        store.conn.execute("DELETE FROM notes", []).unwrap();
+        let entry = bin_linked_to(&mut store, 99);
+        store.trash_restore(entry, None).unwrap();
+        assert_eq!(linked(&store), None);
+    }
+
+    #[test]
+    fn a_conversation_takes_its_notes_to_the_bin_and_brings_them_back_linked() {
+        let dir = temp("notes-bin-session");
+        let md_dir = dir.join("transcripts");
+        let mirror = dir.join("notes");
+        let mut store = Store::open_in_memory().unwrap();
+        let folder = store.create_folder("Work").unwrap();
+        let talk = conversation_note(&mut store, 1, "Talk");
+        store.set_session_folder(1, folder).unwrap();
+        store.save_note(talk, "My title", "<p>mine</p>", Some(&mirror)).unwrap();
+        let bystander = plain_note(&mut store, "Bystander", "<p>b</p>");
+
+        let binned = store.trash_session(1).unwrap();
+        assert_eq!(binned, vec![talk]);
+        let ids: Vec<i64> = store.list_notes(None, false).unwrap().iter().map(|n| n.id).collect();
+        assert_eq!(ids, vec![bystander], "the conversation's note went with it");
+
+        // One bin entry, and the note rides inside it.
+        let entry = only_bin_entry(&store);
+        assert_eq!(entry.kind, "session");
+        let payload = bin_payload(&store, entry.id);
+        let carried = payload["notes"].as_array().unwrap();
+        assert_eq!(carried.len(), 1);
+        assert_eq!(carried[0]["id"], talk);
+        assert_eq!(carried[0]["title"], "My title");
+
+        notes::remove_mirror(&mirror, talk);
+        store.trash_restore(entry.id, Some(&md_dir)).unwrap();
+
+        let n = store.get_note(talk).unwrap();
+        assert_eq!(n.source_session_id, Some(1));
+        assert_eq!((n.title.as_str(), n.body.as_str()), ("My title", "<p>mine</p>"));
+        assert_eq!(n.folder_id, folder);
+        assert_eq!(store.sync_session_notes(None).unwrap(), 0, "no second note for it");
+        assert_eq!(store.list_notes(None, false).unwrap().len(), 2);
+        let md = std::fs::read_to_string(mirror.join(format!("{talk}.md"))).unwrap();
+        assert_eq!(md, "# My title\n\nmine\n");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_restored_conversation_that_lands_under_a_new_id_takes_its_note_to_the_new_id() {
+        let mut store = Store::open_in_memory().unwrap();
+        let old = conversation_note(&mut store, 1, "Old");
+        store.trash_session(1).unwrap();
+
+        // The ids are free again, so a newer conversation takes them.
+        let newer = conversation_note(&mut store, 1, "Newer");
+        assert_eq!(newer, old);
+        let entry = only_bin_entry(&store).id;
+        store.trash_restore(entry, None).unwrap();
+
+        let session: i64 = store
+            .conn
+            .query_row("SELECT id FROM sessions WHERE title = 'Old'", [], |r| r.get(0))
+            .unwrap();
+        assert_ne!(session, 1);
+        let all = store.list_notes(None, false).unwrap();
+        assert_eq!(all.len(), 2);
+        let of = |s: i64| all.iter().find(|n| n.source_session_id == Some(s)).unwrap();
+        assert_eq!(of(session).title, "Old");
+        assert_eq!(of(1).title, "Newer");
+        assert_ne!(of(session).id, of(1).id);
+        assert_eq!(store.sync_session_notes(None).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_bin_entry_from_before_notes_rode_along_still_restores() {
+        let mut store = Store::open_in_memory().unwrap();
+        file(
+            &store,
+            1,
+            "Legacy",
+            "2024-01-01T00:00:00+00:00",
+            Some("2024-01-01T01:00:00+00:00"),
+            &[("user", "a")],
+        );
+        store.trash_session(1).unwrap();
+        let entry = only_bin_entry(&store).id;
+        let mut payload = bin_payload(&store, entry);
+        payload.as_object_mut().unwrap().remove("notes");
+        set_bin_payload(&store, entry, &payload);
+
+        store.trash_restore(entry, None).unwrap();
+        assert_eq!(session_state(&store, 1), (ROOT_FOLDER, false));
+        assert!(store.list_notes(None, false).unwrap().is_empty());
+        assert!(store.trash_list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn purging_or_emptying_the_bin_removes_note_entries() {
+        let mut store = Store::open_in_memory().unwrap();
+        for title in ["a", "b", "c"] {
+            let id = plain_note(&mut store, title, "<p>x</p>");
+            store.trash_note(id, None).unwrap();
+        }
+        let bin = store.trash_list().unwrap();
+        assert_eq!(bin.len(), 3);
+
+        store.trash_purge(bin[0].id).unwrap();
+        assert_eq!(store.trash_list().unwrap().len(), 2);
+        assert!(store.trash_restore(bin[0].id, None).is_err(), "purged for good");
+
+        store.trash_empty().unwrap();
+        assert!(store.trash_list().unwrap().is_empty());
+        assert!(store.list_notes(None, false).unwrap().is_empty());
+    }
+
+    #[test]
+    fn taking_a_folder_merge_apart_takes_the_conversations_notes_back_too() {
+        let mut store = Store::open_in_memory().unwrap();
+        let a = store.create_folder("A").unwrap();
+        let b = store.create_folder("B").unwrap();
+        let talk = conversation_note(&mut store, 1, "Talk");
+        store.set_session_folder(1, a).unwrap();
+        let plain = plain_note(&mut store, "Page", "<p>x</p>");
+        store.move_note(plain, a).unwrap();
+
+        store.merge_folders(a, b).unwrap();
+        assert_eq!(store.get_note(talk).unwrap().folder_id, b);
+        assert_eq!(store.get_note(plain).unwrap().folder_id, b);
+
+        let restored = store.unmerge_folders(store.folder_merges().unwrap()[0].id).unwrap();
+        assert_eq!(session_state(&store, 1).0, restored);
+        assert_eq!(
+            store.get_note(talk).unwrap().folder_id,
+            restored,
+            "it follows its conversation"
+        );
+        assert_eq!(
+            store.get_note(plain).unwrap().folder_id,
+            b,
+            "a page the merge did not record stays"
+        );
+    }
+
+    /// A bin made before notes existed refuses their kind until it is rebuilt,
+    /// and the rebuild must not lose what is in it.
+    #[test]
+    fn an_old_bin_is_widened_to_hold_notes_without_losing_its_entries() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .conn
+            .execute_batch(
+                "DROP TABLE trash;
+                 CREATE TABLE IF NOT EXISTS trash (
+                     id         INTEGER PRIMARY KEY,
+                     kind       TEXT NOT NULL CHECK (kind IN ('session','idea','make_output')),
+                     label      TEXT NOT NULL DEFAULT '',
+                     detail     TEXT NOT NULL DEFAULT '',
+                     deleted_at TEXT NOT NULL,
+                     payload    TEXT NOT NULL
+                 );
+                 INSERT INTO trash (kind, label, deleted_at, payload)
+                 VALUES ('idea', 'old', '2024-01-01T00:00:00Z', '{}');",
+            )
+            .unwrap();
+        let insert_note =
+            "INSERT INTO trash (kind, deleted_at, payload) VALUES ('note', 'now', '{}')";
+        assert!(store.conn.execute(insert_note, []).is_err());
+
+        crate::store::schema::migrate(&store.conn).unwrap();
+        assert_eq!(store.conn.execute(insert_note, []).unwrap(), 1);
+        let kept: String = store
+            .conn
+            .query_row("SELECT label FROM trash WHERE kind = 'idea'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, "old");
+
+        // Already wide: a second open leaves it alone.
+        crate::store::schema::migrate(&store.conn).unwrap();
+        let rows: i64 =
+            store.conn.query_row("SELECT COUNT(*) FROM trash", [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 2);
     }
 }

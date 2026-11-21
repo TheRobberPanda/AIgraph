@@ -3442,14 +3442,20 @@ impl Store {
     /// its evidence and rejected ideas, and every idea it was the only
     /// supporter of, each with its own positions, revisions and links. Restore
     /// puts the rows back under their own ids where those are still free.
-    pub fn trash_session(&mut self, session_id: i64) -> Result<()> {
+    ///
+    /// The notes the conversation became go with it, inside the same snapshot
+    /// and the same transaction. Leaving them behind would cut their link when
+    /// the session row goes, and the next sync would make a second note of the
+    /// conversation once it was restored. Returns their ids, for the caller to
+    /// take their markdown copies away.
+    pub fn trash_session(&mut self, session_id: i64) -> Result<Vec<i64>> {
         let Some(session) =
             capture_rows(&self.conn, "SELECT * FROM sessions WHERE id = ?1", [session_id])?
                 .into_iter()
                 .next()
         else {
             // Already gone — nothing to bin.
-            return Ok(());
+            return Ok(Vec::new());
         };
 
         let md_path = session.get("md_path").and_then(|v| v.as_str()).map(str::to_string);
@@ -3467,6 +3473,12 @@ impl Store {
             "SELECT * FROM rejected_ideas WHERE session_id = ?1",
             [session_id],
         )?;
+        let notes = capture_rows(
+            &self.conn,
+            "SELECT * FROM notes WHERE source_session_id = ?1 ORDER BY id",
+            [session_id],
+        )?;
+        let note_ids: Vec<i64> = notes.iter().filter_map(|n| n["id"].as_i64()).collect();
 
         // Ideas supported only by this conversation would be left with no
         // evidence behind them once it is gone. They are *archived* rather than
@@ -3515,10 +3527,13 @@ impl Store {
             "turns": turns,
             "evidence": evidence,
             "rejected_ideas": rejected,
+            "notes": notes,
             "md": md_text,
         });
 
         let tx = self.conn.transaction()?;
+        // The notes first: the session's delete would only clear their link.
+        tx.execute("DELETE FROM notes WHERE source_session_id = ?1", [session_id])?;
         // Turns, evidence and rejected ideas go by cascade. The ideas stay
         // behind, archived, with their own links intact.
         tx.execute("DELETE FROM sessions WHERE id = ?1", [session_id])?;
@@ -3538,7 +3553,7 @@ impl Store {
         if let Some(path) = md_path {
             std::fs::remove_file(path).ok();
         }
-        Ok(())
+        Ok(note_ids)
     }
 
     /// Move one idea to the bin with everything that hangs off it.
@@ -4044,6 +4059,8 @@ impl Store {
         let mut turn_map: std::collections::HashMap<i64, i64> = Default::default();
         let mut idea_map: std::collections::HashMap<i64, i64> = Default::default();
         let mut evidence_map: std::collections::HashMap<i64, i64> = Default::default();
+        // Notes that came back, for their markdown copies once the rows stand.
+        let mut restored_notes: Vec<notes::RestoredNote> = Vec::new();
 
         match kind.as_str() {
             "session" => {
@@ -4102,6 +4119,12 @@ impl Store {
                 for r in data["rejected_ideas"].as_array().into_iter().flatten() {
                     insert_row(&tx, "rejected_ideas", r, &[("session_id", sid.clone())])?;
                 }
+                // Its notes come back linked to wherever it landed, so the
+                // next sync finds a note for it already and makes none. Bin
+                // entries from before notes rode along have no such key.
+                for n in data["notes"].as_array().into_iter().flatten() {
+                    restored_notes.push(notes::restore_note(&tx, n, Some(new))?);
+                }
                 // The ideas this conversation was the only supporter of come
                 // back out of the archive with it.
                 tx.execute(
@@ -4114,6 +4137,11 @@ impl Store {
             "idea" => {
                 let (old, new) = insert_row(&tx, "ideas", &data["idea"], &[])?;
                 idea_map.insert(old, new);
+            }
+            "note" => {
+                let was = data["note"]["source_session_id"].as_i64();
+                let session = notes::linkable_session(&tx, was)?;
+                restored_notes.push(notes::restore_note(&tx, &data["note"], session)?);
             }
             "make_output" => {
                 // The output remembers which conversations were in front of
@@ -4221,6 +4249,14 @@ impl Store {
 
         tx.execute("DELETE FROM trash WHERE id = ?1", [trash_id])?;
         tx.commit()?;
+
+        // Their markdown copies sit beside the conversations' own, as they do
+        // for notes everywhere else.
+        if let Some(dir) = md_dir.map(crate::notes::mirror_dir) {
+            for n in &restored_notes {
+                crate::notes::write_mirror(&dir, n.id, &n.title, &n.body);
+            }
+        }
         Ok(())
     }
 
@@ -4754,6 +4790,13 @@ impl Store {
                 "UPDATE sessions SET folder_id = ?2 WHERE id = ?1 AND folder_id = ?3",
                 params![id, folder, m.into_id],
             )?;
+            // The notes of those conversations went across with them, so they
+            // come back with them. A page with no conversation behind it was
+            // not recorded by the merge and stays where it is.
+            tx.execute(
+                "UPDATE notes SET folder_id = ?2 WHERE source_session_id = ?1 AND folder_id = ?3",
+                params![id, folder, m.into_id],
+            )?;
         }
         for id in &m.output_ids {
             tx.execute(
@@ -4787,11 +4830,11 @@ impl Store {
         )?)
     }
 
+    /// File a conversation in a folder, and the notes it became with it.
     pub fn set_session_folder(&mut self, session_id: i64, folder_id: i64) -> Result<()> {
-        self.conn.execute(
-            "UPDATE sessions SET folder_id = ?2 WHERE id = ?1",
-            params![session_id, folder_id],
-        )?;
+        let tx = self.conn.transaction()?;
+        put_session_in_folder(&tx, session_id, folder_id)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -4816,11 +4859,12 @@ impl Store {
         Ok(json.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default())
     }
 
+    /// Set a conversation aside or bring it back, and the notes it became with
+    /// it.
     pub fn set_session_archived(&mut self, session_id: i64, archived: bool) -> Result<()> {
-        self.conn.execute(
-            "UPDATE sessions SET archived = ?2 WHERE id = ?1",
-            params![session_id, archived as i64],
-        )?;
+        let tx = self.conn.transaction()?;
+        put_session_archived(&tx, session_id, archived)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -5572,6 +5616,34 @@ fn is_unique_violation(e: &rusqlite::Error) -> bool {
         rusqlite::Error::SqliteFailure(ffi, _)
             if ffi.code == rusqlite::ffi::ErrorCode::ConstraintViolation
     )
+}
+
+/// A conversation and the notes it became are one thing to the person, so the
+/// folder and the archive flag are only ever written to both at once. These two
+/// are the only writers, and `Store::move_note` / `Store::archive_note` come
+/// through them too; run them inside a transaction.
+fn put_session_in_folder(conn: &Connection, session_id: i64, folder_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE sessions SET folder_id = ?2 WHERE id = ?1",
+        params![session_id, folder_id],
+    )?;
+    conn.execute(
+        "UPDATE notes SET folder_id = ?2 WHERE source_session_id = ?1",
+        params![session_id, folder_id],
+    )?;
+    Ok(())
+}
+
+fn put_session_archived(conn: &Connection, session_id: i64, archived: bool) -> Result<()> {
+    conn.execute(
+        "UPDATE sessions SET archived = ?2 WHERE id = ?1",
+        params![session_id, archived as i64],
+    )?;
+    conn.execute(
+        "UPDATE notes SET archived = ?2 WHERE source_session_id = ?1",
+        params![session_id, archived as i64],
+    )?;
+    Ok(())
 }
 
 fn write_markdown(

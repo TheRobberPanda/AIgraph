@@ -322,12 +322,12 @@ fn making_chip(sh: Shell) -> AnyView {
     .into_any()
 }
 
-/// The tab a place is called in the simple layout — conversations and the chat
-/// are one page there.
+/// The tab a place is called in the simple layout — the notes and their list
+/// are one page there, and the chat shows the same list beside itself.
 fn tab_for_place(kind: Place) -> Tab {
     match kind {
-        Place::Notes => Tab::Notes,
-        Place::Conversations | Place::Archive | Place::Trash | Place::Chat => Tab::Chat,
+        Place::Notes | Place::NoteList => Tab::Notes,
+        Place::Archive | Place::Trash | Place::Chat => Tab::Chat,
         Place::Make => Tab::Make,
         Place::Map => Tab::Map,
         Place::Ideas => Tab::Ideas,

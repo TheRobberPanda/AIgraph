@@ -1,4 +1,5 @@
-/* Notes: the list beside a small rich-text editor.
+/* Notes: a small rich-text editor. Its list is the Notes list (`rail-` rules in
+   styles.css); in the Simple layout the two sit side by side in `.nt-grid`.
 
    The page is read in a centred column; the model's own words (span.ai) are
    set in the accent colour and a serif, so the page always shows who wrote
@@ -6,7 +7,8 @@
 
 /* Not a container query: containment would make this the containing block of
    the floating menu, which is placed in window coordinates. The panes stack
-   in a narrow window, and in a side panel, which says so with `compact`. */
+   in a narrow window; in a side panel the editor says so with `compact`, which
+   narrows its margins. */
 .nt-shell {
   flex: 1;
   min-height: 0;
@@ -26,11 +28,6 @@
   }
   .nt-list-col { border-right: none; border-bottom: 1px solid var(--line); }
 }
-.nt-compact .nt-grid {
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: minmax(7rem, 34%) minmax(0, 1fr);
-}
-.nt-compact .nt-list-col { border-right: none; border-bottom: 1px solid var(--line); }
 .nt-compact .nt-ed-head { padding-left: 0.8rem; padding-right: 0.8rem; }
 .nt-compact .nt-scroll { padding-left: 0.8rem; padding-right: 0.8rem; }
 
@@ -44,90 +41,15 @@
   border-right: 1px solid var(--line);
   background: var(--surface);
 }
-.nt-list-head {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  padding: 0.7rem 0.7rem 0.5rem;
-}
-.nt-search { position: relative; display: block; }
-.nt-search svg {
-  position: absolute;
-  left: 0.6rem;
-  top: 50%;
-  width: 14px;
-  height: 14px;
-  transform: translateY(-50%);
-  color: var(--faint);
-  pointer-events: none;
-}
-.nt-search-input { padding-left: 1.9rem; }
-.nt-new { justify-content: center; }
-.nt-new svg, .nt-aside-toggle svg { width: 14px; height: 14px; }
-
-.nt-list {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 0.15rem;
-  padding: 0.1rem 0.45rem 0.6rem;
-}
-.nt-list-note { margin: 0.6rem 0.4rem; font-size: 0.78rem; color: var(--muted); }
-
-.nt-row {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  gap: 0.15rem;
-  width: 100%;
-  min-width: 0;
-  padding: 0.5rem 0.65rem;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--fg);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.nt-row:hover { background: var(--surface-lift); }
-.nt-row.on {
-  background: var(--bg);
-  border-color: var(--line);
-  box-shadow: inset 2px 0 0 var(--accent);
-}
-.nt-row-top { display: flex; align-items: center; gap: 0.4rem; min-width: 0; }
-.nt-row-title {
-  flex: 1;
-  min-width: 0;
-  font-size: 0.84rem;
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 .nt-row-chat { flex: none; display: inline-flex; color: var(--accent); }
 .nt-row-chat svg { width: 13px; height: 13px; }
-.nt-row-preview {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-  font-size: 0.76rem;
-  line-height: 1.35;
-  color: var(--muted);
-}
-.nt-row-meta { font-family: var(--mono); font-size: 0.62rem; color: var(--faint); }
 
-.nt-list-foot {
-  flex: none;
-  padding: 0.5rem 0.7rem;
-  border-top: 1px solid var(--line);
-}
-.nt-aside-toggle { width: 100%; justify-content: center; }
+/* The Notes list in the Simple layout's column fills it, rather than hugging
+   its own 17rem edge. */
+.nt-list-col .rail { flex: 1; width: auto; border-left: none; }
+/* The row's second button draws its own icon the right way round: the rail's
+   rule mirrors it, for the rewind arrow it used to carry. */
+.rail-continue.nt-row-btn { transform: none; }
 
 /* ---- The pane ---- */
 
@@ -151,6 +73,10 @@
 .nt-empty-title { margin: 0; font-size: 1.05rem; font-weight: 600; }
 .nt-empty-hint { margin: 0; font-size: 0.84rem; color: var(--muted); }
 .nt-empty .btn svg { width: 14px; height: 14px; }
+
+/* The editor on its own — the Notes place, or the page's second column. */
+.nt-solo { display: flex; flex-direction: column; }
+.nt-solo > .nt-pane { flex: 1; }
 
 .nt-editor {
   flex: 1;

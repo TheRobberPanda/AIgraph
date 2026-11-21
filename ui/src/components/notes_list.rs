@@ -1,28 +1,34 @@
-//! The folder's conversations, beside the one being had.
+//! The Notes list: every note in the folder, the conversations among them.
 //!
-//! The Think tab is where a folder is talked to, so its past is what sits next
-//! to the present: every conversation filed here, one click to read it whole,
-//! one to pick it back up and continue it. Scoped hard to the folder — a list
-//! that quietly included a neighbouring folder's thinking would read as
-//! something it is not.
+//! A conversation that has finished already has a note (`source_session_id`),
+//! so one list does for both. A row is a note; when it came from a conversation
+//! it keeps everything the old conversations rail gave a conversation — its
+//! sections, its marks, reading it for ideas, picking it back up in the chat,
+//! reading it whole — and a note the writer made gets the part of that which
+//! makes sense for a note. Scoped hard to the folder: a list that quietly
+//! included a neighbouring folder's thinking would read as something it is not.
 //!
-//! Four departures from the TSX, all forced by what is ported so far:
+//! What a click on a row does is the host's to say (`ListPrimary`): the Notes
+//! places open the note in the editor and offer the chat as the row's second
+//! button, and the Chat tab picks the chat back up with the note as the second.
+//! How the notes and the conversations are joined, ordered, searched and
+//! sectioned is plain logic in `shared::notes`; this file draws it.
+//!
+//! Departures from the TSX it started as, all forced by what was ported:
 //!
 //! * `useDeferredValue` has no counterpart here, so the filter follows what is
 //!   typed rather than trailing a keystroke behind it. The work it saved —
 //!   steady re-lists of `useMemo` output — is what a memo does anyway.
 //! * A row's actions unfold from a `RailMenu` shaped like the React one, but
-//!   `lists::MenuItem` has no `panel` slot, and the picker that panel drew
-//!   (`CategoryPicker`) is not across yet. The "Category…" entry keeps its
-//!   place in the row of icons and hands the conversation to
-//!   `on_pick_category`, so the shell can open that picker beside the rail.
+//!   `lists::MenuItem` has no `panel` slot, so "Category…" opens the
+//!   `CategoryPicker` from the row's own box instead of growing it in place.
 //! * The `ConversationFile` a comparison opens takes its `class` once, so the
 //!   archived tint is applied by rebuilding the two panes when the archived
 //!   set changes rather than by re-classing them in place.
 //! * The frozen Bubik balloon keeps its frame but not its idle tree: the
-//!   `Tree` glyph now lives in `helper.rs`, but the rail does not draw it yet.
+//!   `Tree` glyph now lives in `helper.rs`, but the list does not draw it yet.
 //!
-//! Was `ConversationsRail.tsx`.
+//! Was `conversations_rail.rs` (itself `ConversationsRail.tsx`).
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -33,17 +39,17 @@ use leptos::html;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
+use crate::components::category_picker::CategoryPicker;
 use crate::components::deep::ConversationFile;
 use crate::components::definitions::{ConvTag, ConvTagKind};
 use crate::components::folders::MoveTo;
 use crate::components::kit::{Select, SelectOption, Sheet};
 use crate::components::lists::{icon_for, Bounds, ContextMenu, MenuItem, WindowedList};
 use crate::components::markdown::Markdown;
-use crate::components::session_menu::{session_menu_items, SessionChange};
-use crate::format::{auto_name, long_date, parse_ms, when_ago};
+use crate::format::{long_date, parse_ms, when_ago};
 use crate::icons::{
-    IconArchive, IconArrowUp, IconChevron, IconClock, IconClose, IconGroup, IconIdeas, IconRepeat,
-    IconSearch, IconTag,
+    IconArchive, IconArrowUp, IconChats, IconChevron, IconClock, IconClose, IconExpand, IconGroup,
+    IconIdeas, IconPencil, IconPlus, IconRepeat, IconReturn, IconSearch, IconSend, IconTag,
 };
 use crate::local::listen_dom;
 use crate::on_bus;
@@ -54,9 +60,15 @@ use crate::shared::chat::{
 };
 use crate::shared::hooks::use_remembered_open;
 use crate::shared::i18n::{t, tv};
-use crate::shared::ideas::on_ideas_changed;
+use crate::shared::ideas::{on_ideas_changed, reextract_session};
 use crate::shared::imports::{is_import_conversation, is_no_model_conversation, is_short};
 use crate::shared::labels::label_color;
+use crate::shared::notes::{
+    archive_note, create_note, delete_note, find_rows, is_continued, is_unread, join_rows, list_notes,
+    mark_fresh, recent_rows, rename_note, row_haystack, row_name, rows_in_view, sections as split_sections,
+    sort_rows, sync_session_notes, Metric, NoteRow, Sections, NOTES_CHANGED,
+};
+use crate::shared::notice::warn;
 use crate::shared::settings::setting;
 use crate::shared::similarity::{
     dismiss_repeat, dismissed_repeats, later_repeats, shared_words, text_similarity,
@@ -72,18 +84,25 @@ use crate::tauri::listen_scoped;
 /// enough to catch a slip, short enough that the row does not linger as a hole.
 const HOLD_MS: u64 = 8_000;
 
-/// A conversation queued for a re-read is not unread: it was read, and its
-/// ideas are still there while it waits to be read again.
-fn is_unread(s: &SessionSummary) -> bool {
-    !s.reread_queued
-        && !s.archived
-        && (s.extract_state == "pending" || s.extract_state == "extracting")
+/// What clicking a row does. The list sits in two kinds of place, and what a
+/// person reaches for there differs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListPrimary {
+    /// The Notes places: the row opens its note in the editor. A chat row's
+    /// second button picks the conversation back up in the chat.
+    OpenNote,
+    /// Inside the Chat tab: a chat row picks its conversation back up, and a
+    /// note the writer made opens in the editor. A chat row's second button
+    /// opens its note.
+    ContinueChat,
 }
 
-/// Read once, then picked back up: the new turns wait for the next read, which
-/// adds to what the first one found rather than starting over.
-fn is_continued(s: &SessionSummary) -> bool {
-    is_unread(s) && s.digested_turns > 0 && s.turn_count > s.digested_turns
+/// What a row's actions are acting on, for the folder picker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MoveTarget {
+    Note(i64),
+    /// A conversation with no note yet.
+    Session(i64),
 }
 
 /// "3 ideas", or "1 idea" — never "1 ideas".
@@ -126,6 +145,23 @@ impl SortKey {
     fn orders(self) -> bool {
         self != SortKey::Category
     }
+
+    fn metric(self) -> Option<Metric> {
+        match self {
+            SortKey::Age => Some(Metric::Age),
+            SortKey::Ideas => Some(Metric::Ideas),
+            SortKey::Category => None,
+        }
+    }
+}
+
+/// Which of a row's two buttons is the second: the one that is not the click.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Second {
+    /// Pick the conversation back up in the chat.
+    Chat(i64),
+    /// Open the note it made.
+    Note(i64),
 }
 
 fn sort_icon(key: SortKey) -> AnyView {
@@ -297,17 +333,17 @@ struct TalkMenu {
     talk: Talk,
 }
 
-/// One folding section of the rail, laid out before it is drawn.
+/// One folding section of the list, laid out before it is drawn.
 struct Section {
     key: &'static str,
-    list: Vec<SessionSummary>,
+    list: Vec<NoteRow>,
     open: bool,
     head: Option<AnyView>,
 }
 
 #[component]
-pub fn ConversationsRail(
-    /// Which folder's conversations these are; unset is every folder.
+pub fn NotesList(
+    /// Which folder's notes these are; unset is every folder.
     #[prop(optional)]
     folder: MaybeProp<i64>,
     /// Sits in the head beside the folder's name — the Read button, told how
@@ -317,7 +353,7 @@ pub fn ConversationsRail(
     /// Changes when a conversation has been filed, so the list is read again.
     #[prop(optional)]
     version: Signal<usize>,
-    /// Pick an archived conversation back up as the live one.
+    /// Pick a conversation back up as the live one.
     on_continue: Callback<i64>,
     /// The conversation open in the chat, shown as selected.
     #[prop(optional)]
@@ -329,11 +365,19 @@ pub fn ConversationsRail(
     /// of it if it is the one open.
     #[prop(optional, into)]
     on_gone: Option<Callback<i64>>,
-    /// Where the row's "Category…" action sends the conversation, since the
-    /// picker itself is drawn elsewhere. See the module note.
-    #[prop(optional)]
-    on_pick_category: Option<Callback<i64>>,
+    /// The note the editor shows. A row opens its note by setting it; the row
+    /// that holds it is shown as selected.
+    open_note: RwSignal<Option<i64>>,
+    primary: ListPrimary,
+    /// Told when a note has been opened from here, so the host can bring the
+    /// editor on screen if it is not already.
+    #[prop(optional, into)]
+    on_open_note: Option<Callback<i64>>,
 ) -> impl IntoView {
+    // Every row of the folder, current and set aside alike; `None` until the
+    // first read is in. The conversations are kept apart as well: the repeat
+    // comparison and the compare sheet read them, not the rows.
+    let rows = RwSignal::new(None::<Vec<NoteRow>>);
     let sessions = RwSignal::new(None::<Vec<SessionSummary>>);
     let open = RwSignal::new(None::<i64>);
     // Whether the open conversation was reached from the repeat warning, so its
@@ -345,10 +389,18 @@ pub fn ConversationsRail(
     let comparing = RwSignal::new(None::<(i64, i64)>);
     let error = RwSignal::new(None::<String>);
     // Right-clicked, and where.
-    let menu = RwSignal::new(None::<SessionSummary>);
+    let menu = RwSignal::new(None::<NoteRow>);
+    // The row being renamed (by `NoteRow::key`) and what is typed so far.
     let renaming = RwSignal::new(None::<(i64, String)>);
-    // The conversation being filed somewhere else, or somewhere new.
-    let moving = RwSignal::new(None::<i64>);
+    // The note or conversation being filed somewhere else, or somewhere new.
+    let moving = RwSignal::new(None::<MoveTarget>);
+    // A conversation whose category is being picked, and the box of the row it
+    // was asked from, which the picker grows out of.
+    let picking = RwSignal::new(None::<(i64, Bounds)>);
+    let row_box = StoredValue::new(None::<Bounds>);
+    let creating = RwSignal::new(false);
+    // Bumped per read: a slow answer for a read already overtaken is dropped.
+    let ticket = StoredValue::new(0u64);
     // Archived ones are out of the way, not gone — one toggle brings them back.
     let show_archived = RwSignal::new(false);
     // The filter box, folded away until the magnifying glass is clicked.
@@ -370,7 +422,7 @@ pub fn ConversationsRail(
     let cat_in_rows = RwSignal::new(categories_in_rows());
     // The ordering rules in force, in the order they were added. Several stack:
     // the first orders the list, the next breaks its ties. Empty is the app's
-    // own order: conversations as they were filed.
+    // own order: notes as they were last edited.
     let rules = RwSignal::new(Vec::<SortRule>::new());
     // Which sort button has been clicked and is showing its choices in place.
     let open_sort = RwSignal::new(None::<SortKey>);
@@ -380,7 +432,7 @@ pub fn ConversationsRail(
     // Each conversation's category, by id.
     let cat_map = RwSignal::new(categories());
     // Deleted, but held back for a while behind a notice that can restore it.
-    // The row keeps its place so the notice sits where the conversation was.
+    // The row keeps its place so the notice sits where it was. By row key.
     let doomed = RwSignal::new(HashSet::<i64>::new());
     let doomed_talks = RwSignal::new(HashSet::<i64>::new());
     // A talk with Bubik right-clicked, and where.
@@ -390,7 +442,7 @@ pub fn ConversationsRail(
     // The single scroller every section's window is measured against.
     let scroller = NodeRef::<html::Div>::new();
     let find_box = NodeRef::<html::Input>::new();
-    // Ids already shown, so one that arrives later can be animated in.
+    // Row keys already shown, so one that arrives later can be animated in.
     let seen = StoredValue::new(None::<HashSet<i64>>);
     let arrived = RwSignal::new(HashSet::<i64>::new());
     let dismissed = RwSignal::new(dismissed_repeats());
@@ -401,37 +453,79 @@ pub fn ConversationsRail(
     // ── reading the list ────────────────────────────────────────────────────
 
     let refresh = move || {
-        // Also fired from buses that can outlive the rail.
+        // Also fired from buses that can outlive the list.
         let Some(which) = folder.try_get_untracked() else { return };
+        let Some(mine) = ticket.try_update_value(|n| {
+            *n += 1;
+            *n
+        }) else {
+            return;
+        };
         leptos::task::spawn_local(async move {
-            match list_sessions(which).await {
-                Ok(list) => {
-                    if let Some(before) = seen.try_get_value().flatten() {
-                        let fresh: HashSet<i64> = list
-                            .iter()
-                            .filter(|s| !before.contains(&s.id))
-                            .map(|s| s.id)
-                            .collect();
-                        if !fresh.is_empty() {
-                            let _ = arrived.try_set(fresh);
-                        }
+            // A conversation that has finished gets its note here, so a row
+            // for it is never missing for long. Whether it worked or not, the
+            // list below is joined so that a conversation without a note
+            // still shows.
+            let _ = sync_session_notes().await;
+            let (live, aside, convs) = futures::join!(
+                list_notes(which, false),
+                list_notes(which, true),
+                list_sessions(which)
+            );
+            if ticket.try_get_value() != Some(mine) {
+                return;
+            }
+            let mut failed = false;
+            let mut all_notes = Vec::new();
+            for got in [live, aside] {
+                match got {
+                    Ok(mut list) => all_notes.append(&mut list),
+                    Err(e) => {
+                        failed = true;
+                        let _ = error.try_set(Some(e));
                     }
-                    let _ = seen.try_set_value(Some(list.iter().map(|s| s.id).collect()));
-                    let archived: HashSet<i64> =
-                        list.iter().filter(|s| s.archived).map(|s| s.id).collect();
-                    if archived_now.try_with_untracked(|a| *a != archived) == Some(true) {
-                        let _ = archived_now.try_set(archived);
-                    }
-                    // The categories the app assigned — the live annotation's,
-                    // the digest's — go into the picker's cache, so the list it
-                    // offers is the same list the categories on conversations
-                    // come from.
-                    seed_from(list.iter().map(|s| (s.id, s.category.as_str())));
-                    let _ = sessions.try_set(Some(list));
                 }
+            }
+            let list = match convs {
+                Ok(list) => list,
                 Err(e) => {
+                    failed = true;
                     let _ = error.try_set(Some(e));
+                    // Without the conversations, the notes still stand.
+                    sessions.try_get_untracked().flatten().unwrap_or_default()
                 }
+            };
+            if !failed {
+                let _ = error.try_set(None);
+            }
+            let joined = join_rows(all_notes, &list);
+            if let Some(before) = seen.try_get_value().flatten() {
+                let fresh: HashSet<i64> = joined
+                    .iter()
+                    .map(NoteRow::key)
+                    .filter(|k| !before.contains(k))
+                    .collect();
+                if !fresh.is_empty() {
+                    let _ = arrived.try_set(fresh);
+                }
+            }
+            let _ = seen.try_set_value(Some(joined.iter().map(NoteRow::key).collect()));
+            let archived: HashSet<i64> = list.iter().filter(|s| s.archived).map(|s| s.id).collect();
+            if archived_now.try_with_untracked(|a| *a != archived) == Some(true) {
+                let _ = archived_now.try_set(archived);
+            }
+            // The categories the app assigned — the live annotation's, the
+            // digest's — go into the picker's cache, so the list it offers is
+            // the same list the categories on conversations come from.
+            seed_from(list.iter().map(|s| (s.id, s.category.as_str())));
+            // Only what really moved is set: a save in the editor announces
+            // itself, and a list rebuilt for nothing would drop the box a row
+            // is being renamed in.
+            if sessions.try_with_untracked(|s| s.as_ref() != Some(&list)) == Some(true) {
+                let _ = sessions.try_set(Some(list));
+            }
+            if rows.try_with_untracked(|r| r.as_ref() != Some(&joined)) == Some(true) {
+                let _ = rows.try_set(Some(joined));
             }
         });
     };
@@ -444,6 +538,8 @@ pub fn ConversationsRail(
     on_ideas_changed(refresh);
     // Filed from the composer (Done, New) or by the idle timeout.
     listen_scoped::<Archived>(SESSION_ARCHIVED, move |_| refresh());
+    // Made, saved, set aside or moved: from the editor, or from anywhere else.
+    listen_scoped::<serde_json::Value>(NOTES_CHANGED, move |_| refresh());
     on_bus!(RECENT_CHANGED, move |()| {
         let _ = recent_entries.try_set(recently_read());
     });
@@ -466,6 +562,7 @@ pub fn ConversationsRail(
         seen.set_value(None);
         arrived.set(HashSet::new());
         sessions.set(None);
+        rows.set(None);
         refresh();
     });
     Effect::new(move |_| {
@@ -513,29 +610,49 @@ pub fn ConversationsRail(
 
     // ── deleting, held and taken back ───────────────────────────────────────
 
-    let delete_later = move |id: i64| {
+    // `key` is the row's, `note` and `session` what it is made of. A chat is
+    // deleted through its conversation, which takes its note along; a note the
+    // writer made through its own command.
+    let delete_later = move |key: i64, note: Option<i64>, session: Option<i64>| {
         doomed.update(|d| {
-            d.insert(id);
+            d.insert(key);
         });
         if let Some(gone) = on_gone {
-            gone.run(id);
+            if let Some(id) = session {
+                gone.run(id);
+            }
         }
-        hold(format!("s{id}"), move || {
+        hold(format!("r{key}"), move || {
             leptos::task::spawn_local(async move {
-                if let Err(e) = delete_session(id).await {
-                    let _ = error.try_set(Some(e));
+                let done = match (session, note) {
+                    (Some(id), _) => delete_session(id).await,
+                    (None, Some(id)) => delete_note(id).await,
+                    (None, None) => Ok(()),
+                };
+                match done {
+                    // The editor is told only now: until the delete happens the
+                    // note is still there to be restored, and an editor that
+                    // had moved on to "the newest note" would pick it again.
+                    Ok(()) => {
+                        if note.is_some() && open_note.try_get_untracked().flatten() == note {
+                            let _ = open_note.try_set(None);
+                        }
+                    }
+                    Err(e) => {
+                        let _ = error.try_set(Some(e));
+                    }
                 }
                 let _ = doomed.try_update(|d| {
-                    d.remove(&id);
+                    d.remove(&key);
                 });
                 refresh();
             });
         });
     };
-    let undelete = move |id: i64| {
-        restore(&format!("s{id}"));
+    let undelete = move |key: i64| {
+        restore(&format!("r{key}"));
         doomed.update(|d| {
-            d.remove(&id);
+            d.remove(&key);
         });
     };
     let forget_later = move |id: i64| {
@@ -562,16 +679,7 @@ pub fn ConversationsRail(
 
     let shown = Memo::new(move |_| {
         let archived = show_archived.get();
-        sessions.with(|all| {
-            all.as_ref()
-                .map(|s| {
-                    s.iter()
-                        .filter(|s| s.archived == archived)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default()
-        })
+        rows.with(|all| rows_in_view(all.as_deref().unwrap_or(&[]), archived))
     });
     // The text each row is matched against, folded once per list rather than
     // once per row per keystroke — an imported archive is thousands of rows,
@@ -580,13 +688,14 @@ pub fn ConversationsRail(
     let haystacks = Memo::new(move |_| {
         let map = cat_map.get();
         let mut out: HashMap<i64, String> = HashMap::new();
-        sessions.with(|all| {
-            for s in all.iter().flatten() {
-                let cat = map.get(&s.id).map(String::as_str).unwrap_or("");
-                out.insert(
-                    s.id,
-                    format!("{} {} {}", s.title, s.opening, cat).to_lowercase(),
-                );
+        rows.with(|all| {
+            for r in all.iter().flatten() {
+                let cat = r
+                    .session_id()
+                    .and_then(|id| map.get(&id))
+                    .map(String::as_str)
+                    .unwrap_or("");
+                out.insert(r.key(), row_haystack(r, cat));
             }
         });
         out
@@ -601,43 +710,22 @@ pub fn ConversationsRail(
     });
     // The chosen order, applied once to the archive-filtered list so every
     // section below it follows the same order. Rules stack: each settles what
-    // the one before it left tied, and the app's own date order settles the
-    // rest, so the list never jumps around.
+    // the one before it left tied, and the date settles the rest, so the list
+    // never jumps around.
     let sorted = Memo::new(move |_| {
         let mut list = shown.get();
-        let rules = rules.get();
-        if rules.is_empty() {
-            return list;
-        }
-        let metric = |key: SortKey, s: &SessionSummary| -> f64 {
-            match key {
-                SortKey::Age => parse_ms(&s.started_at).unwrap_or(0.0),
-                _ => s.idea_count as f64,
-            }
-        };
-        list.sort_by(|a, b| {
-            for r in &rules {
-                let d = metric(r.key, a) - metric(r.key, b);
-                if d != 0.0 {
-                    return if r.asc {
-                        d.total_cmp(&0.0)
-                    } else {
-                        (-d).total_cmp(&0.0)
-                    };
-                }
-            }
-            // Newest first, the same as the backend's own order, so a rule's
-            // ties never read as a list that jumped oldest-first.
-            let (ta, tb) = (
-                parse_ms(&a.started_at).unwrap_or(0.0),
-                parse_ms(&b.started_at).unwrap_or(0.0),
-            );
-            tb.total_cmp(&ta)
-        });
+        let rules: Vec<(Metric, bool)> = rules
+            .get()
+            .iter()
+            .filter_map(|r| r.key.metric().map(|m| (m, r.asc)))
+            .collect();
+        sort_rows(&mut list, &rules, &|r| parse_ms(r.age_text()).unwrap_or(0.0));
         list
     });
     // Every word has to be in there somewhere, in any order: "tax march" finds
-    // a conversation called "March, and the tax thing".
+    // a note called "March, and the tax thing". A category filter narrows to
+    // the chats wearing it; a note the writer made has no category, so it is
+    // hidden for as long as one is chosen.
     let found = Memo::new(move |_| {
         let list = sorted.get();
         let words = words.get();
@@ -647,15 +735,7 @@ pub fn ConversationsRail(
         }
         let hay = haystacks.get();
         let map = cat_map.get();
-        list.into_iter()
-            .filter(|s| {
-                let text = hay.get(&s.id).map(String::as_str).unwrap_or("");
-                words.iter().all(|w| text.contains(w.as_str()))
-                    // A category filter narrows to conversations wearing it;
-                    // the words stay free for the title.
-                    && (cat.is_empty() || map.get(&s.id) == Some(&cat))
-            })
-            .collect()
+        find_rows(list, &hay, &words, &map, &cat)
     });
     // Every category in use, in any folder — the cache is keyed by
     // conversation, not by the folder the rail happens to be showing.
@@ -686,16 +766,10 @@ pub fn ConversationsRail(
         })
     });
     let archived_count = Memo::new(move |_| {
-        sessions.with(|all| {
-            all.as_ref()
-                .map_or(0, |s| s.iter().filter(|s| s.archived).count())
-        })
+        rows.with(|all| all.as_ref().map_or(0, |r| r.iter().filter(|r| r.archived()).count()))
     });
     let unread_count = Memo::new(move |_| {
-        sessions.with(|all| {
-            all.as_ref()
-                .map_or(0, |s| s.iter().filter(|s| is_unread(s)).count())
-        })
+        rows.with(|all| all.as_ref().map_or(0, |r| r.iter().filter(|r| r.unread()).count()))
     });
     // Conversations that are likely the same thinking said twice, so the rail
     // can point from one to the other.
@@ -752,19 +826,12 @@ pub fn ConversationsRail(
         let keep = recent_count
             .get()
             .map_or(RECENT_LIMIT, |n| n.max(0.0) as usize);
-        if show_archived.get() || keep == 0 {
-            return Vec::<SessionSummary>::new();
-        }
-        let found = found.get();
-        recent_order
-            .get()
-            .into_iter()
-            .filter_map(|id| found.iter().find(|s| s.id == id).cloned())
-            .take(keep)
-            .collect()
+        let order = recent_order.get();
+        found.with(|found| recent_rows(found, &order, keep, show_archived.get()))
     });
-    let in_recent =
-        Memo::new(move |_| recent.with(|r| r.iter().map(|s| s.id).collect::<HashSet<_>>()));
+    let in_recent = Memo::new(move |_| {
+        recent.with(|r| r.iter().filter_map(NoteRow::session_id).collect::<HashSet<_>>())
+    });
     // What the match was made on, so the side-by-side can say why.
     let why = Memo::new(move |_| {
         let (repeat, original) = comparing.get()?;
@@ -791,66 +858,198 @@ pub fn ConversationsRail(
         open_sort.set(None);
     });
 
-    // A right-clicked row's actions, laid out in place of its text. Kept for
-    // just the one conversation, and ordered so the categories sit together.
-    let menu_items = move |s: &SessionSummary| -> Vec<MenuItem> {
-        let id = s.id;
-        let archived = s.archived;
-        let mut out: Vec<(usize, MenuItem)> = session_menu_items(
-            s,
-            Callback::new(move |(id, current): (i64, String)| renaming.set(Some((id, current)))),
-            Callback::new(move |id: i64| moving.set(Some(id))),
-            Callback::new(move |change: SessionChange| {
-                if change == SessionChange::Deleted
-                    || (change == SessionChange::Archived && !archived)
-                {
-                    if let Some(gone) = on_gone {
-                        gone.run(id);
+    // ── what a row can do ───────────────────────────────────────────────────
+
+    // Open a note in the editor, and tell the host so it can bring the editor
+    // on screen if it is not there.
+    let open_it = move |id: i64| {
+        open_note.set(Some(id));
+        if let Some(told) = on_open_note {
+            told.run(id);
+        }
+    };
+    // Reading a conversation whole counts as opening it: recency is not only
+    // for conversations picked back up in the chat.
+    let open_transcript = move |id: i64| {
+        mark_read(id);
+        leptos::task::spawn_local(async move {
+            let _ = mark_session_opened(id).await;
+        });
+        open_repeat.set(false);
+        open.set(Some(id));
+    };
+    // Set aside or put back. The note is the one that is asked; the backend
+    // carries it over to the conversation behind it. A conversation with no
+    // note is asked directly.
+    let set_aside = move |note: Option<i64>, session: Option<i64>, archive: bool| {
+        leptos::task::spawn_local(async move {
+            let done = match (note, session) {
+                (Some(id), _) => archive_note(id, archive).await,
+                (None, Some(id)) => set_session_archived(id, archive).await,
+                (None, None) => Ok(()),
+            };
+            match done {
+                Ok(()) => {
+                    // The chat lets go of a conversation put away, as it does
+                    // of one deleted.
+                    if let (true, Some(gone), Some(id)) = (archive, on_gone, session) {
+                        gone.try_run(id);
                     }
+                    refresh();
                 }
-                refresh();
-            }),
-            Callback::new(move |e: String| error.set(Some(e))),
-            Some(Callback::new(move |id: i64| delete_later(id))),
+                Err(e) => {
+                    let _ = error.try_set(Some(e));
+                }
+            }
+        });
+    };
+
+    // What a row is called when it has no name of any kind.
+    let untitled = move |r: &NoteRow| match r.session_id() {
+        Some(id) => tv("rail_untitled", &[("n", &id)]),
+        None => t("notes_untitled"),
+    };
+
+    // A right-clicked row's actions, laid out in place of its text. Kept for
+    // just the one row, and ordered so the kinds sit together: reading and
+    // renaming, then filing, then the delete.
+    let menu_items = move |r: &NoteRow| -> Vec<MenuItem> {
+        let (key, note, session, archived) = (r.key(), r.note_id(), r.session_id(), r.archived());
+        let name = row_name(r, &untitled(r));
+        let mut out: Vec<(usize, MenuItem)> = Vec::new();
+        let mut add = |item: MenuItem| out.push((out.len(), item));
+
+        let open_item = note.map(|id| {
+            MenuItem::new("Open the note", Callback::new(move |()| open_it(id)))
+                .group("work")
+                .icon(|| view! { <IconPencil /> })
+        });
+        let continue_item = session.map(|id| {
+            MenuItem::new("Continue the chat", Callback::new(move |()| on_continue.run(id)))
+                .group("work")
+                .icon(|| view! { <IconSend /> })
+        });
+        // What a click on the row does comes first.
+        let (first, then) = match primary {
+            ListPrimary::OpenNote => (open_item, continue_item),
+            ListPrimary::ContinueChat => (continue_item, open_item),
+        };
+        for item in [first, then].into_iter().flatten() {
+            add(item);
+        }
+        if let Some(id) = session {
+            add(
+                MenuItem::new("Open the transcript", Callback::new(move |()| open_transcript(id)))
+                    .group("work")
+                    .icon(|| view! { <IconExpand /> }),
+            );
+        }
+        add(MenuItem::new(
+            "Rename",
+            Callback::new(move |()| renaming.set(Some((key, name.clone())))),
         )
-        .into_iter()
-        .enumerate()
-        .collect();
-        out.push((
-            out.len(),
+        .group("work"));
+        if let Some(id) = session {
+            // Put it back in the digest for a full re-read, useful when the
+            // extraction prompt has changed or a read went badly. Nothing is
+            // cleared: its ideas stay exactly as they are until the new read
+            // succeeds.
+            add(
+                MenuItem::new(
+                    "Read it again",
+                    Callback::new(move |()| {
+                        leptos::task::spawn_local(async move {
+                            match reextract_session(id).await {
+                                Ok(_) => refresh(),
+                                Err(e) => {
+                                    let _ = error.try_set(Some(e));
+                                }
+                            }
+                        });
+                    }),
+                )
+                .group("work"),
+            );
+        }
+
+        let mut aside = MenuItem::new(
+            if archived { "Put back" } else { "Set aside" },
+            Callback::new(move |()| set_aside(note, session, !archived)),
+        )
+        .group("file")
+        .icon(if archived {
+            ViewFn::from(|| view! { <IconReturn /> })
+        } else {
+            ViewFn::from(|| view! { <IconArchive /> })
+        });
+        // Putting something away is easily done by mistake, so it asks once —
+        // but taking it back out is not.
+        if !archived {
+            aside = aside.confirm(t("notes_list_aside_ask"));
+        }
+        add(aside);
+        let target = match (note, session) {
+            (Some(id), _) => Some(MoveTarget::Note(id)),
+            (None, Some(id)) => Some(MoveTarget::Session(id)),
+            (None, None) => None,
+        };
+        if let Some(target) = target {
+            add(MenuItem::new(
+                "Move to folder…",
+                Callback::new(move |()| moving.set(Some(target))),
+            )
+            .group("file"));
+        }
+        if let Some(id) = session {
             // Its category — the one-word type the map sorts conversations by.
             // "Category", never "group": Bubik heard "group these conversations"
             // as a request to file them into a folder, and folders are a
-            // different thing entirely.
-            MenuItem::new(
-                "Category…",
-                Callback::new(move |()| {
-                    if let Some(pick) = on_pick_category {
-                        pick.run(id);
-                    }
-                }),
-            )
-            .group("file")
-            .icon(|| view! { <IconGroup /> }),
-        ));
-        if let Some(original) = repeats.with_untracked(|r| r.get(&id).copied()) {
+            // different thing entirely. A note the writer made has none.
+            add(
+                MenuItem::new(
+                    "Category…",
+                    Callback::new(move |()| {
+                        let at = row_box.get_value().unwrap_or(Bounds {
+                            left: 0.0,
+                            top: 0.0,
+                            width: 0.0,
+                            height: 0.0,
+                        });
+                        picking.set(Some((id, at)));
+                    }),
+                )
+                .group("file")
+                .icon(|| view! { <IconGroup /> }),
+            );
+        }
+        // The first press arms it and says what will go; the second does it,
+        // and the row then waits behind a notice that restores it. What goes
+        // depends on what the row is: a conversation takes its ideas and its
+        // note along.
+        add(MenuItem::new(
+            "Delete",
+            Callback::new(move |()| delete_later(key, note, session)),
+        )
+        .group("danger")
+        .danger()
+        .confirm(if session.is_some() {
+            t("notes_list_delete_chat_ask")
+        } else {
+            t("notes_list_delete_note_ask")
+        }));
+        if let Some(original) = session.and_then(|id| repeats.with_untracked(|r| r.get(&id).copied())) {
+            let id = session.unwrap_or_default();
             // The menu is a row of icons; without one these draw as empty
             // boxes, since no label rule in `icon_for` matches them.
-            out.push((
-                out.len(),
-                MenuItem::new(
-                    "Compare with the original",
-                    Callback::new(move |()| comparing.set(Some((id, original)))),
-                )
+            add(MenuItem::new(
+                "Compare with the original",
+                Callback::new(move |()| comparing.set(Some((id, original)))),
+            )
+            .group("repeat")
+            .icon(|| view! { <IconRepeat /> }));
+            add(MenuItem::new("Not a repeat", Callback::new(move |()| dismiss_repeat(id)))
                 .group("repeat")
-                .icon(|| view! { <IconRepeat /> }),
-            ));
-            out.push((
-                out.len(),
-                MenuItem::new("Not a repeat", Callback::new(move |()| dismiss_repeat(id)))
-                    .group("repeat")
-                    .icon(|| view! { <IconClose /> }),
-            ));
+                .icon(|| view! { <IconClose /> }));
         }
         let rank = |g: Option<&str>| match g {
             Some("work") => 0,
@@ -864,64 +1063,94 @@ pub fn ConversationsRail(
 
     // ── one row ─────────────────────────────────────────────────────────────
 
-    let row = move |s: SessionSummary, last: bool| -> AnyView {
-        let id = s.id;
-        let name = {
-            let auto = auto_name(&s.opening, 6);
-            if !s.title.is_empty() {
-                s.title.clone()
-            } else if !auto.is_empty() {
-                auto
-            } else {
-                tv("rail_untitled", &[("n", &id)])
-            }
-        };
-        if doomed.with(|d| d.contains(&id)) {
+    let row = move |r: NoteRow, last: bool| -> AnyView {
+        let key = r.key();
+        let (note_id, session_id) = (r.note_id(), r.session_id());
+        let is_chat = r.is_chat();
+        let name = row_name(&r, &untitled(&r));
+        if doomed.with(|d| d.contains(&key)) {
             return view! {
                 <DeletedNotice
                     name=name
                     last=last
-                    on_restore=Callback::new(move |()| undelete(id))
+                    on_restore=Callback::new(move |()| undelete(key))
                 />
             }
             .into_any();
         }
 
-        let imported = is_import_conversation(&s.model);
-        let no_model = is_no_model_conversation(&s.model);
-        let short = is_short(&s);
-        let unread = is_unread(&s);
-        let continued = is_continued(&s);
-        let category = cat_map.with(|m| m.get(&id).cloned().unwrap_or_default());
+        // Everything below the first line is the conversation's: a note the
+        // writer made has a date and a word count, and nothing else.
+        let session = r.session.clone();
+        let imported = session.as_ref().is_some_and(|s| is_import_conversation(&s.model));
+        let no_model = session.as_ref().is_some_and(|s| is_no_model_conversation(&s.model));
+        let short = session.as_ref().is_some_and(is_short);
+        let unread = r.unread();
+        let continued = session.as_ref().is_some_and(is_continued);
+        let category = session_id
+            .map(|id| cat_map.with(|m| m.get(&id).cloned().unwrap_or_default()))
+            .unwrap_or_default();
         let as_word = cat_in_rows.get();
-        let when = if s.started_at.is_empty() {
-            String::new()
-        } else {
-            long_date(&s.started_at)
+        let when = match (&session, &r.note) {
+            (Some(s), _) if !s.started_at.is_empty() => long_date(&s.started_at),
+            (Some(_), _) => String::new(),
+            (None, Some(n)) => when_ago(&n.updated_at),
+            (None, None) => String::new(),
         };
-        let turns = s.turn_count;
-        let idea_count = s.idea_count;
-        let digested = s.digested_turns;
-        let reread = s.reread_queued;
-        let repeat = repeats.with(|r| r.get(&id).copied());
-        // The whole conversation, kept for the two callbacks that need one —
-        // the actions and the menu they come from.
-        let session = StoredValue::new(s);
+        let words_line = match r.note.as_ref().map_or(0, |n| n.words) {
+            0 => String::new(),
+            1 => t("notes_word"),
+            n => tv("notes_words", &[("n", &n)]),
+        };
+        let turns = session.as_ref().map_or(0, |s| s.turn_count);
+        let idea_count = session.as_ref().map_or(0, |s| s.idea_count);
+        let digested = session.as_ref().map_or(0, |s| s.digested_turns);
+        let reread = session.as_ref().is_some_and(|s| s.reread_queued);
+        let repeat = session_id.and_then(|id| repeats.with(|r| r.get(&id).copied()));
+        // The whole row, kept for the two callbacks that need one — the
+        // actions and the menu they come from.
+        let this = StoredValue::new(r);
 
         let rename_box = NodeRef::<html::Input>::new();
-        let is_open = Signal::derive(move || open_id.get() == Some(id));
+        // The open note leads, but only where the list opens notes: in the
+        // Chat tab the editor is not on screen, and a row lit for it would
+        // read as the conversation being had.
+        let is_open = Signal::derive(move || {
+            (primary == ListPrimary::OpenNote
+                && note_id.is_some_and(|id| open_note.get() == Some(id)))
+                || session_id.is_some_and(|id| open_id.get() == Some(id))
+        });
         // Opening the rename box re-renders the row, but typing in it must not:
         // this only moves when a different row starts being renamed.
         let renaming_here =
-            Memo::new(move |_| renaming.with(|r| r.as_ref().map(|(rid, _)| *rid) == Some(id)));
+            Memo::new(move |_| renaming.with(|r| r.as_ref().map(|(rid, _)| *rid) == Some(key)));
         let rename_value =
             move || renaming.with(|r| r.as_ref().map(|(_, v)| v.clone()).unwrap_or_default());
+
+        // A click on the row; see `ListPrimary`.
+        let click = move |_| match (primary, session_id, note_id) {
+            (ListPrimary::ContinueChat, Some(id), _) => on_continue.run(id),
+            (_, _, Some(id)) => open_it(id),
+            // A conversation with no note has nothing to open, only its actions.
+            (_, _, None) => menu.set(Some(this.get_value())),
+        };
+        // The row's second button, for a chat only: the other of the two.
+        let second = match (primary, session_id, note_id) {
+            (ListPrimary::OpenNote, Some(id), _) => Some(Second::Chat(id)),
+            (ListPrimary::ContinueChat, Some(_), Some(id)) => Some(Second::Note(id)),
+            _ => None,
+        };
+        let row_tip = if is_chat && primary == ListPrimary::ContinueChat {
+            t("rail_continue_tip")
+        } else {
+            t("notes_list_open_tip")
+        };
 
         view! {
             <li
                 class=move || {
                     let mut c = String::from("rail-item");
-                    if arrived.with(|a| a.contains(&id)) {
+                    if arrived.with(|a| a.contains(&key)) {
                         c.push_str(" arrived");
                     }
                     if last {
@@ -929,27 +1158,34 @@ pub fn ConversationsRail(
                     }
                     c
                 }
-                on:mouseenter=move |_| hover.set(Some(id))
+                on:mouseenter=move |_| hover.set(Some(key))
                 on:mouseleave=move |_| hover.update(|h| {
-                    if *h == Some(id) {
+                    if *h == Some(key) {
                         *h = None;
                     }
                 })
-                on:focus=move |_| hover.set(Some(id))
+                on:focus=move |_| hover.set(Some(key))
                 on:focusout=move |_| hover.update(|h| {
-                    if *h == Some(id) {
+                    if *h == Some(key) {
                         *h = None;
                     }
                 })
                 on:animationend=move |_| arrived.update(|a| {
-                    a.remove(&id);
+                    a.remove(&key);
                 })
                 on:contextmenu=move |e: ev::MouseEvent| {
                     e.prevent_default();
+                    // Where the row is, for what its actions open beside it.
+                    if let Some(el) = e
+                        .current_target()
+                        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+                    {
+                        row_box.set_value(Some(Bounds::of(&el)));
+                    }
                     // The row's text is swapped for its actions, in place. A
                     // second right-click on the same row puts the words back.
-                    let same = menu.get_untracked().as_ref().map(|m| m.id) == Some(id);
-                    menu.set(if same { None } else { Some(session.get_value()) });
+                    let same = menu.get_untracked().as_ref().map(NoteRow::key) == Some(key);
+                    menu.set(if same { None } else { Some(this.get_value()) });
                 }
             >
                 {move || {
@@ -965,7 +1201,7 @@ pub fn ConversationsRail(
                                 class="field rail-rename"
                                 node_ref=rename_box
                                 prop:value=rename_value
-                                on:input=move |e| renaming.set(Some((id, event_target_value(&e))))
+                                on:input=move |e| renaming.set(Some((key, event_target_value(&e))))
                                 on:blur=move |_| renaming.set(None)
                                 on:keydown=move |e: ev::KeyboardEvent| {
                                     if e.key() == "Escape" {
@@ -978,9 +1214,22 @@ pub fn ConversationsRail(
                                         .with(|r| r.as_ref().map(|(_, v)| v.trim().to_string()));
                                     renaming.set(None);
                                     if let Some(typed) = typed.filter(|n| !n.is_empty()) {
+                                        // Whatever the row is, the name is the
+                                        // note's; only a conversation with no
+                                        // note is renamed as a conversation.
                                         leptos::task::spawn_local(async move {
-                                            if rename_session(id, &typed).await.is_ok() {
-                                                refresh();
+                                            let done = match (note_id, session_id) {
+                                                (Some(id), _) => {
+                                                    rename_note(id, &typed).await.map(|_| ())
+                                                }
+                                                (None, Some(id)) => rename_session(id, &typed).await,
+                                                (None, None) => Ok(()),
+                                            };
+                                            match done {
+                                                Ok(()) => refresh(),
+                                                Err(e) => {
+                                                    let _ = error.try_set(Some(e));
+                                                }
                                             }
                                         });
                                     }
@@ -1029,9 +1278,9 @@ pub fn ConversationsRail(
                                 .into_any(),
                             )
                         };
-                        let recent_note = opened_at
-                            .with(|m| m.get(&id).cloned())
-                            .filter(|_| in_recent.with(|r| r.contains(&id)))
+                        let recent_note = session_id
+                            .and_then(|id| opened_at.with(|m| m.get(&id).cloned()))
+                            .filter(|_| session_id.is_some_and(|id| in_recent.with(|r| r.contains(&id))))
                             .map(|at| {
                                 let ago = when_ago(&at);
                                 let tip = tv("rail_recent_tip", &[("when", &at)]);
@@ -1064,6 +1313,17 @@ pub fn ConversationsRail(
                             }
                                 .into_any()
                         };
+                        let meta = if is_chat {
+                            view! {
+                                {when.clone()} " · "
+                                {tv("rail_turns", &[("n", &turns)])} " · " {ideas_mark}
+                            }
+                            .into_any()
+                        } else if words_line.is_empty() {
+                            view! { {when.clone()} }.into_any()
+                        } else {
+                            view! { {when.clone()} " · " {words_line.clone()} }.into_any()
+                        };
                         view! {
                             <button
                                 class=move || {
@@ -1078,14 +1338,25 @@ pub fn ConversationsRail(
                                     c
                                 }
                                 aria-current=move || is_open.get().then_some("true")
-                                disabled=move || busy.get()
+                                // Picking a chat back up has to wait for one that
+                                // is still loading; opening a note does not.
+                                disabled=move || {
+                                    busy.get()
+                                        && is_chat
+                                        && primary == ListPrimary::ContinueChat
+                                }
                                 aria-busy=move || {
                                     (busy.get() && is_open.get()).then_some("true")
                                 }
-                                data-tip=t("rail_continue_tip")
-                                on:click=move |_| on_continue.run(id)
+                                data-tip=row_tip.clone()
+                                on:click=click
                             >
                                 <span class="rail-name">
+                                    {is_chat.then(|| view! {
+                                        <span class="nt-row-chat" data-tip=t("notes_from_chat")>
+                                            <IconChats />
+                                        </span>
+                                    })}
                                     {category_mark}
                                     {imported.then(|| view! { <ConvTag kind=ConvTagKind::Import compact=true /> })}
                                     {no_model.then(|| view! { <ConvTag kind=ConvTagKind::NoModel compact=true /> })}
@@ -1103,18 +1374,15 @@ pub fn ConversationsRail(
                                         }
                                     })}
                                 </span>
-                                <span class="rail-meta">
-                                    {when.clone()} " · "
-                                    {tv("rail_turns", &[("n", &turns)])} " · " {ideas_mark}
-                                </span>
+                                <span class="rail-meta">{meta}</span>
                             </button>
                         }
                             .into_any()
                     }
                 }}
                 {move || {
-                    if menu.with(|m| m.as_ref().map(|m| m.id) == Some(id)) {
-                        let items = menu_items(&session.get_value());
+                    if menu.with(|m| m.as_ref().map(NoteRow::key) == Some(key)) {
+                        let items = menu_items(&this.get_value());
                         Some(
                             view! {
                                 // The row keeps its words; its actions unfold
@@ -1133,6 +1401,7 @@ pub fn ConversationsRail(
                     }
                 }}
                 {repeat.map(|original| {
+                    let id = session_id.unwrap_or_default();
                     view! {
                         <button
                             type="button"
@@ -1145,29 +1414,36 @@ pub fn ConversationsRail(
                         </button>
                     }
                 })}
-                <button
-                    class="icon-btn rail-continue"
-                    data-tip=t("rail_open_tip")
-                    aria-label="Open this conversation on its own"
-                    on:click=move |_| {
-                        // Opening it to read counts as opening it: recency is
-                        // not only for conversations picked back up in the chat.
-                        mark_read(id);
-                        leptos::task::spawn_local(async move {
-                            let _ = mark_session_opened(id).await;
-                        });
-                        open_repeat.set(false);
-                        open.set(Some(id));
+                {second.map(|which| {
+                    let tip = match which {
+                        Second::Chat(_) => t("notes_list_continue_tip"),
+                        Second::Note(_) => t("notes_list_note_tip"),
+                    };
+                    view! {
+                        <button
+                            class="icon-btn rail-continue nt-row-btn"
+                            data-tip=tip.clone()
+                            aria-label=tip
+                            disabled=move || matches!(which, Second::Chat(_)) && busy.get()
+                            on:click=move |_| match which {
+                                Second::Chat(id) => on_continue.run(id),
+                                Second::Note(id) => open_it(id),
+                            }
+                        >
+                            // Drawn only for the row being pointed at. A rail of
+                            // thousands paid for every one of them on every
+                            // restyle. The button keeps its size either way, so
+                            // nothing moves when it appears.
+                            {move || {
+                                (hover.get() == Some(key))
+                                    .then(|| match which {
+                                        Second::Chat(_) => view! { <IconSend /> }.into_any(),
+                                        Second::Note(_) => view! { <IconPencil /> }.into_any(),
+                                    })
+                            }}
+                        </button>
                     }
-                >
-                    // Drawn only for the row being pointed at. The arrow is two
-                    // paths, and a rail of thousands paid for every one of them
-                    // on every restyle. The button keeps its size either way, so
-                    // nothing moves when it appears.
-                    {move || {
-                        (hover.get() == Some(id)).then(|| view! { <IconArrowUp /> })
-                    }}
-                </button>
+                })}
             </li>
         }
         .into_any()
@@ -1182,17 +1458,9 @@ pub fn ConversationsRail(
         // means nobody has looked, not that nothing was there. The archived
         // view is one list, as before.
         let archived_view = show_archived.get();
-        let unread_list: Vec<SessionSummary> = if archived_view {
-            Vec::new()
-        } else {
-            found.iter().filter(|s| is_unread(s)).cloned().collect()
-        };
+        let Sections { unread: unread_list, rest: rest_list, repeats: repeats_list } =
+            repeats.with(|repeats| split_sections(&found, archived_view, repeats));
         let unread_empty = unread_list.is_empty();
-        let rest_list: Vec<SessionSummary> = if archived_view {
-            found.clone()
-        } else {
-            found.iter().filter(|s| !is_unread(s)).cloned().collect()
-        };
         let arrived_ids = arrived.get();
 
         let recent_head = view! {
@@ -1225,16 +1493,11 @@ pub fn ConversationsRail(
                     on:click=move |_| toggle_rest.run(())
                 >
                     <IconChevron attr:class=if rest_open.get() { "flip" } else { "" } />
-                    {tv("rail_conversations", &[("n", &rest_list.len())])}
+                    {tv("notes_list_section", &[("n", &rest_list.len())])}
                 </button>
             }
             .into_any()
         });
-        let repeats_list: Vec<SessionSummary> = found
-            .iter()
-            .filter(|s| repeats.with(|r| r.contains_key(&s.id)))
-            .cloned()
-            .collect();
         let repeats_head = view! {
             <button
                 class="rail-section-head"
@@ -1251,13 +1514,13 @@ pub fn ConversationsRail(
         let mut out = vec![
             Section {
                 key: "recent",
-                open: recent_open.get() || recent.iter().any(|s| arrived_ids.contains(&s.id)),
+                open: recent_open.get() || recent.iter().any(|r| arrived_ids.contains(&r.key())),
                 list: recent,
                 head: Some(recent_head),
             },
             Section {
                 key: "unread",
-                open: unread_open.get() || unread_list.iter().any(|s| arrived_ids.contains(&s.id)),
+                open: unread_open.get() || unread_list.iter().any(|r| arrived_ids.contains(&r.key())),
                 list: unread_list,
                 head: Some(unread_head),
             },
@@ -1267,7 +1530,7 @@ pub fn ConversationsRail(
                 // folded.
                 open: rest_open.get()
                     || unread_empty
-                    || rest_list.iter().any(|s| arrived_ids.contains(&s.id)),
+                    || rest_list.iter().any(|r| arrived_ids.contains(&r.key())),
                 list: rest_list,
                 head: rest_head,
             },
@@ -1377,12 +1640,48 @@ pub fn ConversationsRail(
         out
     };
 
-    // ── the rail ────────────────────────────────────────────────────────────
+    // A new, empty note, opened in the editor with its title ready to type in.
+    let create = move |_| {
+        if creating.get_untracked() {
+            return;
+        }
+        creating.set(true);
+        let into = folder.get_untracked();
+        leptos::task::spawn_local(async move {
+            match create_note(into).await {
+                Ok(note) => {
+                    // A new note would be hidden by a search or the archived view.
+                    let _ = query.try_set(String::new());
+                    let _ = cat_filter.try_set(String::new());
+                    let _ = show_archived.try_set(false);
+                    mark_fresh(note.id);
+                    let _ = open_note.try_set(Some(note.id));
+                    if let Some(told) = on_open_note {
+                        told.try_run(note.id);
+                    }
+                    refresh();
+                }
+                Err(e) => warn(e),
+            }
+            let _ = creating.try_set(false);
+        });
+    };
+
+    // ── the list ────────────────────────────────────────────────────────────
 
     view! {
         <aside class="rail">
             <div class="rail-head">
                 {move || action.map(|render| render.run(unread_count.get()))}
+                <button
+                    class="icon-btn rail-new"
+                    data-tip=move || t("notes_new")
+                    aria-label=move || t("notes_new")
+                    disabled=move || creating.get()
+                    on:click=create
+                >
+                    <IconPlus />
+                </button>
                 {move || {
                     (archived_count.get() > 0 || show_archived.get())
                         .then(|| {
@@ -1410,7 +1709,7 @@ pub fn ConversationsRail(
                             }
                         })
                 }}
-                <span class="rail-sorts" role="group" aria-label="Sort and filter conversations">
+                <span class="rail-sorts" role="group" aria-label=t("notes_list_sorts")>
                     {move || {
                         let mut out: Vec<AnyView> = Vec::new();
                         for key in [SortKey::Age, SortKey::Ideas, SortKey::Category] {
@@ -1594,7 +1893,7 @@ pub fn ConversationsRail(
                             "icon-btn rail-find-btn"
                         }
                     }
-                    data-tip=t("rail_find_tip")
+                    data-tip=t("notes_list_find_tip")
                     aria-label=t("rail_find")
                     aria-expanded=move || finding.get().to_string()
                     on:click=move |_| {
@@ -1630,7 +1929,7 @@ pub fn ConversationsRail(
                                 class="field rail-find-box"
                                 node_ref=find_box
                                 prop:value=move || query.get()
-                                placeholder=move || t("rail_find_placeholder")
+                                placeholder=move || t("notes_list_find_placeholder")
                                 on:input=move |e| query.set(event_target_value(&e))
                                 on:keydown=move |e: ev::KeyboardEvent| {
                                     if e.key() != "Escape" {
@@ -1672,12 +1971,12 @@ pub fn ConversationsRail(
             {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
 
             {move || {
-                // `try_`: this closure can be run once more while the rail is
+                // `try_`: this closure can be run once more while the list is
                 // being taken down (a layout switch), after its signals are
                 // disposed. Reading one then panics; an empty list does not.
-                if sessions.try_with(Option::is_none).unwrap_or(true) {
+                if rows.try_with(Option::is_none).unwrap_or(true) {
                     return view! {
-                        <p class="muted rail-empty">{t("rail_loading")}</p>
+                        <p class="muted rail-empty">{t("notes_list_loading")}</p>
                     }
                         .into_any();
                 }
@@ -1686,13 +1985,13 @@ pub fn ConversationsRail(
                 let found_len = found.with(Vec::len);
                 if shown_len == 0 && talks_len == 0 {
                     return view! {
-                        <p class="muted rail-empty">{t("rail_empty")}</p>
+                        <p class="muted rail-empty">{t("notes_list_empty")}</p>
                     }
                         .into_any();
                 }
                 if found_len == 0 && talks_len == 0 {
                     return view! {
-                        <p class="muted rail-empty">{t("rail_find_none")}</p>
+                        <p class="muted rail-empty">{t("notes_list_find_none")}</p>
                     }
                         .into_any();
                 }
@@ -1836,12 +2135,32 @@ pub fn ConversationsRail(
         }}
 
         {move || {
-            moving.get().map(|id| {
+            moving.get().map(|target| {
+                // A note moves with its conversation, so a chat row is moved
+                // by its note; a conversation with no note is moved as one.
+                let (id, notes) = match target {
+                    MoveTarget::Note(id) => (id, true),
+                    MoveTarget::Session(id) => (id, false),
+                };
                 view! {
                     <MoveTo
                         session_ids=vec![id]
+                        notes=notes
+                        title=(if notes { "Move this note to" } else { "Move this conversation to" }).to_string()
                         on_done=Callback::new(move |_folder: crate::shared::folders::Folder| refresh())
                         on_close=Callback::new(move |()| moving.set(None))
+                    />
+                }
+            })
+        }}
+
+        {move || {
+            picking.get().map(|(id, anchor)| {
+                view! {
+                    <CategoryPicker
+                        session_id=id
+                        anchor=anchor
+                        on_close=Callback::new(move |()| picking.set(None))
                     />
                 }
             })
@@ -2222,31 +2541,6 @@ fn ComparePanes(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn summary(extract_state: &str, turn_count: i64, digested: i64) -> SessionSummary {
-        SessionSummary {
-            extract_state: extract_state.to_string(),
-            turn_count,
-            digested_turns: digested,
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn a_queued_reread_is_not_unread() {
-        assert!(is_unread(&summary("pending", 2, 0)));
-        assert!(!is_unread(&summary("done", 2, 2)));
-        let mut queued = summary("pending", 2, 0);
-        queued.reread_queued = true;
-        assert!(!is_unread(&queued));
-    }
-
-    #[test]
-    fn a_continued_conversation_keeps_its_ideas() {
-        assert!(is_continued(&summary("pending", 5, 3)));
-        // Read and not carried on: nothing waits.
-        assert!(!is_continued(&summary("pending", 3, 3)));
-    }
 
     #[test]
     fn a_kept_talk_comes_back_apart() {

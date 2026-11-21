@@ -33,6 +33,9 @@ const session = (id: number, title: string, over: Args = {}) => ({
   ...over,
 });
 
+// The conversations the Notes list joins to its notes (`source_session_id`).
+const sessions = [session(9, "On rest"), session(10, "Habits", { idea_count: 0 })];
+
 const state = {
   folders: [
     { id: 1, name: "Root", session_count: 3 },
@@ -42,7 +45,7 @@ const state = {
   trash: [
     { id: 1, kind: "session", label: "On rest", detail: "4 turns, 2 ideas", deleted_at: iso(1) },
     { id: 3, kind: "idea", label: "Rest is work", detail: "", deleted_at: iso(3) },
-  ],
+  ] as { id: number; kind: string; label: string; detail: string; deleted_at: string }[],
   definitions: [
     { id: 1, term: "Discipline", definition: "Doing it on the days you don't want to.", quote: "by discipline I mean doing it on the days you don't want to", session_id: 9, started_at: iso(5), session_title: "On rest" },
     { id: 2, term: "Freedom", definition: "Choosing your own constraints.", quote: "freedom is choosing your own constraints", session_id: 9, started_at: iso(6), session_title: "On rest" },
@@ -124,12 +127,19 @@ const notes: MockNote[] = [
     { source_session_id: 9, quality: 0.82, quality_why: "Clear claims, each said more than once." },
   ),
   mockNote(
+    4,
+    "Habits",
+    "<p>You asked whether a habit survives a bad mood. It does, if it was small enough to do on the worst day.</p>",
+    { source_session_id: 10, updated_at: iso(2) },
+  ),
+  mockNote(
     3,
     "Reading list",
     "<h2>This autumn</h2><p>Start with <em>The Overstory</em>, then something short. <strong>Finish</strong> one before buying the next.</p>",
   ),
 ];
-let nextNote = 4;
+let nextNote = 5;
+let nextTrash = 100;
 
 const plainText = (html: string) => new DOMParser().parseFromString(html.replace(/<\/(p|h[1-3]|blockquote)>/g, " "), "text/html").body.textContent ?? "";
 const noteSummary = (n: MockNote) => {
@@ -292,7 +302,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
     walkbacks: [],
     addenda: [{ id: 1, text: "on working days", kind: "reword", other_claim: null }],
   }),
-  list_sessions: () => [session(9, "On rest"), session(10, "Habits", { idea_count: 0 })],
+  list_sessions: (a) => sessions.filter((s) => a.folder == null || s.folder_id === a.folder),
   explain_contradiction: () => "One says rest counts as work; the other says only what is produced counts.",
   deepen_contradiction: () => "A longer account: the two disagree about what is measured.",
   helper_suggest: () => "Rest counts when it serves the output.",
@@ -304,7 +314,20 @@ const handlers: Record<string, (a: Args) => unknown> = {
   extraction_trouble: () => [{ session_id: 21, title: "Why I stopped planning", error: "provider unavailable: 503", state: "pending", retry_in_minutes: 4, attempts: 2 }],
   pending_sessions: () => state.pending,
   set_session_archived: (a) => void (state.pending = state.pending.filter((s) => s.id !== a.sessionId)),
-  delete_session: () => null,
+  // A conversation and its note go to the bin together.
+  delete_session: (a) => {
+    const at = sessions.findIndex((s) => s.id === a.sessionId);
+    if (at < 0) return null;
+    const [gone] = sessions.splice(at, 1);
+    state.trash.push({ id: nextTrash++, kind: "session", label: gone.title || "Conversation", detail: `${gone.turn_count} turns`, deleted_at: iso(0) });
+    const note = notes.findIndex((n) => n.source_session_id === gone.id);
+    if (note >= 0) {
+      const [n] = notes.splice(note, 1);
+      state.trash.push({ id: nextTrash++, kind: "note", label: n.title || "Untitled note", detail: `${noteSummary(n).words} words`, deleted_at: iso(0) });
+    }
+    emit("notes:changed");
+    return null;
+  },
   active_models: () => ({ chat: { kind: "ollama", label: "Ollama", model: "gemma" }, extraction: null }),
   list_review: () => state.review,
   list_merges: () => [{ id: 1, kept_id: 5, kept_claim: "Rest is part of the work.", absorbed_id: null, claim: "Resting helps.", verdict: "duplicate", confidence: 0.9, created_at: iso(2) }],
@@ -342,9 +365,38 @@ const handlers: Record<string, (a: Args) => unknown> = {
     emit("notes:changed");
     return noteSummary(n);
   },
+  // The conversation behind a note is set aside with it.
   archive_note: (a) => {
-    findNote(a.noteId).archived = Boolean(a.archived);
+    const n = findNote(a.noteId);
+    n.archived = Boolean(a.archived);
+    const s = sessions.find((s) => s.id === n.source_session_id);
+    if (s) s.archived = n.archived;
     emit("notes:changed");
+  },
+  rename_note: (a) => {
+    const n = findNote(a.noteId);
+    n.title = String(a.title ?? "");
+    emit("notes:changed");
+    return noteSummary(n);
+  },
+  // A note takes its conversation along.
+  move_note: (a) => {
+    const n = findNote(a.noteId);
+    n.folder_id = Number(a.folder);
+    const s = sessions.find((s) => s.id === n.source_session_id);
+    if (s) s.folder_id = n.folder_id;
+    emit("notes:changed");
+    return null;
+  },
+  // Only for a note with no conversation behind it.
+  delete_note: (a) => {
+    const at = notes.findIndex((n) => n.id === a.noteId);
+    if (at < 0) throw `no note ${String(a.noteId)}`;
+    if (notes[at].source_session_id !== null) throw "this note has a conversation: delete the conversation";
+    const [n] = notes.splice(at, 1);
+    state.trash.push({ id: nextTrash++, kind: "note", label: n.title || "Untitled note", detail: `${noteSummary(n).words} words`, deleted_at: iso(0) });
+    emit("notes:changed");
+    return null;
   },
   sync_session_notes: () => 0,
   // Canned, after a pause like a model's.

@@ -107,7 +107,7 @@ it first. `ui/PORTING.md` is the porting contract.
   Tooltip, Notice), `lists`, `markdown`, `bin`, `deep` (conversation and idea
   files), `definitions`, `folders`, `queue`, `review`, `wire_log`, `credits`,
   `graph` (hand-rolled force simulation — no d3), `fork_map` / `fork_minimap`,
-  `conversations_rail`, `ideas`, `notes` (the home screen: note list, a
+  `notes_list` (the Notes list place: the old conversations rail, merged with the notes), `ideas`, `notes` (the Notes editor place, the home screen: a
   contenteditable page, selection menu, Continue button), `ask`, `make`, `outputs`, `book_writer`,
   `settings`, `models`, `engine`, `runtime`, `route_picker`, `helper`, `mic`,
   `call`, `speak_into`, `vitals`, `quick_tune`, `preset_preview`,

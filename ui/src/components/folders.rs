@@ -18,6 +18,7 @@ use crate::shared::folders::{
 };
 use crate::shared::helper::peep;
 use crate::shared::i18n::{t, tv};
+use crate::shared::notes::move_note;
 use crate::shared::settings::reextract_all;
 
 /// Where a popup grows from: a button's left edge, top edge and width.
@@ -533,6 +534,10 @@ pub fn FolderMismatch(
 pub fn MoveTo(
     /// One conversation, or several at once — an import batch.
     session_ids: Vec<i64>,
+    /// The ids are notes', not conversations': a note takes the conversation
+    /// behind it along, so the Notes list files a chat by its note.
+    #[prop(optional)]
+    notes: bool,
     #[prop(optional, into)] title: Option<String>,
     /// Told where they went.
     on_done: Callback<Folder>,
@@ -571,7 +576,8 @@ pub fn MoveTo(
             // half-happening in silence.
             let Some(moving) = ids.try_get_value() else { return };
             for id in &moving {
-                if let Err(e) = move_session(*id, folder_id).await {
+                let moved = if notes { move_note(*id, folder_id).await } else { move_session(*id, folder_id).await };
+                if let Err(e) = moved {
                     let _ = error.try_set(Some(e));
                     return;
                 }
