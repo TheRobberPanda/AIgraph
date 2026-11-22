@@ -29,6 +29,14 @@ rules: a translucent mix of `--accent`, so it follows every theme and every acce
 (`light`, `paper`, and the unset theme under a light system preference) use a lighter mix. Do not add
 per-component `::selection` rules; change the mix there.
 
+## App icon
+
+`src-tauri/icons/icon.ico` must list its **256px image first**. Tauri's codegen embeds
+`entries()[0]` of the `.ico` as the window icon on Windows, so a small-first ICO (what most tools write)
+gives the taskbar a 16px image scaled up and it looks blurred. The file carries 13 sizes, 16 to 256, for
+Windows' 100–200% scaling. `32x32.png`, `128x128.png` and `256x256.png` are Lanczos downscales of the
+512px `icon.png`, which is the master. Rebuild all of them together from the master.
+
 ## Class names the notes code owns (`notes.css`)
 
 Markup that uses them: `ui/src/components/notes.rs`, `notes_list.rs`, `note_reading.rs`, `coin_terms.rs`,
