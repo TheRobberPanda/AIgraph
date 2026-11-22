@@ -291,6 +291,22 @@ input, textarea {
   user-select: text;
 }
 
+/* Selected text takes the theme's accent instead of the webview's system blue.
+   Translucent, so the text keeps its own colour and stays legible on every
+   ground; the stronger mix on light themes makes up for the paler wash. */
+::selection {
+  background: color-mix(in srgb, var(--accent) 38%, transparent);
+}
+:root[data-theme="light"] ::selection,
+:root[data-theme="paper"] ::selection {
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) ::selection {
+    background: color-mix(in srgb, var(--accent) 30%, transparent);
+  }
+}
+
 /* ---- Shell: rail, pane, status bar ---- */
 
 .app {
@@ -4662,9 +4678,6 @@ blockquote {
 .doc-page, .slide {
   -webkit-user-select: text;
   user-select: text;
-}
-.doc-page ::selection, .slide ::selection {
-  background: color-mix(in srgb, var(--accent) 40%, transparent);
 }
 /* Markdown is not typeset; it reads as the text it is. */
 .doc-page.doc-md { font-family: var(--sans); font-size: 0.92rem; }

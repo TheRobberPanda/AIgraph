@@ -24,6 +24,11 @@ Rust breaks the look silently ([[invariants]] #17).
 Dead rules from before the redesign remain in `styles.css` (`.ask-*`, `.make-*`). They are safe to delete
 once a Grep over `ui/src` shows no use.
 
+**Selected text** is themed by one global `::selection` rule in `styles.css`, just under the `body`
+rules: a translucent mix of `--accent`, so it follows every theme and every accent choice. Light themes
+(`light`, `paper`, and the unset theme under a light system preference) use a lighter mix. Do not add
+per-component `::selection` rules; change the mix there.
+
 ## Class names the notes code owns (`notes.css`)
 
 Markup that uses them: `ui/src/components/notes.rs`, `notes_list.rs`, `note_reading.rs`, `coin_terms.rs`,
