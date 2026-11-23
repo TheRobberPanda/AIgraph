@@ -51,6 +51,11 @@ running, makes the next start fail with "Port 1420 is already in use".
 - `.github/workflows/check.yml` — **manual only** (`workflow_dispatch`). Builds on Ubuntu 24.04: npm build,
   `cargo fmt --check`, clippy with `-D warnings`, `cargo test --no-default-features`. Comments say why each
   step is the way it is; read them before changing a step.
+- `.githooks/pre-push` — the per-push gate, since CI is manual. Reads the refs being pushed and runs only
+  what they touch: `ui/` → `cargo check` (wasm32) plus `cargo test` for the interface; `src-tauri/` →
+  `cargo test` run from `src-tauri`. A docs-only push runs nothing; a new or unknown remote ref runs both.
+  Enabled per clone by `git config core.hooksPath .githooks`. It does not run fmt or clippy: those are
+  still `check.yml` only.
 - `.github/workflows/release.yml` — the release builders. Releases are built on the dev machine by
   `scripts/release.sh` (Linux installers only; Windows installers cannot be built there), which puts a draft
   on GitHub Releases.

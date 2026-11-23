@@ -213,9 +213,12 @@ rejected. Say what happened and what was left where.
 **Never into a commit:** databases and transcripts, `.env` files and keys, anything
 under `.opencode/`, `.vite/`, `node_modules/` or a build output folder, any single
 file over 5 MB. `.githooks/pre-commit` refuses these; if it fires, unstage the file
-(`git restore --staged <path>`) and do not bypass it. The hook and `core.longpaths`
-are per clone, not in the repository: the agent that sets up a fresh clone runs
-`git config core.hooksPath .githooks` and `git config core.longpaths true` once.
+(`git restore --staged <path>`) and do not bypass it. `.githooks/pre-push` runs the
+interface check and tests, or the backend tests, for whatever the push touches, and
+stops the push if they fail (a docs-only push runs nothing). The hooks and
+`core.longpaths` are per clone, not in the repository: the agent that sets up a fresh
+clone runs `git config core.hooksPath .githooks` and `git config core.longpaths true`
+once.
 `.gitattributes` keeps the repository on LF line endings; do not convert files
 wholesale.
 

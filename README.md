@@ -13,11 +13,10 @@ and reasoning, where the biggest models win. AIgraph gives them a different job
 to shine at: listening to someone think and pulling out what they meant.
 
 **[Download the latest release][latest]** · [All releases][releases] ·
-[Changelog](CHANGELOG.md) · [Support on Patreon][patreon]
+[Changelog](CHANGELOG.md)
 
 [latest]: https://github.com/TheRobberPanda/AIgraph/releases/latest
 [releases]: https://github.com/TheRobberPanda/AIgraph/releases
-[patreon]: https://www.patreon.com/YOUR_PAGE
 
 ![A conversation drawn as a tree on the map, with its transcript and extracted ideas beside it](docs/screenshots/conversation.png)
 

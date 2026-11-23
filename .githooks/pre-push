@@ -1,0 +1,55 @@
+#!/bin/sh
+# Runs the checks for whatever a push touches, so a change that fails them does
+# not reach `origin`. CI is manual-only (.github/workflows/check.yml), so this
+# hook is the per-push gate. Enabled per clone with
+# `git config core.hooksPath .githooks`; see AGENTS.md, "Finishing a task".
+#
+#   ui/ changed         -> cargo check (wasm32) and cargo test for the interface
+#   src-tauri/ changed  -> cargo test for the backend
+#   docs and the like   -> nothing, so a docs-only push stays instant
+#
+# "Access is denied ... aigraph.exe" means the dev app is running and holds the
+# binary: close it, or set another CARGO_TARGET_DIR. Do not use --no-verify.
+
+zero=0000000000000000000000000000000000000000
+ui=0
+backend=0
+
+# stdin: <local ref> <local sha> <remote ref> <remote sha>, one line per ref.
+while read -r _ local_sha _ remote_sha; do
+  [ "$local_sha" = "$zero" ] && continue # deleting a ref
+  # A new ref, or a remote commit we do not have: cannot tell, so check both.
+  if [ "$remote_sha" = "$zero" ] || ! files=$(git diff --name-only "$remote_sha" "$local_sha" 2>/dev/null); then
+    ui=1
+    backend=1
+    continue
+  fi
+  case "
+$files" in
+    *"
+ui/"*) ui=1 ;;
+  esac
+  case "
+$files" in
+    *"
+src-tauri/"*) backend=1 ;;
+  esac
+done
+
+stop() {
+  echo "pre-push: $1 failed, push stopped. Fix it and push again." >&2
+  exit 1
+}
+
+if [ "$ui" = 1 ]; then
+  cargo check --manifest-path ui/Cargo.toml --target wasm32-unknown-unknown || stop "the interface check"
+  cargo test --manifest-path ui/Cargo.toml || stop "the interface tests"
+fi
+
+if [ "$backend" = 1 ]; then
+  # From src-tauri, not with --manifest-path: cargo reads .cargo/config.toml from
+  # the working directory, and the Linux rpath for the speech libraries is there.
+  (cd src-tauri && cargo test) || stop "the backend tests"
+fi
+
+exit 0

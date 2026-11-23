@@ -1,5 +1,65 @@
 # Changelog
 
+## Unreleased (since 0.9.1)
+
+The version number has not moved from 0.9.1 and nothing after it is tagged; this
+is what has landed on `main` since.
+
+- **The whole interface is Rust now.** Every screen was ported from React to
+  Leptos (compiled to WASM) in one pass, with the same markup and class names.
+  The map's force simulation is hand-rolled in place of d3. Fixed on the way:
+  the map's frame loop and resize callbacks outliving the map, and a rail
+  closure reading a disposed signal.
+- **Notes is the home screen.** The app opens on pages you write; the chat is
+  one tab among the others. The model's words are marked and only ever inserted
+  into a page, never written over yours, and every finished conversation
+  becomes a note once and is not rewritten afterwards.
+- **The rest of the notebook.** "What am I describing?" reads your fragments
+  back and asks questions; the chat can be grounded in attached notes (off
+  unless you turn it on, never stored); notes and ideas can be rated; terms
+  coined from several notes are kept as definitions.
+- **The Editor.** Proposes changes to a page's words (correction, clarity,
+  concise, polish) as tracked changes you accept, replace or revert. A change
+  may not add a fact, name, number or claim, and every phrase it replaces must
+  be in the page word for word.
+- **Main ideas.** A curated idea with no quote of its own, held over the ideas
+  that sparked it. You make them, or the model proposes groupings and you
+  accept. They are never merged, re-read or archived by the pipeline, and show
+  on the map as larger hubs with arrowed edges.
+- **Better repeat and contradiction catching.** Reconcile gained a policy that
+  needs two judges to agree before the map changes, a Review pane (a two-pane
+  triage with keyboard control and undo after a merge), and an NLI judge.
+- **Ask and Make share one layout.** Preset chips, a centred thread, a docked
+  composer and a collapsible side panel. The marks for imported, short and
+  made-without-a-model conversations are one component.
+- **Faster.** Optimised dependencies in dev builds, LTO in release, SQLite
+  pragmas, cached statements on hot reads, new indexes and more lazily loaded
+  panels.
+- **One map shape.** Forest, Sunflower, Neuron and Galaxy were removed rather
+  than archived. An old settings file with `map_style` still loads.
+- **Small things.** Text selection takes the accent colour everywhere; the
+  Windows icon puts the 256px image first.
+
+## 0.9.1
+
+- **The helper reads a conversation back word for word.**
+- **Recall highlights are back** in replies inside archived conversations.
+- **One map shape, for now.** Every arrangement but Classic was archived.
+
+## 0.9.0
+
+- **Categories replace tags.** A conversation is filed under many categories,
+  with model-composed subtags the map groups by. The rail filters and searches
+  by category, and flags a conversation that likely repeats an earlier one.
+- **The conversations rail was rebuilt**, with a crash notice and label
+  handling.
+- **Choose an engine flavour** among the installed ones in the Models panel.
+- **Helper:** bulk actions, and a folder banner above the chat.
+- **The chat drops text the model echoed back** from your own message.
+- **Fixed:** the first-run tour's timing, and the cloud model picker after an
+  API key is saved.
+- **MIT licence.**
+
 ## 0.8.0
 
 - **An MCP server, so any agent can read and add to the map.** Run `aigraph

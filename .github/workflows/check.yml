@@ -1,8 +1,10 @@
-# Every push: the things that would embarrass a release if they broke.
+# The things that would embarrass a release if they broke: format, lints, the
+# interface build and the backend tests.
 name: Check
 
-# Manual only: builds run on the dev machine now (scripts/release.sh), because
-# a runner compiling this from cold takes far too long. Kept for a one-off run.
+# Manual only, not on push: builds run on the dev machine now
+# (scripts/release.sh), because a runner compiling this from cold takes far too
+# long. The per-push gate is `.githooks/pre-push`. Kept for a one-off run.
 on:
   workflow_dispatch:
 

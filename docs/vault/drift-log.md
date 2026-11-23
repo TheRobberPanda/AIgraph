@@ -1,7 +1,7 @@
 ---
 title: Drift log
 tags: [aigraph, drift, known-issues]
-updated: 2026-11-21
+updated: 2026-11-23
 ---
 
 # Drift log
@@ -24,8 +24,12 @@ contradicts itself. Each entry says how it was found. Fix the entry when you fix
   See [[styles-and-classes]].
 - **`ui/PORTING.md` "What not to touch"** speaks of a React `src/` and of `ui/src/kit.rs`. Both
   are out of date: `AGENTS.md` says so, and `kit.rs` is `ui/src/components/kit.rs`.
-- **`CHANGELOG.md` stops at `0.8.0`.** `package.json`, `Cargo.toml` and `tauri.conf.json` are at
-  `0.9.1`, and git has a `Bump version to 0.9.1` commit. The 0.9.x entries are missing.
+- **`TODO.md` names files from the React interface.** `settings.ts` (section 3), `lib/folders.ts`
+  (section 6) and `lib/i18n.ts` (section W) no longer exist; they are now `ui/src/shared/settings.rs`,
+  `ui/src/shared/folders.rs` and `ui/src/shared/i18n.rs`. Left alone on purpose: the owner had
+  uncommitted edits to `TODO.md` in the main checkout. Found by grepping those names.
+- **No release is tagged after `v0.8.0`.** `CHANGELOG.md` now covers 0.9.0 and 0.9.1 and an
+  "Unreleased" section, but the README's "latest release" link still points at the 0.8.0 release.
 - **`PROJECT_INDEX.md` describes `ui/src/components/` as "one module per React file, all ported".**
   True for the list it gives; the `Was \`Foo.tsx\`` comments are the reliable way to find the
   original, not the index.

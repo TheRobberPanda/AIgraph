@@ -7,8 +7,9 @@ every viewer who clicks through finds a real page and no dead promise.
 
 - [ ] Licence is MIT (done), README says so, GitHub shows "MIT" on the repo.
 - [ ] Patreon page is live with at least one tier and the video's link works.
-- [ ] `.github/FUNDING.yml` has the real `patreon:` username (currently
-      `YOUR_PAGE`).
+- [ ] `.github/FUNDING.yml` has the real `patreon:` username (the line is
+      commented out until then), and the README's top links carry a
+      "Support on Patreon" link again.
 - [ ] Repo description, topics (`local-first`, `note-taking`, `llm`,
       `knowledge-management`, `tauri`), and social preview image set.
 - [ ] A tagged release exists and the download link at the top of the README
