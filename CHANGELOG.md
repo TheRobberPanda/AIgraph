@@ -22,6 +22,10 @@ is what has landed on `main` since.
   concise, polish) as tracked changes you accept, replace or revert. A change
   may not add a fact, name, number or claim, and every phrase it replaces must
   be in the page word for word.
+- **Simplify.** A toolbar button beside the Editor that asks the model to say
+  the same thing in plainer, shorter words, one paragraph at a time: each
+  paragraph is its own model call, so the model never sees the rest of the page.
+  The proposals are concise changes, ticked and applied like the Editor's.
 - **Main ideas.** A curated idea with no quote of its own, held over the ideas
   that sparked it. You make them, or the model proposes groupings and you
   accept. They are never merged, re-read or archived by the pipeline, and show

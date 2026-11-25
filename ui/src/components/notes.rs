@@ -47,9 +47,9 @@ use crate::shared::escape::use_escape_layer;
 use crate::shared::i18n::{t, tv};
 use crate::shared::notes::{
     ai_html, canonical_html, clip, create_note, edit_rows, get_note, is_strong, join_blocks,
-    list_notes, mark_fresh, note_ai, note_edit_other, note_edits, note_styles,
+    list_notes, mark_fresh, note_ai, note_edit_other, note_edits, note_simplify, note_styles,
     note_suggest_prompts, paste_html, quality_score, quality_tip, save_note, style_rows,
-    take_fresh, utf16_span, AiAction, EditKind, EditRow, NoteChange, NoteSummary, StyleBlock,
+    take_fresh, utf16_span, AiAction, EditHint, EditKind, EditRow, NoteChange, NoteSummary, StyleBlock,
     StyleRole, StyleRow, NOTE_CHANGED, WAS_ATTR,
 };
 use crate::shared::notice::{notify, warn};
@@ -507,6 +507,8 @@ fn Editor(
     let quality = RwSignal::new(None::<(f64, String)>);
     // The Editor's window, which the toolbar opens.
     let editing = RwSignal::new(false);
+    // The Editor's window again, asked to simplify the wording a paragraph at a time.
+    let simplifying = RwSignal::new(false);
     // The tracked change the pointer is on, and the menu that is offered for it.
     let change = RwSignal::new(None::<Hovered>);
     // Bumped to call off a menu that was about to open or close.
@@ -686,6 +688,11 @@ fn Editor(
             editing.set(true);
         }
     };
+    let open_simplifier = move |_| {
+        if ed.ready.get_untracked() {
+            simplifying.set(true);
+        }
+    };
 
     // The menu of a tracked change comes a moment after the pointer settles on
     // it, and goes a moment after the pointer has left both the words and the
@@ -858,6 +865,16 @@ fn Editor(
                     <IconSliders />
                     {move || t("notes_editor")}
                 </button>
+                <button
+                    type="button"
+                    class="nt-tool"
+                    data-tip=move || t("notes_simplify_tip")
+                    disabled=move || !ed.ready.get()
+                    on:click=open_simplifier
+                >
+                    <IconPencil />
+                    {move || t("notes_simplify")}
+                </button>
             </div>
 
             {move || load_error.get().map(|e| view! {
@@ -1007,7 +1024,10 @@ fn Editor(
             })}
 
             {move || editing.get().then(|| view! {
-                <EditorSheet ed=ed on_close=Callback::new(move |()| editing.set(false)) />
+                <EditorSheet ed=ed simplify=false on_close=Callback::new(move |()| editing.set(false)) />
+            })}
+            {move || simplifying.get().then(|| view! {
+                <EditorSheet ed=ed simplify=true on_close=Callback::new(move |()| simplifying.set(false)) />
             })}
         </div>
     }
@@ -1767,14 +1787,62 @@ fn look_row_view(row: StyleRow, chosen: RwSignal<HashSet<usize>>) -> impl IntoVi
     }
 }
 
+/// How many paragraphs are with the model at once when a page is simplified. A
+/// local model takes them in turn anyway; a hosted one takes a few together.
+const SIMPLIFY_AT_ONCE: usize = 3;
+
+/// Ask for plainer wording, one call for each paragraph with words in it, and
+/// give the proposals in page order. `on_step` is told how many calls are done.
+/// `None` when `alive` says the window has gone, with the calls still out
+/// dropped; else the proposals and the last error, if any call failed.
+async fn simplify_page(
+    page: &[StyleBlock],
+    alive: impl Fn() -> bool,
+    on_step: impl Fn(usize, usize),
+) -> Option<(Vec<EditHint>, Option<String>)> {
+    use futures::StreamExt;
+    let todo: Vec<(usize, String)> = page
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| !b.text.trim().is_empty())
+        .map(|(i, b)| (i, b.text.clone()))
+        .collect();
+    let total = todo.len();
+    on_step(0, total);
+    let mut calls = futures::stream::iter(todo.into_iter().map(|(i, text)| async move {
+        note_simplify(i, &text).await
+    }))
+    .buffer_unordered(SIMPLIFY_AT_ONCE);
+    let (mut hints, mut failed, mut done) = (Vec::new(), None, 0);
+    while let Some(got) = calls.next().await {
+        if !alive() {
+            return None;
+        }
+        match got {
+            Ok(h) => hints.extend(h),
+            Err(e) => failed = Some(e),
+        }
+        done += 1;
+        on_step(done, total);
+    }
+    // Calls finish in any order; the list reads in the page's.
+    hints.sort_by_key(|h: &EditHint| {
+        (h.para, page.get(h.para).and_then(|b| b.text.find(&h.was)))
+    });
+    Some((hints, failed))
+}
+
 /// The Editor's window: what the model would change to make the page fit to
 /// publish, the words first and then how it looks, each with a tick, and the
-/// button that puts the ticked ones into the page.
+/// button that puts the ticked ones into the page. With `simplify` it asks for
+/// something else: plainer wording, a paragraph at a time, and no look.
 #[component]
-fn EditorSheet(ed: Ed, on_close: Callback<()>) -> impl IntoView {
+fn EditorSheet(ed: Ed, simplify: bool, on_close: Callback<()>) -> impl IntoView {
     // `None` while the model is reading.
     let words = RwSignal::new(None::<Vec<EditRow>>);
     let looks = RwSignal::new(None::<Vec<StyleRow>>);
+    // Paragraphs simplified so far, and how many there are, while that goes on.
+    let progress = RwSignal::new(None::<(usize, usize)>);
     let words_on = RwSignal::new(HashSet::<usize>::new());
     let looks_on = RwSignal::new(HashSet::<usize>::new());
     // How many things the last Apply did, and whether it skipped any.
@@ -1790,6 +1858,32 @@ fn EditorSheet(ed: Ed, on_close: Callback<()>) -> impl IntoView {
         if page.is_empty() {
             let _ = words.try_set(Some(Vec::new()));
             let _ = looks.try_set(Some(Vec::new()));
+            return;
+        }
+        if simplify {
+            let _ = looks.try_set(Some(Vec::new()));
+            let got = simplify_page(
+                &page,
+                || words.try_with_untracked(|_| ()).is_some(),
+                |done, total| {
+                    let _ = progress.try_set(Some((done, total)));
+                },
+            )
+            .await;
+            // The window was closed meanwhile.
+            let Some((hints, failed)) = got else { return };
+            if let Some(e) = failed {
+                warn(e);
+                if hints.is_empty() {
+                    on_close.try_run(());
+                    return;
+                }
+            }
+            let rows = edit_rows(&hints, &page);
+            let _ = words_on.try_set(rows.iter().map(|r| r.id).collect());
+            let _ = read.try_set_value(page);
+            let _ = progress.try_set(None);
+            let _ = words.try_set(Some(rows));
             return;
         }
         let texts: Vec<String> = page.iter().map(|b| b.text.clone()).collect();
@@ -1854,7 +1948,9 @@ fn EditorSheet(ed: Ed, on_close: Callback<()>) -> impl IntoView {
     view! {
         <Sheet on_close=on_close class="nt-sheet">
             <div class="sheet-head">
-                <h2 class="sheet-title">{move || t("notes_editor_title")}</h2>
+                <h2 class="sheet-title">
+                    {move || t(if simplify { "notes_simplify_title" } else { "notes_editor_title" })}
+                </h2>
                 <button class="icon-btn" data-tip=move || t("close") on:click=move |_| on_close.run(())>
                     <IconClose />
                 </button>
@@ -1862,10 +1958,13 @@ fn EditorSheet(ed: Ed, on_close: Callback<()>) -> impl IntoView {
             <div class="nt-sheet-body">
                 {move || {
                     if loading() {
-                        return view! {
-                            <p class="nt-wait" role="status">{t("notes_styles_loading")}</p>
-                        }
-                        .into_any();
+                        let said = match progress.get() {
+                            Some((done, total)) => {
+                                tv("notes_simplify_progress", &[("done", &done), ("total", &total)])
+                            }
+                            None => t("notes_styles_loading"),
+                        };
+                        return view! { <p class="nt-wait" role="status">{said}</p> }.into_any();
                     }
                     if nothing_to_do() {
                         return view! { <p class="nt-wait">{t("notes_styles_none")}</p> }.into_any();
@@ -1874,7 +1973,9 @@ fn EditorSheet(ed: Ed, on_close: Callback<()>) -> impl IntoView {
                     view! {
                         {(!w.is_empty()).then(|| view! {
                             <h3 class="nt-read-label">{t("notes_editor_words")}</h3>
-                            <p class="nt-hint">{t("notes_editor_hint")}</p>
+                            <p class="nt-hint">
+                                {t(if simplify { "notes_simplify_hint" } else { "notes_editor_hint" })}
+                            </p>
                             <ul class="nt-styles-list">
                                 {w.into_iter().map(|row| edit_row_view(row, words_on)).collect_view()}
                             </ul>

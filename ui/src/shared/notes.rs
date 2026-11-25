@@ -397,6 +397,13 @@ pub async fn note_edits(paragraphs: &[String]) -> R<Vec<EditHint>> {
     invoke("note_edits", json!({ "paragraphs": paragraphs })).await
 }
 
+/// Plainer wording for one paragraph of the page, as `tighten` hints whose `para`
+/// is the `para` given. The model is shown this paragraph and no other, so a page
+/// is simplified by one call for each paragraph, never by one call for the page.
+pub async fn note_simplify(para: usize, paragraph: &str) -> R<Vec<EditHint>> {
+    invoke("note_simplify", json!({ "para": para, "paragraph": paragraph })).await
+}
+
 /// Another replacement for the phrase of a change: `was` is the phrase as the
 /// writer wrote it, `now` what stands there, `before` and `after` the page
 /// round it.

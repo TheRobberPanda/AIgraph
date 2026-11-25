@@ -88,7 +88,7 @@ to look. Argument names are in the Rust signature in `commands.rs`.
 - **Notes:** `list_notes`, `get_note`, `create_note`, `save_note`, `rename_note`, `move_note`,
   `archive_note`, `delete_note`, `sync_session_notes`, `note_ai`, `note_suggest_prompts` ([[notes-subsystem]]).
 - **Reading the notebook (the model reads notes, the person decides):** `note_probe`, `note_styles`,
-  `note_edits`, `note_edit_other`, `rate_note`, `rate_notes`, `coin_terms`, `accept_term`. **Chat grounded in notes:** `set_chat_notes`,
+  `note_edits`, `note_simplify`, `note_edit_other`, `rate_note`, `rate_notes`, `coin_terms`, `accept_term`. **Chat grounded in notes:** `set_chat_notes`,
   `chat_notes` ([[chat-pipeline]]). Argument and return shapes below.
 - **Make, Ask, book, helper:** `compose_load`, `compose_selectable`, `compose_select`, `compose_clear`,
   `compose_send`, `compose_save_output`, `compose_revise_output`, `ask_load`, `ask_clear`, `ask_send`,
@@ -116,6 +116,7 @@ be shown.
 | `note_probe` | `note_ids: Vec<i64>` (1 to 12; more, or none that has text, is an error) | `Probe { thesis, conclusion, questions: [string] }` | none; not stored |
 | `note_styles` | `paragraphs: Vec<String>` (the plain text of the page's blocks in order; first 80 used) | `Vec<StyleHint { para: usize, block: "title"\|"heading"\|"quote"\|"text", italic: [string] }>`, in page order, possibly empty | none |
 | `note_edits` | `paragraphs: Vec<String>` (as for `note_styles`) | `Vec<EditHint { para: usize, kind: "fix"\|"clear"\|"tighten"\|"polish", was: string, now: string }>`, in page order, possibly empty; every `was` is in its paragraph word for word | none |
+| `note_simplify` | `para: usize` (the paragraph's place in the page), `paragraph: String` (its plain text; the model is shown this and nothing else) | `Vec<EditHint>`, every `kind` `"tighten"`, every `para` the one given, at most 6, in paragraph order, possibly empty (a paragraph under 8 words is not sent to the model); every `was` is in the paragraph word for word and every `now` is no longer than its `was` | none |
 | `note_edit_other` | `kind: string`, `was: string` (the phrase as written, at most 280 characters), `now: string` (the change already proposed), `before: string`, `after: string` (the page round it) | one new replacement; an error when the model had nothing usable | none |
 | `rate_note` | `note_id: i64` | the note's `NoteSummary` with `quality` and `quality_why` set | `notes:changed` |
 | `rate_notes` | `folder: Option<i64>` (null is every folder) | how many were rated (at most 40 a call) | `notes:changed`, once, if any |
@@ -127,7 +128,7 @@ be shown.
 `NoteSummary` gained `quality_why: String` (empty until rated). `Definition`, returned by
 `definitions` and `archived_definitions`, gained `origin: String` (`"said"` or `"coined"`) and
 `note_ids: Vec<i64>` (empty for `"said"`); for a coined one `session_id` is 0, `session_title` is
-`""` and `started_at` is when it was accepted. `rate_note`, `rate_notes`, `note_styles`, `note_edits`, `note_edit_other` and
+`""` and `started_at` is when it was accepted. `rate_note`, `rate_notes`, `note_styles`, `note_edits`, `note_simplify`, `note_edit_other` and
 `coin_terms` run with reasoning off; `note_probe` uses the setting.
 
 ## Idea hierarchy commands, with their shapes

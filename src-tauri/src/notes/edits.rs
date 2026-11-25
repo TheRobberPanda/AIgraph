@@ -9,6 +9,12 @@
 //! the ones they want, and only then does the page take them, as a tracked change
 //! (`<span class="chg-KIND" data-was="…">`, see [`super`]) that keeps the
 //! original until the writer accepts or reverts it.
+//!
+//! Simplifying is the same thing asked a different way: the page is not read
+//! whole but one paragraph per model call, each call seeing that paragraph and no
+//! other, with the single task of making verbose wording plainer. Its proposals
+//! are `tighten` changes, so the page, the sanitiser and the stylesheet need
+//! nothing new.
 
 use serde::Serialize;
 
@@ -193,6 +199,11 @@ fn usable(was: &str, now: &str) -> bool {
 /// replacement is usable. Phrases that overlap are dropped, later ones first. At
 /// most three a paragraph and forty a page are kept, in page order.
 pub fn parse(raw: &str, paragraphs: &[String]) -> Vec<EditHint> {
+    parse_limited(raw, paragraphs, MAX_PER_PARAGRAPH, MAX_EDITS)
+}
+
+/// [`parse`] with its two ceilings given: changes kept per paragraph, and in all.
+fn parse_limited(raw: &str, paragraphs: &[String], per_paragraph: usize, cap: usize) -> Vec<EditHint> {
     // (paragraph, where the phrase starts, hint)
     let mut found: Vec<(usize, usize, EditHint)> = Vec::new();
     for line in raw.lines() {
@@ -225,7 +236,7 @@ pub fn parse(raw: &str, paragraphs: &[String]) -> Vec<EditHint> {
         let clash = found.iter().any(|(p, from, h)| {
             *p == para && *from < span.end && at < from + h.was.len()
         });
-        if clash || found.iter().filter(|(p, ..)| *p == para).count() == MAX_PER_PARAGRAPH {
+        if clash || found.iter().filter(|(p, ..)| *p == para).count() >= per_paragraph {
             continue;
         }
         found.push((
@@ -235,7 +246,87 @@ pub fn parse(raw: &str, paragraphs: &[String]) -> Vec<EditHint> {
         ));
     }
     found.sort_by_key(|(para, at, _)| (*para, *at));
-    found.into_iter().map(|(_, _, h)| h).take(MAX_EDITS).collect()
+    found.into_iter().map(|(_, _, h)| h).take(cap).collect()
+}
+
+// ── simplifying, one paragraph at a time ─────────────────────────────────────
+
+/// Simplifying is meant to take more of a paragraph than a copy edit does, so it
+/// may keep more changes in one. Each is still a phrase of the paragraph, word
+/// for word.
+const SIMPLIFY_PER_PARAGRAPH: usize = 6;
+
+/// A paragraph with fewer words than this has nothing to simplify: a title, a
+/// label, a line of a list.
+const SIMPLIFY_MIN_WORDS: usize = 8;
+
+const SIMPLIFY_BRIEF: &str = "\
+You are an editor who simplifies wording. You are given one paragraph from a \
+writer's private notes, and nothing else: you cannot see the rest of the page. \
+Find wording that is longer or more complicated than it needs to be: padding, \
+filler, roundabout phrasing, stacked clauses, long words where a short one means \
+the same, an idea said twice. Propose a plainer, shorter way to say the same \
+thing, in everyday words.
+
+Each change replaces one exact phrase of the paragraph.
+
+Rules:
+- Copy the phrase to replace exactly from the paragraph: the same letters, the \
+same case, the same punctuation. A phrase is a few words up to one sentence of \
+at most 280 characters, never the whole paragraph. Changes must not overlap.
+- The replacement is plain text on one line, shorter than the phrase, and says \
+what the phrase says. Never add a fact, a name, a number, a source, a quotation \
+or a claim the writer did not make. Never drop an idea. Never make the writer \
+sound more or less certain than they are. Keep their voice, person and tense.
+- Leave quotations (words inside quotation marks) alone.
+- Leave alone what is already plain. At most six changes. If the paragraph is \
+already simple, reply with the single word NONE.
+
+Reply with one line per change, and nothing else, in the form:
+phrase to replace | replacement";
+
+pub fn simplify_system() -> String {
+    format!("{SIMPLIFY_BRIEF}{}", crate::settings::language_instruction())
+}
+
+/// The user turn for one paragraph. The paragraph is quoted as material, in a
+/// fenced block, and is the only text of the page the model is shown.
+pub fn simplify_request(paragraph: &str) -> String {
+    let one_line = text::collapse(paragraph);
+    format!(
+        "THE PARAGRAPH:\n\"\"\"\n{}\n\"\"\"\n\nNow give the lines.",
+        text::clip(&one_line, PARAGRAPH_CHARS)
+    )
+}
+
+/// Whether a paragraph is long enough to be worth a call.
+pub fn worth_simplifying(paragraph: &str) -> bool {
+    text::collapse(paragraph).split_whitespace().count() >= SIMPLIFY_MIN_WORDS
+}
+
+/// Check one paragraph's reply against the paragraph. Every kept line is a
+/// `tighten` change, held to the same tests as any other (the phrase is in the
+/// paragraph word for word, the replacement is usable, nothing overlaps), and
+/// carries `para`, the paragraph's place in the page.
+pub fn parse_simplified(raw: &str, paragraph: &str, para: usize) -> Vec<EditHint> {
+    let lines: String = raw
+        .lines()
+        .map(text::strip_bullet)
+        .filter(|l| l.contains('|'))
+        .map(|l| format!("0 | {} | {l}\n", Kind::Tighten.name()))
+        .collect();
+    let mut hints = parse_limited(
+        &lines,
+        &[paragraph.to_string()],
+        SIMPLIFY_PER_PARAGRAPH,
+        SIMPLIFY_PER_PARAGRAPH,
+    );
+    // A "simpler" phrase that is longer than the one it replaces is not simpler.
+    hints.retain(|h| h.now.chars().count() <= h.was.chars().count());
+    for hint in &mut hints {
+        hint.para = para;
+    }
+    hints
 }
 
 const OTHER_BRIEF: &str = "\
@@ -500,5 +591,58 @@ mod tests {
         assert!(r.contains("polish: make casual"));
         assert!(check_other("").is_err() && check_other(&"x ".repeat(200)).is_err());
         assert!(check_other("a phrase").is_ok());
+    }
+
+    const VERBOSE: &str = "In the event that the tailor was late, he would, in all likelihood, \
+                           make use of the back door.";
+
+    #[test]
+    fn a_simplify_request_holds_one_paragraph_and_nothing_else() {
+        let r = simplify_request(VERBOSE);
+        assert!(r.starts_with("THE PARAGRAPH:\n\"\"\"\nIn the event that"));
+        assert!(!r.contains("[0]"), "no numbering: there is only one paragraph");
+        assert!(simplify_system().contains("one paragraph"));
+    }
+
+    #[test]
+    fn only_a_paragraph_with_some_length_is_worth_a_call() {
+        assert!(worth_simplifying(VERBOSE));
+        assert!(!worth_simplifying("On rest"));
+        assert!(!worth_simplifying("   "));
+    }
+
+    #[test]
+    fn a_simplified_reply_becomes_tighten_changes_at_the_paragraphs_place() {
+        let hints = parse_simplified(
+            "In the event that | If\n- make use of | use\nnot a line of the form",
+            VERBOSE,
+            7,
+        );
+        assert_eq!(
+            hints,
+            vec![hint(7, "tighten", "In the event that", "If"), hint(7, "tighten", "make use of", "use")]
+        );
+    }
+
+    #[test]
+    fn a_simplified_phrase_must_be_in_the_paragraph_and_the_reply_no_longer() {
+        // Not in the paragraph, longer than what it replaces, and the paragraph's own words again.
+        assert!(parse_simplified("in the event that the baker | if", VERBOSE, 0).is_empty());
+        assert!(parse_simplified("make use of | make good use of it", VERBOSE, 0).is_empty());
+        assert!(parse_simplified("make use of | make use of", VERBOSE, 0).is_empty());
+        assert!(parse_simplified("NONE", VERBOSE, 0).is_empty());
+    }
+
+    #[test]
+    fn simplified_changes_that_overlap_keep_the_first_and_six_is_the_most() {
+        let overlap = parse_simplified("In the event that the tailor | If the tailor\nthe tailor was late | he was late", VERBOSE, 0);
+        assert_eq!(overlap.len(), 1);
+        assert_eq!(overlap[0].was, "In the event that the tailor");
+        let many = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi";
+        let reply: String = ["alpha beta", "gamma delta", "epsilon zeta", "eta theta", "iota kappa", "lambda mu", "nu xi"]
+            .iter()
+            .map(|p| format!("{p} | {}\n", &p[..4]))
+            .collect();
+        assert_eq!(parse_simplified(&reply, many, 0).len(), 6);
     }
 }

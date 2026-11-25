@@ -708,6 +708,22 @@ const handlers: Record<string, (a: Args) => unknown> = {
     });
     return hints;
   },
+  // Plainer wording for one paragraph. Like the backend, it is shown that paragraph
+  // only, and a rule is offered where the paragraph holds its phrase word for word.
+  note_simplify: async (a) => {
+    await wait(400);
+    const rules: [string, string][] = [
+      ["and nobody presents slides", "and no slides"],
+      ["if it was small enough to do on the worst day", "if it was small enough for the worst day"],
+      ["I should plan the rest days the way I plan the hard ones", "I should plan rest as I plan the hard days"],
+      ["You asked whether a habit survives a bad mood", "You asked if a habit survives a bad mood"],
+    ];
+    const paragraph = String(a.paragraph ?? "");
+    if (paragraph.split(/\s+/).filter(Boolean).length < 8) return [];
+    return rules
+      .filter(([was]) => paragraph.includes(was))
+      .map(([was, now]) => ({ para: a.para as number, kind: "tighten", was, now }));
+  },
   note_edit_other: async (a) => {
     await wait(700);
     const other: Record<string, string> = {

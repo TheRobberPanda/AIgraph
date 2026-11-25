@@ -7590,6 +7590,32 @@ pub async fn note_edits(
     Ok(edits::parse(&reply, &paragraphs))
 }
 
+/// Plainer wording for one paragraph of a page, as `tighten` changes. The model
+/// is shown this paragraph and no other: the editor sends one call per paragraph,
+/// so that none can bleed into the next. `para` is the paragraph's place in the
+/// page and comes back on every hint; `paragraph` is its plain text. A paragraph
+/// too short to simplify is not sent to the model. Nothing is applied or stored.
+/// Reasoning is off.
+#[tauri::command]
+pub async fn note_simplify(
+    state: State<'_, AppState>,
+    para: usize,
+    paragraph: String,
+) -> Result<Vec<crate::notes::edits::EditHint>, String> {
+    use crate::notes::edits;
+    if !edits::worth_simplifying(&paragraph) {
+        return Ok(Vec::new());
+    }
+    let reply = note_model(
+        &state,
+        edits::simplify_system(),
+        edits::simplify_request(&paragraph),
+        Some(false),
+    )
+    .await?;
+    Ok(edits::parse_simplified(&reply, &paragraph, para))
+}
+
 /// Another replacement for the phrase of a tracked change, when the writer does
 /// not like the one proposed. `before` and `after` are the page around it. The
 /// reply is one new replacement, never the original and never the one already
