@@ -94,6 +94,9 @@ Outputs and notes:
   (unique, cleared when the conversation is binned), `quality` (0..1, null until rated), `quality_why`,
   `quality_rated_at` (the note's `updated_at` when the rating was made: later `updated_at` means
   edited since), `archived`. See [[notes-subsystem]].
+- `session_notes`: `session_id`, `note_id` (primary key both, both `ON DELETE CASCADE`): which notes a
+  conversation was about, written at filing from the notes attached to the chat. A link, never the
+  notes' text. Not synced. See [[note-conversations]].
 - `trash`: the bin. Restorable until purged (`restore_trash_item`, `purge_trash_item`). `kind` is one of
   `session`, `idea`, `make_output`, `note`; a conversation's notes ride inside its own snapshot rather
   than as entries of their own. A note's snapshot is `SELECT * FROM notes`, so a column added later

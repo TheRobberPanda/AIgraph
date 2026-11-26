@@ -9,6 +9,7 @@ import "./styles/workbench.css";
 import "./styles/ask.css";
 import "./styles/make.css";
 import "./styles/notes.css";
+import "./styles/conv-rail.css";
 // The idea hierarchy: main ideas, and what sparked them.
 import "./styles/hierarchy.css";
 

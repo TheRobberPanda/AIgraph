@@ -406,6 +406,14 @@ const handlers: Record<string, (a: Args) => unknown> = {
   stop_dictation: () => null,
   folders: () => state.folders,
   current_folder: () => 1,
+  // Picking a conversation back up: its turns come back as the live chat.
+  continue_session: () => 2,
+  mark_session_opened: () => null,
+  live_forks: () => [],
+  session_turns: () => [
+    { id: 1, ord: 0, role: "user", text: "I keep thinking that rest is part of the work.", start_byte: 0, end_byte: 46 },
+    { id: 2, ord: 1, role: "assistant", text: "What counts as rest for you?", start_byte: 47, end_byte: 75 },
+  ],
   create_folder: (a) => {
     const id = state.folders.length + 10;
     state.folders.push({ id, name: String(a.name), session_count: 0 });
@@ -794,6 +802,15 @@ const handlers: Record<string, (a: Args) => unknown> = {
     return null;
   },
   chat_notes: () => chatNotes.flatMap((id) => notes.filter((n) => n.id === id).map(noteSummary)),
+  // Conversations had about a note (it was attached to the chat when they were
+  // filed), longest first within a note. Note 1 has four, to show "+1 more".
+  note_conversations: () => [
+    { note_id: 1, session_id: 9, title: "On rest", turns: 8, started_at: iso(5) },
+    { note_id: 1, session_id: 10, title: "Habits", turns: 6, started_at: iso(2) },
+    { note_id: 1, session_id: 20, title: "What the Tuesday review is for", turns: 4, started_at: iso(3) },
+    { note_id: 1, session_id: 21, title: "Why I stopped planning", turns: 2, started_at: iso(4) },
+    { note_id: 3, session_id: 10, title: "Habits", turns: 6, started_at: iso(2) },
+  ],
 };
 
 const calls: string[] = [];

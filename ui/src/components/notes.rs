@@ -916,7 +916,18 @@ fn Editor(
             >
                 <div class="nt-page" node_ref=page>
                     <div
-                        class=move || if ed.blank.get() { "nt-doc blank" } else { "nt-doc" }
+                        class=move || {
+                            // A page made of a conversation shows the model's turns
+                            // in yellow: that page is mostly the model's words.
+                            let mut c = String::from("nt-doc");
+                            if ed.blank.get() {
+                                c.push_str(" blank");
+                            }
+                            if from_chat.get() {
+                                c.push_str(" from-chat");
+                            }
+                            c
+                        }
                         node_ref=doc
                         contenteditable=move || if ed.ready.get() { "true" } else { "false" }
                         spellcheck="true"

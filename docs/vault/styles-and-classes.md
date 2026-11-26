@@ -57,6 +57,16 @@ Markup that uses them: `ui/src/components/notes.rs`, `notes_list.rs`, `note_read
 | `nt-from-notes` | The "from notes" mark on a coined definition |
 | `nt-chat-line`, `nt-chat-chip`, `nt-chat-chip-text`, `nt-chat-chip-x` | The chip above the chat composer |
 
+## Class names the conversations code owns (`conv-rail.css`)
+
+Markup that uses them: `ui/src/components/conv_rail.rs`. Imported by `src/main.ts` after `notes.css`.
+
+| Classes | What they style |
+|---|---|
+| `rail-convs`, `rail-conv`, `rail-conv-title`, `rail-conv-n`, `rail-conv-more` | The lines under a note's title in the Notes list. `.rail-convs` has `flex: 0 0 100%` because `.rail-item` is a wrapping flex |
+| `conv-mini`, `conv-mini-chip` (`.open`, `.live`) | The chat's rail down its left edge: a column of round chips, the lit one is the conversation being had |
+| `nt-doc.from-chat` (in `notes.css`) | Set by `notes.rs` on a page made of a conversation; turns the model's ink (`.ai`) to `--gold` |
+
 ## Class names the hierarchy code owns (`hierarchy.css`)
 
 Markup that uses them: `ui/src/components/idea_tree.rs`, `main_idea.rs`, `deep.rs` (`MainIdeaFile`), `ideas.rs`

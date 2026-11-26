@@ -40,6 +40,7 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
 use crate::components::category_picker::CategoryPicker;
+use crate::components::conv_rail::{use_conversations_by_note, RailConversations};
 use crate::components::deep::ConversationFile;
 use crate::components::definitions::{ConvTag, ConvTagKind};
 use crate::components::folders::MoveTo;
@@ -468,6 +469,8 @@ pub fn NotesList(
     // Which conversations are archived, as the two panes of a comparison see
     // them. Only moves when the set really changes.
     let archived_now = RwSignal::new(HashSet::<i64>::new());
+    // The conversations had about each note, for the lines under its title.
+    let note_convs = use_conversations_by_note();
 
     // ── reading the list ────────────────────────────────────────────────────
 
@@ -1490,6 +1493,12 @@ pub fn NotesList(
                         </button>
                     }
                 })}
+                // The conversations had about this note, longest first, under
+                // its title. Most notes have none and draw nothing here.
+                {move || {
+                    let list = note_id.and_then(|id| note_convs.with(|m| m.get(&id).cloned()))?;
+                    Some(view! { <RailConversations rows=list on_open=on_continue busy=busy /> })
+                }}
             </li>
         }
         .into_any()

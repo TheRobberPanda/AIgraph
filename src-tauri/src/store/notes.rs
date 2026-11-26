@@ -129,7 +129,7 @@ fn clean_title(title: &str) -> String {
 }
 
 /// What a conversation is called as a note: its own title, or the day it began.
-fn conversation_title(title: &str, started_at: &str) -> String {
+pub(super) fn conversation_title(title: &str, started_at: &str) -> String {
     let title = clean_title(title.trim());
     if !title.is_empty() {
         return title;

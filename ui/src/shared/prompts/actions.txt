@@ -55,7 +55,7 @@ Folders and conversations
 - {"do":"delete_conversation","session_id":number}  (goes to the trash)
 - {"do":"delete_conversations","session_ids":[number]}  (go to the trash)
 - {"do":"continue_conversation","session_id":number}  (loads it back into the chat)
-- {"do":"file_conversation"}  (Done: files the live chat)
+- {"do":"file_conversation"}  (Make note: files the live chat as a note)
 - {"do":"new_conversation"}  (files it and starts another)
 - {"do":"write_draft","text":string}  (puts text in the chat box, not sent)
 

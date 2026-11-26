@@ -556,7 +556,7 @@ pub fn Settings() -> impl IntoView {
                         <Section>"Ending"</Section>
                         <SwitchRow
                             name="File when quiet"
-                            desc="Done always files a conversation. With this on, it also files itself after a stretch of silence."
+                            desc="Make note always files a conversation. With this on, it also files itself after a stretch of silence."
                             on=auto_file
                             on_change=Callback::new(move |v| update(s, error, |st| st.auto_file = v))
                         />

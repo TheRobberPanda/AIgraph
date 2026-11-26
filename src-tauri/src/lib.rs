@@ -288,6 +288,7 @@ pub fn run() {
             commands::accept_term,
             commands::set_chat_notes,
             commands::chat_notes,
+            commands::note_conversations,
             commands::create_main_idea,
             commands::link_ideas,
             commands::unlink_ideas,

@@ -50,7 +50,9 @@ from the current folder to each message, as titles and claims, under a fixed
 `[[recall:N]]` markers; these are parsed (`chat::recall_ids`) and stripped from stored
 text (`chat::strip_markers`).
 
-**Attached notes.** The person attaches up to 12 notes (`set_chat_notes`). Each send re-reads them
+**Attached notes.** (When the conversation is filed, the ids of the notes then attached are kept as
+links, `session_notes`, so the notebook can list the conversations had about a page: a pair of numbers,
+not the block. [[note-conversations]].) The person attaches up to 12 notes (`set_chat_notes`). Each send re-reads them
 from the database and adds a `[notes]` block (title and plain text of each, ~8,000 characters in
 all, longest cut first) to the latest message, and `style::NOTES` to the system prompt. That
 constant is the one place the chat is told what it is for while notes are attached: say what the

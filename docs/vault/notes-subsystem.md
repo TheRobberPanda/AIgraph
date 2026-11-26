@@ -177,6 +177,9 @@ kept and the last error is shown; if all fail the window closes with the error.
   its own.
 - The bin's `kind` column has a `CHECK` that now includes `'note'`; `migrate` rebuilds an older bin
   table, keeping its rows.
+- The composer's button for this is **Make note** (it was Done). A page made of a conversation shows
+  the model's turns in yellow (`.nt-doc.from-chat .ai`), and the Notes list shows, under a note's title,
+  the first three conversations that were had *about* it. See [[note-conversations]].
 - In the window the Conversations place was merged into the Notes list (one list, with the editor as
   a separate place). That is UI only: [[ui-architecture]].
 

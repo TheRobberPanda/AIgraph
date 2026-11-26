@@ -44,6 +44,7 @@ in these notes are relative to it.
 | Model providers, runtime, cancel, meters, detection | [[llm-providers]] |
 | SQLite schema, migrations, row types, sync groundwork | [[store-and-schema]] |
 | The notebook (home screen), AI spans in notes | [[notes-subsystem]] |
+| Make note (the composer button), conversations about a note, the chat's minirail | [[note-conversations]] |
 | Any Tauri command, event, or the JS/Rust argument convention | [[tauri-contract]] |
 | The MCP server (`aigraph --mcp`) | [[mcp-server]] |
 | Settings fields, API keys, data directory layout | [[settings-secrets-data]] |

@@ -20,6 +20,7 @@ pub mod call;
 pub mod category_manager;
 pub mod category_picker;
 pub mod classic_tour;
+pub mod conv_rail;
 pub mod coin_terms;
 pub mod crash_notice;
 pub mod drop_import;

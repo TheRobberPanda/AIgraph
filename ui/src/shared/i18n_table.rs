@@ -299,4 +299,10 @@ pub const STRINGS: &[(&str, &str, Option<&str>, Option<&str>)] = &[
     ("map_main_suggest", "Suggest from these…", None, None),
     ("map_main_cancel", "Cancel", None, None),
     ("map_main_delete", "Delete this main idea", None, None),
+    ("chat_make_note", "Make note", Some("Zrób notatkę"), Some("Hacer nota")),
+    ("chat_making_note", "Making note…", Some("Tworzenie notatki…"), Some("Creando nota…")),
+    ("chat_make_note_tip", "Turn this conversation into a note. Everything said goes in; the AI's words show in yellow.", None, None),
+    ("conv_mini_label", "Conversations about this chat's notes", None, None),
+    ("conv_mini_live", "This conversation, not a note yet", None, None),
+    ("rail_conv_more", "+{n} more", Some("+{n} więcej"), Some("+{n} más")),
 ];

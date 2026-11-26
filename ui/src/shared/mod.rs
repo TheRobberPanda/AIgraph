@@ -19,6 +19,7 @@ pub mod imports;
 pub mod labels;
 pub mod live_read;
 pub mod minimap;
+pub mod note_convs;
 pub mod notes;
 pub mod notice;
 pub mod recall;

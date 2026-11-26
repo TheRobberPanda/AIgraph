@@ -59,6 +59,9 @@ Conversation and reading:
 - `main_idea.rs` — the windows that make or change a main idea: `GatherSheet`, `SuggestSheet`, `IdeaPicker`,
   `EditClaimSheet`, and `attach` / `detach`.
 - `fork_map.rs`, `fork_minimap.rs` — the forks of a conversation.
+- `conv_rail.rs` — the conversations had about a note: `RailConversations` (up to three lines under a note's title in
+  the Notes list) and `ConvMiniRail` (the chat's small rail, first child of `.think`); `use_conversations` keeps the
+  list current. Logic and tests in `shared/note_convs.rs`. See [[note-conversations]].
 - `graph.rs` — the map: canvas-2D force graph, hand-rolled simulation (no d3, no WebGL). Main ideas (kind `main`)
   and `holds` edges are drawn and laid out here; "Separate" mode picks ideas to gather (see [[ui-architecture]]).
 - `session_menu.rs` — the actions a conversation has, wherever it is right-clicked.

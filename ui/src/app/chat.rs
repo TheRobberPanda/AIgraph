@@ -15,6 +15,7 @@ use leptos::prelude::*;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
+use crate::components::conv_rail::ConvMiniRail;
 use crate::components::definitions::{ConvTag, ConvTagKind};
 use crate::shared::imports::{is_no_model_conversation, is_short};
 use crate::components::folders::FolderMismatch;
@@ -83,8 +84,28 @@ pub(super) fn ChatPane(sh: Shell) -> impl IntoView {
         })
     };
 
+    // The conversations had about this chat's notes, down its left edge. One
+    // click picks one back up, as a row of the big rail does.
+    let mini_current = {
+        let sh = sh.clone();
+        Signal::derive(move || sh.resumed.get().map(|r| r.id))
+    };
+    let mini_open = {
+        let sh = sh.clone();
+        Callback::new(move |id: i64| {
+            let sh = sh.clone();
+            leptos::task::spawn_local(async move { sh.resume(id).await });
+        })
+    };
+
     view! {
         <div class=move || if sh.turns.with(|t| t.is_empty()) { "think opening" } else { "think" }>
+            <ConvMiniRail
+                current=mini_current
+                reset=sh.rail_version
+                on_open=mini_open
+                busy=Signal::from(sh.opening_now)
+            />
             <div class="think-main">
                 {move || {
                     let sh = sh_open.clone();
@@ -1298,6 +1319,7 @@ fn composer(sh: Shell) -> AnyView {
                                     let sh = sh_busy.clone();
                                     if sh.ending.get() { "btn busy" } else { "btn" }
                                 }
+                                data-tip=move || t("chat_make_note_tip")
                                 on:click=move |_| {
                                     let sh = sh_click.clone();
                                     leptos::task::spawn_local(async move { sh.done().await });
@@ -1316,7 +1338,11 @@ fn composer(sh: Shell) -> AnyView {
                                 }}
                                 {move || {
                                     let sh = sh_label.clone();
-                                    if sh.ending.get() { "Saving…" } else { "Done" }
+                                    if sh.ending.get() {
+                                        t("chat_making_note")
+                                    } else {
+                                        t("chat_make_note")
+                                    }
                                 }}
                             </button>
                         }

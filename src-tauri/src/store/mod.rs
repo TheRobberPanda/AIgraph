@@ -3,7 +3,9 @@
 pub mod schema;
 
 mod hierarchy;
+mod note_conversations;
 mod notes;
+pub use note_conversations::NoteConversation;
 pub use notes::{Note, NoteSummary};
 
 use std::path::{Path, PathBuf};

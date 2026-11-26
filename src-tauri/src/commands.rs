@@ -1847,6 +1847,15 @@ pub async fn end_session_inner(
         tracing::error!(error = %e, "could not record where the branches were filed");
     }
 
+    // The notes the chat was grounded in, kept as links so the notebook can say
+    // which conversations were had about a page. Never their text.
+    let about = state.chat_notes.lock().await.clone();
+    if !about.is_empty() {
+        if let Err(e) = state.store.lock().await.link_session_notes(session_id, &about) {
+            tracing::warn!(error = %e, "could not record which notes this conversation was about");
+        }
+    }
+
     // A conversation's working name and category go with it to disk, so the
     // rail shows them before the digest has run.
     if let Some(s) = state.session.lock().await.as_ref() {
@@ -7480,6 +7489,17 @@ pub async fn sync_session_notes(
     sync_notes(&app, &state).await
 }
 
+/// Every conversation that was had about a note (the note was attached to the
+/// chat when it was filed), the longest first within a note. A note's own
+/// conversation is not among them. The window takes the first few for the Notes
+/// list and all of a note's for the chat.
+#[tauri::command]
+pub async fn note_conversations(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::store::NoteConversation>, String> {
+    state.store.lock().await.note_conversations().map_err(|e| e.to_string())
+}
+
 /// Ask the model for words to put in a note.
 ///
 /// `action` is `continue` (what comes next after `before`), or `ask`,
@@ -8304,6 +8324,40 @@ mod chat_notes_tests {
 
         assert!(filed.is_some(), "the conversation was filed");
         assert!(attached(&state).await.is_empty(), "and the next one starts bare");
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn filing_records_which_notes_it_was_about_and_none_of_what_they_said() {
+        let (state, dir) = state("linked");
+        let a = note(&state, "Kings", "<p>A king.</p>").await;
+        {
+            let mut convo = Conversation::new("m");
+            convo.push_user("what are these about?");
+            convo.push_assistant("Authority, I think.");
+            *state.conversation.lock().await = Some(convo);
+        }
+        state.attach_chat_notes(vec![a]).await.unwrap();
+
+        let filed = end_session_inner(&state, EndReason::Done).await.unwrap().unwrap();
+
+        let about = state.store.lock().await.note_conversations().unwrap();
+        assert_eq!(about.len(), 1);
+        assert_eq!((about[0].note_id, about[0].session_id, about[0].turns), (a, filed.session_id, 2));
+        assert!(
+            !serde_json::to_string(&about).unwrap().contains("A king"),
+            "a link, not the page"
+        );
+
+        // The next conversation starts bare, so filing it links nothing.
+        {
+            let mut convo = Conversation::new("m");
+            convo.push_user("and now something else");
+            *state.conversation.lock().await = Some(convo);
+        }
+        end_session_inner(&state, EndReason::Done).await.unwrap().unwrap();
+        assert_eq!(state.store.lock().await.note_conversations().unwrap().len(), 1);
         drop(state);
         let _ = std::fs::remove_dir_all(dir);
     }

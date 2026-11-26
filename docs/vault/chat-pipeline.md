@@ -66,8 +66,11 @@ attached notes. See [[invariants]] #1 and the exceptions in the same note.
 - Attached notes are not a setting: they live in memory on `AppState.chat_notes` (ids only), are set
   by `set_chat_notes` and read back by `chat_notes`, and are cleared when the live conversation is
   filed (`end_session_inner`), when a filed one is picked up (`continue_session`), and when the person
-  presses Done on a conversation that has no turns yet. The idle timer on an empty conversation does
-  not clear them. Recall may be on at the same time.
+  presses Make note (the composer button that replaced Done) on a conversation that has no turns yet.
+  The idle timer on an empty conversation does not clear them. Recall may be on at the same time.
+  Just before they are cleared at filing, `end_session_inner` records which notes the conversation was
+  about (`Store::link_session_notes`, table `session_notes`): ids only, never the block. See
+  [[note-conversations]].
 - `call_mode` — voice conversation; the same chat, a different screen ([[ui-architecture]]).
 
 ## Things that have bitten people

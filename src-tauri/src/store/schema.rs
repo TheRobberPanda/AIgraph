@@ -414,6 +414,20 @@ CREATE TABLE IF NOT EXISTS notes (
 CREATE UNIQUE INDEX IF NOT EXISTS notes_source_session
     ON notes(source_session_id) WHERE source_session_id IS NOT NULL;
 
+-- Which notes a conversation was had about: the ones attached to the chat when
+-- it was filed (`set_chat_notes`). Only the link is kept, never what the notes
+-- said: the text rides on the latest message and goes nowhere else. A note's
+-- own conversation (`notes.source_session_id`) is not listed here, since a
+-- conversation is not about the page made of it. The link goes when either end
+-- does; a conversation restored from the bin is not about its notes any more.
+CREATE TABLE IF NOT EXISTS session_notes (
+    session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    note_id    INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+    PRIMARY KEY (session_id, note_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_session_notes_note ON session_notes(note_id);
+
 -- Deleted on purpose, destroyed by accident. Every delete of a conversation,
 -- an idea, an output or a note moves its rows here whole, in one JSON snapshot,
 -- until it is restored or the bin is emptied. No foreign keys: a bin entry

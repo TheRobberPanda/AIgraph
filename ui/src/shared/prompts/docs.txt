@@ -1,8 +1,8 @@
 AIgraph is a desktop app for thinking out loud with a language model.
 
 Talking: the Think tab is the chat. Type or dictate (microphone button), press
-Send. Done files the conversation into the current folder; New files it and
-starts another. Call mode sends when you stop talking and reads answers aloud.
+Send. Make note files the conversation into the current folder as a note (what
+was said goes in, the model's turns in yellow); New files it and starts another. Call mode sends when you stop talking and reads answers aloud.
 The model pill at the top centre picks the chat model: Local (runs in the
 app), LM Studio or Ollama (found automatically), Cloud API (Anthropic,
 OpenRouter, any OpenAI-compatible endpoint — sends text off the machine), or

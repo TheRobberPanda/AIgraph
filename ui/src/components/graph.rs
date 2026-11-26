@@ -3755,7 +3755,7 @@ pub fn Graph(
 
                 <Show when=move || empty.get()>
                     <p class="empty graph-empty">
-                        "Nothing mapped yet. Have a conversation and press Done."
+                        "Nothing mapped yet. Have a conversation and press Make note."
                     </p>
                 </Show>
 

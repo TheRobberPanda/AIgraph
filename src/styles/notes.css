@@ -211,6 +211,9 @@
   font-family: Georgia, "Times New Roman", serif;
   font-size: 1.05em;
 }
+/* A page made of a conversation (Make note): the model's turns in yellow, the
+   person's in the page's own colour. */
+.nt-doc.from-chat .ai { color: var(--gold); }
 
 /* ---- Floating pieces ---- */
 

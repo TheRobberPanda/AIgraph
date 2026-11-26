@@ -89,7 +89,7 @@ to look. Argument names are in the Rust signature in `commands.rs`.
   `archive_note`, `delete_note`, `sync_session_notes`, `note_ai`, `note_suggest_prompts` ([[notes-subsystem]]).
 - **Reading the notebook (the model reads notes, the person decides):** `note_probe`, `note_styles`,
   `note_edits`, `note_simplify`, `note_edit_other`, `rate_note`, `rate_notes`, `coin_terms`, `accept_term`. **Chat grounded in notes:** `set_chat_notes`,
-  `chat_notes` ([[chat-pipeline]]). Argument and return shapes below.
+  `chat_notes` ([[chat-pipeline]]), and `note_conversations` ([[note-conversations]]). Argument and return shapes below.
 - **Make, Ask, book, helper:** `compose_load`, `compose_selectable`, `compose_select`, `compose_clear`,
   `compose_send`, `compose_save_output`, `compose_revise_output`, `ask_load`, `ask_clear`, `ask_send`,
   `make_outputs`, `make_output`, `update_make_output`, `delete_make_output`,
@@ -124,6 +124,7 @@ be shown.
 | `accept_term` | `term`, `definition`, `note_ids: Vec<i64>`, `quote: Option<String>` (the UI passes the proposal's first quote) | `()`; error on an empty name or meaning, or a name already in use | `ideas:changed` |
 | `set_chat_notes` | `note_ids: Vec<i64>` (empty detaches; more than 12 is an error; unknown ids ignored) | `()` | none |
 | `chat_notes` | none | `Vec<NoteSummary>` of what is attached now, in order | none |
+| `note_conversations` | none | `Vec<NoteConversation { note_id, session_id, title, turns, started_at }>`: every conversation that was had about a note (it was attached when the conversation was filed), grouped by note, longest first; a note's own conversation is not among them; conversations set aside are left out | none |
 
 `NoteSummary` gained `quality_why: String` (empty until rated). `Definition`, returned by
 `definitions` and `archived_definitions`, gained `origin: String` (`"said"` or `"coined"`) and
