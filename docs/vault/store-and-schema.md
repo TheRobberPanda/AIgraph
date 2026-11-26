@@ -16,7 +16,7 @@ Stage invariant: no lock-in. Markdown copies of the person's material sit beside
 |---|---|
 | `Store` type, all queries, all row structs (`SessionSummary`, `StoredIdea`, `ConversationView`, `IdeaView`, `Graph`, `Diagnostics`, `Definition`, `MakeOutputRow`, …) | `src-tauri/src/store/mod.rs` (about 7,200 lines; search by symbol) |
 | Schema, migrations, sync tracking triggers | `src-tauri/src/store/schema.rs` |
-| Notes rows: list, get, save, rename, move, archive, trash, conversation → note, and the reading and rating queries (`note_texts`, `recent_note_texts`, `rate_candidates`, `set_note_quality`, `note_summaries`); a paragraph's versions and comments (`add_note_version`, `list_note_versions`, `add_note_comment`, `list_note_comments`, `delete_note_comment`) and how they ride in the bin (`attach_extras`, `restore_note`) | `src-tauri/src/store/notes.rs` (what a body may contain is `crate::notes`) |
+| Notes rows: list, get, save, rename, move, archive, trash, conversation → note, and the reading and rating queries (`note_texts`, `recent_note_texts`, `rate_candidates`, `set_note_quality`, `note_summaries`); a paragraph's versions and comments (`add_note_version`, `list_note_versions`, `record_edited_snapshots` (called by `save_note`), `add_note_comment`, `list_note_comments`, `delete_note_comment`) and how they ride in the bin (`attach_extras`, `restore_note`) | `src-tauri/src/store/notes.rs` (what a body may contain is `crate::notes`) |
 | Definitions (found in conversations, and coined from notes): `replace_definitions`, `definitions_where`, `accept_term` | `src-tauri/src/store/mod.rs` |
 | Main ideas and their links: `create_main_idea`, `link_ideas`, `unlink_ideas`, `groupable`, `ideas_to_rate`, `set_idea_quality` | `src-tauri/src/store/hierarchy.rs` (tests: `store/hierarchy/tests.rs`) |
 | `AppState.store` (a `tokio::sync::Mutex<Store>`) | `src-tauri/src/commands.rs` |
@@ -108,9 +108,12 @@ Outputs and notes:
   `html`, `created_at`; index on `(note_id, pid)`. What a paragraph said before the model's words went over it:
   `pid` is the paragraph's stable id (`data-pid` in the note's body, `notes::assign_pids`), not a row of anything
   (a paragraph is not a table), and `html` is the inside of the paragraph in the body's subset
-  (`notes::sanitise_inner`). Only `original` is written today; `ai` and `edited` are room for a history panel. A row
-  is never deleted by the app except with its note. Not synced, not an edit of the note (`updated_at` stays).
-  See [[notes-subsystem]] and [[invariants]] #11.
+  (`notes::sanitise_inner`). `original` and `ai` rows are written by the page (`add_note_version`) when the model
+  rewrites a paragraph; `edited` rows by `save_note` itself (`record_edited_snapshots`, same transaction) when the person
+  changes model text that was still yellow, and by a Restore. An `edited` row that is the paragraph's latest and younger
+  than 60 seconds is rewritten in place by the next such save, and a paragraph keeps its 50 newest `edited` rows. An
+  `original` or `ai` row is never deleted by the app except with its note. Not synced, not an edit of the note
+  (`updated_at` stays). See [[notes-subsystem]] ("Version history") and [[invariants]] #11.
 - `note_comments`: `id`, `note_id` (`ON DELETE CASCADE`), `pid`, `text`, `created_at`; index on `(note_id, pid)`.
   An editor's note on a paragraph, shown beside it and never part of the body. Not synced.
 - `trash`: the bin. Restorable until purged (`restore_trash_item`, `purge_trash_item`). `kind` is one of

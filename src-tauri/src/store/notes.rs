@@ -59,7 +59,9 @@ pub struct NoteSummary {
 pub struct NoteVersion {
     pub id: i64,
     pub pid: String,
-    /// `original` today; `ai` and `edited` are reserved for a history panel.
+    /// `original` (the writer's paragraph before the model's words went over it),
+    /// `ai` (what the model wrote into it) or `edited` (the paragraph after the
+    /// writer changed model text that was still yellow).
     pub kind: String,
     pub html: String,
     pub created_at: String,
@@ -76,6 +78,15 @@ pub struct NoteComment {
 
 /// The kinds of version a row may be.
 const VERSION_KINDS: [&str; 3] = ["original", "ai", "edited"];
+
+/// An `edited` row younger than this is rewritten by the next save of the same
+/// paragraph instead of being followed by another: autosave runs every second or
+/// so while someone types, and a history is not a keystroke log.
+const EDITED_DEBOUNCE_SECS: i64 = 60;
+
+/// How many `edited` rows one paragraph keeps. Older ones go; `original` and
+/// `ai` rows never do.
+const EDITED_KEEP: i64 = 50;
 
 /// The longest comment kept. The editor's own are far shorter
 /// (`notes::polish::MAX_COMMENT_CHARS`); this is only a bound.
@@ -181,6 +192,73 @@ fn missing(id: i64) -> StoreError {
 /// cursor.
 fn clean_title(title: &str) -> String {
     title.replace(['\r', '\n'], " ").chars().take(notes::MAX_TITLE_CHARS).collect()
+}
+
+/// Keep the new content of paragraphs the writer changed while they held model
+/// text (`notes::versions::edited_paragraphs`) as `edited` versions: `(pid, inner
+/// html)` each. Called by `save_note` inside its transaction.
+///
+/// - Content a paragraph already has a version of (any kind) is not kept twice.
+///   Putting the original back, or typing back to what the model wrote, is a
+///   step into history that is already there; and it keeps a Restore from the
+///   history window, which writes the text it puts in itself, from being folded
+///   into the row that holds what it replaced.
+/// - An `edited` row that is the paragraph's latest and younger than
+///   [`EDITED_DEBOUNCE_SECS`] is rewritten in place (text and time) rather than
+///   followed by another, so that typing is one row, not one per autosave.
+/// - Past [`EDITED_KEEP`] `edited` rows the oldest go. Only `edited` ones: the
+///   writer's original and the model's wording are never deleted.
+fn record_edited_snapshots(
+    conn: &rusqlite::Connection,
+    note_id: i64,
+    edited: &[(String, String)],
+) -> Result<()> {
+    let now = Utc::now();
+    for (pid, html) in edited {
+        let html = notes::sanitise_inner(html);
+        let kept = conn
+            .prepare_cached(
+                "SELECT 1 FROM note_versions WHERE note_id = ?1 AND pid = ?2 AND html = ?3 LIMIT 1",
+            )?
+            .query_row(params![note_id, pid, html], |_| Ok(()))
+            .optional()?
+            .is_some();
+        if kept {
+            continue;
+        }
+        let latest: Option<(i64, String, String)> = conn
+            .prepare_cached(
+                "SELECT id, kind, created_at FROM note_versions
+                 WHERE note_id = ?1 AND pid = ?2 ORDER BY id DESC LIMIT 1",
+            )?
+            .query_row(params![note_id, pid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()?;
+        if let Some((row, kind, at)) = latest {
+            let fresh = DateTime::parse_from_rfc3339(&at)
+                .is_ok_and(|t| (now - t.with_timezone(&Utc)).num_seconds() < EDITED_DEBOUNCE_SECS);
+            if kind == "edited" && fresh {
+                conn.execute(
+                    "UPDATE note_versions SET html = ?2, created_at = ?3 WHERE id = ?1",
+                    params![row, html, now.to_rfc3339()],
+                )?;
+                continue;
+            }
+        }
+        conn.execute(
+            "INSERT INTO note_versions (note_id, pid, kind, html, created_at)
+             VALUES (?1, ?2, 'edited', ?3, ?4)",
+            params![note_id, pid, html, now.to_rfc3339()],
+        )?;
+        conn.execute(
+            "DELETE FROM note_versions
+             WHERE note_id = ?1 AND pid = ?2 AND kind = 'edited'
+               AND id NOT IN (SELECT id FROM note_versions
+                              WHERE note_id = ?1 AND pid = ?2 AND kind = 'edited'
+                              ORDER BY id DESC LIMIT ?3)",
+            params![note_id, pid, EDITED_KEEP],
+        )?;
+    }
+    Ok(())
 }
 
 /// What a conversation is called as a note: its own title, or the day it began.
@@ -398,6 +476,12 @@ impl Store {
     /// timer, and a save that changed nothing must not push the note to the top
     /// of the list. The markdown copy is rewritten either way, so one that was
     /// deleted comes back.
+    ///
+    /// A paragraph that held the model's words and now says something else is a
+    /// stage of its history: its new content is kept as an `edited` version
+    /// (`record_edited_snapshots`), in the same transaction. That is no edit of
+    /// the note beyond the one already made, and a page with no model text in it
+    /// pays nothing for it.
     pub fn save_note(
         &mut self,
         id: i64,
@@ -425,10 +509,20 @@ impl Store {
         // a save that changed nothing still changes nothing.
         let body = notes::assign_pids_from(body, &old_body, notes::new_pid);
         if old_title != title || old_body != body {
-            self.conn.execute(
+            // One transaction, so that a paragraph's new stage and the page that
+            // holds it are written together or not at all.
+            let tx = self.conn.transaction()?;
+            tx.execute(
                 "UPDATE notes SET title = ?2, body = ?3, updated_at = ?4 WHERE id = ?1",
                 params![id, title, body, Utc::now().to_rfc3339()],
             )?;
+            if old_body != body {
+                let edited = notes::versions::edited_paragraphs(&old_body, &body);
+                if !edited.is_empty() {
+                    record_edited_snapshots(&tx, id, &edited)?;
+                }
+            }
+            tx.commit()?;
         }
         if let Some(dir) = notes_dir {
             notes::write_mirror(dir, id, &title, &body);
@@ -2254,5 +2348,180 @@ mod tests {
         store.trash_restore(entry, None).unwrap();
         assert_eq!(store.get_note(id).unwrap().title, "Old");
         assert!(store.list_note_versions(id).unwrap().is_empty());
+    }
+
+    // ── the history of a paragraph: `edited` versions written by `save_note` ──
+
+    /// A page of a plain paragraph and a paragraph of model text, saved.
+    fn page_with_model_text(store: &mut Store) -> (i64, String) {
+        let id = plain_note(store, "T", "<p>Mine.</p><p><span class=\"ai\">Theirs.</span></p>");
+        let pid = pids_of(store, id).remove(1);
+        (id, pid)
+    }
+
+    fn save_second(store: &mut Store, id: i64, second: &str) {
+        let body = format!("<p>Mine.</p>{second}");
+        store.save_note(id, "T", &body, None).unwrap();
+    }
+
+    fn kept(store: &Store, id: i64) -> Vec<(String, String)> {
+        store.list_note_versions(id).unwrap().into_iter().map(|v| (v.kind, v.html)).collect()
+    }
+
+    /// Make every version of the note look old, so the next save is not folded into one.
+    fn age_versions(store: &Store, id: i64) {
+        store
+            .conn
+            .execute("UPDATE note_versions SET created_at = ?2 WHERE note_id = ?1", params![id, OLD])
+            .unwrap();
+    }
+
+    #[test]
+    fn changing_model_text_keeps_the_new_content_as_an_edited_version() {
+        let mut store = Store::open_in_memory().unwrap();
+        let (id, pid) = page_with_model_text(&mut store);
+        store.add_note_version(id, &pid, "original", "Mine, first.").unwrap();
+        save_second(&mut store, id, "<p><span class=\"ai\">Theirs, better.</span></p>");
+
+        let versions = store.list_note_versions(id).unwrap();
+        assert_eq!(versions.len(), 2);
+        assert_eq!(
+            (versions[1].pid.as_str(), versions[1].kind.as_str(), versions[1].html.as_str()),
+            (pid.as_str(), "edited", "<span class=\"ai\">Theirs, better.</span>")
+        );
+    }
+
+    #[test]
+    fn taking_the_model_text_as_ones_own_is_kept_as_an_edited_version() {
+        let mut store = Store::open_in_memory().unwrap();
+        let (id, _) = page_with_model_text(&mut store);
+        save_second(&mut store, id, "<p>Theirs.</p>");
+        assert_eq!(kept(&store, id), vec![("edited".to_string(), "Theirs.".to_string())]);
+    }
+
+    #[test]
+    fn a_save_that_leaves_model_text_alone_keeps_nothing() {
+        let mut store = Store::open_in_memory().unwrap();
+        let (id, _) = page_with_model_text(&mut store);
+        // The plain paragraph changes; the yellow one does not.
+        store.save_note(id, "T", "<p>Mine, changed.</p><p><span class=\"ai\">Theirs.</span></p>", None).unwrap();
+        // Only the title changes.
+        store.save_note(id, "Other", "<p>Mine, changed.</p><p><span class=\"ai\">Theirs.</span></p>", None).unwrap();
+        assert!(kept(&store, id).is_empty());
+    }
+
+    #[test]
+    fn a_page_with_no_model_text_keeps_nothing() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = plain_note(&mut store, "T", "<p>one</p><p>two</p>");
+        store.save_note(id, "T", "<p>one, edited</p><p>two, edited</p>", None).unwrap();
+        assert!(kept(&store, id).is_empty());
+    }
+
+    #[test]
+    fn typing_inside_a_minute_rewrites_the_edited_version_in_place() {
+        let mut store = Store::open_in_memory().unwrap();
+        let (id, _) = page_with_model_text(&mut store);
+        for text in ["Theirs, a", "Theirs, ab", "Theirs, abc"] {
+            save_second(&mut store, id, &format!("<p><span class=\"ai\">{text}</span></p>"));
+        }
+        assert_eq!(
+            kept(&store, id),
+            vec![("edited".to_string(), "<span class=\"ai\">Theirs, abc</span>".to_string())],
+            "one row, with the latest text"
+        );
+
+        // Later, it is a new stage.
+        age_versions(&store, id);
+        save_second(&mut store, id, "<p><span class=\"ai\">Theirs, abcd</span></p>");
+        assert_eq!(kept(&store, id).len(), 2);
+    }
+
+    #[test]
+    fn a_row_that_is_not_an_edit_is_never_folded_into() {
+        let mut store = Store::open_in_memory().unwrap();
+        let (id, pid) = page_with_model_text(&mut store);
+        // Just written, and not an `edited` one: the next stage is a row of its own.
+        store.add_note_version(id, &pid, "ai", "<span class=\"ai\">Theirs.</span>").unwrap();
+        save_second(&mut store, id, "<p><span class=\"ai\">Theirs, edited</span></p>");
+        let kinds: Vec<_> = kept(&store, id).into_iter().map(|(k, _)| k).collect();
+        assert_eq!(kinds, ["ai", "edited"]);
+    }
+
+    #[test]
+    fn only_the_oldest_edited_versions_go_past_the_cap() {
+        let mut store = Store::open_in_memory().unwrap();
+        let (id, pid) = page_with_model_text(&mut store);
+        store.add_note_version(id, &pid, "original", "Mine, first.").unwrap();
+        store.add_note_version(id, &pid, "ai", "<span class=\"ai\">Theirs.</span>").unwrap();
+        for n in 0..EDITED_KEEP + 10 {
+            age_versions(&store, id);
+            save_second(&mut store, id, &format!("<p><span class=\"ai\">Theirs {n}</span></p>"));
+        }
+        let rows = kept(&store, id);
+        let count = |kind: &str| rows.iter().filter(|(k, _)| k == kind).count();
+        assert_eq!((count("original"), count("ai")), (1, 1), "never deleted");
+        assert_eq!(count("edited") as i64, EDITED_KEEP);
+        let last = format!("<span class=\"ai\">Theirs {}</span>", EDITED_KEEP + 9);
+        assert_eq!(rows.last().unwrap(), &("edited".to_string(), last), "the newest stay");
+        let first_edited = rows.iter().find(|(k, _)| k == "edited").unwrap();
+        assert_eq!(first_edited.1, "<span class=\"ai\">Theirs 10</span>", "the oldest went");
+    }
+
+    #[test]
+    fn the_cap_is_per_paragraph() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = plain_note(&mut store, "T", "<p><span class=\"ai\">A</span></p><p><span class=\"ai\">B</span></p>");
+        for n in 0..EDITED_KEEP + 3 {
+            age_versions(&store, id);
+            let body = format!("<p><span class=\"ai\">A {n}</span></p><p><span class=\"ai\">B</span></p>");
+            store.save_note(id, "T", &body, None).unwrap();
+        }
+        let second = pids_of(&store, id).remove(1);
+        store.add_note_version(id, &second, "edited", "b").unwrap();
+        let count: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM note_versions WHERE note_id = ?1 AND kind = 'edited'", [id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, EDITED_KEEP + 1, "the other paragraph's row is not counted against the first's");
+    }
+
+    #[test]
+    fn content_the_paragraph_already_has_a_version_of_is_not_kept_twice() {
+        let mut store = Store::open_in_memory().unwrap();
+        let (id, pid) = page_with_model_text(&mut store);
+        store.add_note_version(id, &pid, "original", "Back again.").unwrap();
+        // The writer puts the original back, and the page is saved with it.
+        save_second(&mut store, id, "<p>Back again.</p>");
+        assert_eq!(kept(&store, id).len(), 1, "no second copy of the original");
+    }
+
+    #[test]
+    fn a_restore_is_not_folded_into_the_version_of_what_it_replaced() {
+        let mut store = Store::open_in_memory().unwrap();
+        let (id, pid) = page_with_model_text(&mut store);
+        store.add_note_version(id, &pid, "original", "Mine, first.").unwrap();
+        // The writer typed in the yellow, and that was kept.
+        save_second(&mut store, id, "<p><span class=\"ai\">Theirs, typed over</span></p>");
+        // Restore, as the window does it: what is replaced, then what goes in, then the save.
+        store.add_note_version(id, &pid, "edited", "<span class=\"ai\">Theirs, typed over, again</span>").unwrap();
+        store.add_note_version(id, &pid, "edited", "Theirs.").unwrap();
+        save_second(&mut store, id, "<p>Theirs.</p>");
+        let rows = kept(&store, id);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[2].1, "<span class=\"ai\">Theirs, typed over, again</span>", "what was replaced survives");
+    }
+
+    #[test]
+    fn keeping_a_stage_is_no_edit_beyond_the_save() {
+        let mut store = Store::open_in_memory().unwrap();
+        let (id, _) = page_with_model_text(&mut store);
+        set_updated(&store, id, OLD);
+        // Nothing to keep, nothing changed: the date stays where it was.
+        store.save_note(id, "T", "<p>Mine.</p><p><span class=\"ai\">Theirs.</span></p>", None).unwrap();
+        assert_eq!(store.get_note(id).unwrap().updated_at, OLD);
+        // A change moves it, as it always did.
+        save_second(&mut store, id, "<p>Theirs.</p>");
+        assert_ne!(store.get_note(id).unwrap().updated_at, OLD);
     }
 }

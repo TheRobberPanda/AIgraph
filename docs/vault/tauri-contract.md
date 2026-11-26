@@ -117,10 +117,10 @@ be shown.
 | Command | Arguments | Returns | Emits |
 |---|---|---|---|
 | `get_note` | `note_id: i64` | `Note`. A body with a block that has no paragraph id is given ids first and stored that way, silently (no `updated_at`, no event) | none |
-| `save_note` | `note_id`, `title`, `body` | the note's `NoteSummary`. The body is sanitised and every block given a paragraph id of its own (`notes::assign_pids_from`: a block without one takes the id the block in the same place had before) | `notes:changed` |
+| `save_note` | `note_id`, `title`, `body` | the note's `NoteSummary`. The body is sanitised and every block given a paragraph id of its own (`notes::assign_pids_from`: a block without one takes the id the block in the same place had before). A paragraph that held model text and now says something else is also kept as an `edited` version (debounced to one row a minute, at most 50 a paragraph; [[notes-subsystem]] "Version history"), in the same transaction | `notes:changed` |
 | `note_polish` | `tasks: Vec<String>` (a non-empty subset of `"punctuation"`, `"simplify"`, `"repetition"`, `"notes"`; an unknown name is an error), `paragraph: String` (3 words or more, at most 6,000 characters; the model is shown this), `before: String`, `after: String` (the paragraphs beside it, read-only context, cut to 300 characters) | `Polished { text: string, comment: string }`. `text` is the whole paragraph rewritten, or empty for "leave it"; `comment` is the editor's note of at most 240 characters, or empty. A reply that fails `notes/polish.rs`'s checks is an error. Nothing is stored or applied | none |
 | `add_note_version` | `note_id`, `pid: String` (a valid paragraph id), `kind: String` (`"original"`, `"ai"` or `"edited"`), `html: String` (the inside of the paragraph; cut to the body's subset) | the version's id; an error for a missing note, a bad id or kind | none; not an edit of the note |
-| `list_note_versions` | `note_id` | `Vec<NoteVersion { id, pid, kind, html, created_at }>`, oldest first | none |
+| `list_note_versions` | `note_id` | `Vec<NoteVersion { id, pid, kind, html, created_at }>`, oldest first. Read by the editor (the latest `original` of each id) and by the History window (all of them) | none |
 | `add_note_comment` | `note_id`, `pid`, `text` (needs a word; cut to 1,000 characters) | the comment's id | none; not an edit of the note |
 | `list_note_comments` | `note_id` | `Vec<NoteComment { id, pid, text, created_at }>`, oldest first | none |
 | `delete_note_comment` | `id: i64` | `()` (one already gone is fine) | none |

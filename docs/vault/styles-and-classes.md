@@ -40,7 +40,7 @@ Windows' 100–200% scaling. `32x32.png`, `128x128.png` and `256x256.png` are La
 
 ## Class names the notes code owns (`notes.css`)
 
-Markup that uses them: `ui/src/components/notes.rs` (and its `notes/editor_menu.rs`, `notes/comments.rs`), `notes_list.rs`, `note_reading.rs`, `coin_terms.rs`,
+Markup that uses them: `ui/src/components/notes.rs` (and its `notes/editor_menu.rs`, `notes/comments.rs`, `notes/history.rs`), `notes_list.rs`, `note_reading.rs`, `coin_terms.rs`,
 `definitions.rs`, `ui/src/app/chat.rs`.
 
 | Classes | What they style |
@@ -49,6 +49,7 @@ Markup that uses them: `ui/src/components/notes.rs` (and its `notes/editor_menu.
 | `nt-ed-head`, `nt-title`, `nt-status`, `nt-chat-mark`, `nt-toolbar`, `nt-tool*`, `nt-scroll`, `nt-page`, `nt-doc` (and `.ai`) | The editor: head, toolbar, the page. **`.nt-doc .ai` is the model's ink and is `--gold` (yellow) in every note**: pending AI text until the person merges or accepts it. `.nt-scroll` hides sideways overflow and keeps a right margin for the notes' icons |
 | `nt-editor-btn` (on `nt-tool`), `nt-edmenu-wrap`, `nt-edmenu` (on `nt-menu`), `nt-edmenu-head`, `nt-edmenu-title`, `nt-edmenu-scope`, `nt-edmenu-list`, `nt-edmenu-item`, `nt-edmenu-text`, `nt-edmenu-name`, `nt-edmenu-hint`, `nt-edmenu-foot`, `nt-edmenu-progress`, `nt-edmenu-go` | The Editor menu: the toolbar's one accent-filled button (`--accent`, `--on-accent`), and its panel. The panel is `position: fixed`, placed by `editor_menu.rs` `panel_style` |
 | `nt-merge` | Merge changes, in the editor head: gold, because it takes the yellow |
+| `nt-hist` (on `sheet nt-sheet`), `nt-hist-body`, `nt-hist-card`, `nt-hist-now` (`.blank`), `nt-hist-list`, `nt-hist-row` (`.k-original`, `.k-ai`, `.k-edited`, `.current`), `nt-hist-meta`, `nt-hist-kind`, `nt-hist-time`, `nt-hist-tag`, `nt-hist-restore` (on `btn`), `nt-hist-text` (`.clipped`), `nt-hist-more`, `nt-hist-gone` | The History window (`notes/history.rs`). The toolbar button is a plain `nt-tool`, not the accent-filled `nt-editor-btn`. A `k-ai` row's words are `--gold`, as on the page; `.k-original` and `.k-ai` set the left rule's colour; the clamp on `nt-hist-now` (2 lines) and `nt-hist-text.clipped` (3 lines) is CSS only |
 | `nt-cmt-layer`, `nt-cmt-icon` (`.open`), `nt-cmt-panel`, `nt-cmt-note`, `nt-cmt-label`, `nt-cmt-text`, `nt-cmt-dismiss` | The editor's notes (`notes/comments.rs`): an overlay in `.nt-page` beside `.nt-doc` (pointer-events off, back on for the icons and panels). The room an open note takes under its paragraph, and the busy look of a paragraph with a request out (`@keyframes nt-working`), are `<style>` rules generated per `data-pid`, not classes |
 | `chg-fix`, `chg-clear`, `chg-tighten`, `chg-polish`, `nt-kind`, `nt-change-menu`, `nt-change-head`, `nt-change-was` | The old tracked changes, drawn for a page that still holds one. The `chg-KIND` classes are stored in note bodies and read by the backend sanitiser (`edits::Kind::class`): never rename one. They set `--chg`; `.nt-doc span[data-was]` draws the tint and underline from it, `.nt-kind` is the chip. No yellow: `--gold` is the model's ink |
 | `nt-continue`, `nt-menu*`, `nt-chip*` | Continue button and the floating selection menu |

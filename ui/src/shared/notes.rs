@@ -255,12 +255,13 @@ pub struct Polished {
     pub comment: String,
 }
 
-/// What a paragraph said before it was rewritten (or, later, after).
+/// One kept stage of a paragraph (`shared::history` groups them).
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct NoteVersion {
     pub id: i64,
     pub pid: String,
-    /// `original`; `ai` and `edited` are reserved.
+    /// `original` (before the model's words went over it), `ai` (what the model
+    /// wrote) or `edited` (after the writer changed model text still in yellow).
     pub kind: String,
     /// The inside of the paragraph, in the body's subset.
     pub html: String,

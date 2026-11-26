@@ -23,10 +23,11 @@ note ([[invariants]] #11, #24).
 | A look for a page: prompt, `StyleHint`, validator (no window asks for it any more) | `src-tauri/src/notes/styles.rs` |
 | Phrase-level changes to a page's words: prompt, `Kind`, `EditHint`, validator, "suggest other" prompt and reply cleaning. The chat's Edit mode (`note_instruct`) and the old tracked changes' menu (`note_edit_other`) still use it | `src-tauri/src/notes/edits.rs` |
 | The Editor menu's request: one paragraph rewritten or commented on: `Task`, prompt, labelled-line parser, the checks on a rewrite, `Polished` | `src-tauri/src/notes/polish.rs` |
+| Which paragraphs a save changed while they held model text (`edited_paragraphs`), for the `edited` versions | `src-tauri/src/notes/versions.rs` |
 | Rating a note: prompt, batch request, `id \| score \| why` parser | `src-tauri/src/notes/rating.rs` |
 | Coining terms: prompt, `TermProposal`, quote and id checks | `src-tauri/src/notes/terms.rs` |
 | Shared: fit texts to a budget (`fit`, `clip`), strip bullets and quotes, `verbatim` | `src-tauri/src/notes/text.rs` |
-| Rows: list, get, create, save, rename, move, archive, trash, conversation → note, rating and reading queries; versions and comments of paragraphs (`add_note_version`, `list_note_versions`, `add_note_comment`, `list_note_comments`, `delete_note_comment`) | `src-tauri/src/store/notes.rs` |
+| Rows: list, get, create, save, rename, move, archive, trash, conversation → note, rating and reading queries; versions and comments of paragraphs (`add_note_version`, `list_note_versions`, `record_edited_snapshots` with its debounce and cap, `add_note_comment`, `list_note_comments`, `delete_note_comment`) | `src-tauri/src/store/notes.rs` |
 | Coined terms and the `definitions` table | `src-tauri/src/store/mod.rs` `accept_term`, `definitions_where` |
 | Mirror file: `<app data>/notes/<id>.md` with AI spans as `<ai>…</ai>` | `notes/mod.rs` `mirror_dir`, `write_mirror`, `to_markdown` |
 | Commands | `commands.rs`, section "Notes" at the end (see below) |
@@ -199,7 +200,8 @@ in the same place had before, which is what lets a body written without ids (any
 one with them and change nothing. `new_pid` is the clock's nanoseconds and an atomic counter in base 36, no new
 crate.
 
-- `save_note` stores `assign_pids_from(body, old_body, new_pid)`. `get_note` gives a body that lacks ids some and
+- `save_note` stores `assign_pids_from(body, old_body, new_pid)` (and keeps `edited` versions of changed model text:
+  "Version history" below). `get_note` gives a body that lacks ids some and
   **stores that silently**: no `updated_at`, no event, no markdown rewrite. A conversation made into a note has
   none until it is opened.
 - `to_plain`, `to_markdown`, previews, ratings and everything the model is shown ignore the attribute. A note's
@@ -213,9 +215,62 @@ crate.
 Neither is part of the body, neither changes the note's `updated_at`, both go with the note (cascade) and ride in
 its bin snapshot (`attach_extras`, taken off again by `restore_note`; an entry from before them restores as it
 did). A version's `html` is the inside of the paragraph and is cut to the subset on the way in
-(`sanitise_inner`), because it is put back into the page. Only `original` is written today; `ai` and `edited` are
-allowed by the table for a later history panel. Nothing yet lists a paragraph's history: the page reads the
-latest `original` of each id when it opens (`list_note_versions`) and keeps it up to date as it writes.
+(`sanitise_inner`), because it is put back into the page. All three kinds are written; what they mean and when is
+"Version history" below. The page reads the latest `original` of each id when it opens (`list_note_versions`) and
+keeps it up to date as it writes (that is what Revert to my version puts back); the History window reads them all.
+
+## Version history
+
+Every stage of a paragraph the model has touched is a row of `note_versions`, so each can be read and put back
+([[invariants]] #11). Three kinds, in the order they happen:
+
+| Kind | What it holds | Written by |
+|---|---|---|
+| `original` | the person's paragraph just before the model's words went over it | the page, before the change, and the change is not made if this fails (`apply_polished`, `apply_instructed`) |
+| `ai` | what the model wrote into the paragraph: its inner html right after the change, yellow included | the page, right after the change; a failure is a notice ("could not be kept in the history"), and the change stands, because the `original` is the safety net |
+| `edited` | the paragraph after the person changed model text that was **still pending** (yellow) | `save_note`, below; and a Restore, for what it replaces |
+
+- **`edited` in `save_note`.** When a save changes a paragraph whose *stored* content held `span.ai`, the new content
+  of that paragraph is kept as an `edited` row, in the same transaction as the save. `notes::versions::edited_paragraphs
+  (old_body, new_body)` finds them: ids present in both bodies, the old block holding yellow, the normalised inner
+  html different (an id or a run of spaces is not a change). Typing inside the yellow counts; unwrapping it (Merge
+  changes, Accept changes) counts, because the accepted wording is a stage; putting the original back counts unless
+  it is already a row (below). A paragraph with no yellow, a deleted or new one, and one emptied of words (what a
+  half-typed replacement looks like for a moment) do not. A page with no `class="ai"` in the stored body skips all
+  of it before parsing anything.
+- **Debounce.** The editor saves every second or so while someone types, and the history is not a keystroke log: if the
+  paragraph's *latest* row of any kind is an `edited` one younger than 60 seconds (`EDITED_DEBOUNCE_SECS`), the row's
+  `html` and `created_at` are rewritten instead of adding a row. An `original` or `ai` row is never rewritten, and a row
+  a Restore made is not folded into (the paragraph is plain by then, so no later save of it is a candidate).
+- **Cap.** After an insert, an `edited` row beyond the 50 newest of that paragraph (`EDITED_KEEP`) is deleted, oldest
+  first. `original` and `ai` rows are never deleted, by this or by anything but the note's own deletion.
+- **Not twice.** Content a paragraph already has a row of (any kind, exact html) is not recorded again: going back to
+  the original, or typing back to what the model wrote, steps into history that is there. It is also what keeps a
+  Restore, which writes the text it puts in as a row first, from being folded into the row of what it replaced.
+- None of this changes when `updated_at` moves: that is still "the title or the body changed".
+
+### The History window
+
+The toolbar's **History** button (plain, next to the accent-filled Editor one; `notes/history.rs`, logic in
+`shared/history.rs`) opens a `Sheet` of cards, one per paragraph that has versions, in page order. A card's head is the
+paragraph's current words (two lines); its rows are the versions newest first: a label by kind ("Your words before the AI",
+"AI rewrite", "Your edit of the AI text"), the time, the words (clipped to three lines with Show more when long) and
+**Restore**. A row that says what the page says now is marked **Current** and has no button (compared as words, so a
+paragraph that was merged still matches its `ai` row). Below the cards, **No longer on the page** holds the versions of ids
+the page no longer has (a deleted paragraph; a split or joined one takes its id with it), most recently touched first.
+The window reads `list_note_versions`, and the page's paragraphs, when it opens and after every restore (after
+`Ed::flush` if the note is on screen, from the stored body if not).
+
+- **Restore** (`history.rs` `restore`, plan in `shared::history::restore_plan`): flush; find the paragraph by id; keep
+  what it holds now as an `edited` row (unless a row already has exactly that, or it says nothing); keep the chosen
+  words, without their yellow, as an `edited` row (same exemptions); and only then replace the paragraph's content with
+  those words as **plain text, not yellow**: it is text the person chose. So a restore can itself be undone from the same
+  window, and nothing changes if the rows cannot be written. Then `touch` and `flush` on the live editor, or `save` of a
+  detached copy of the stored body (the same two paths as the chat's Edit mode). A paragraph whose id is gone from the
+  page by then changes nothing and says so. A version under **No longer on the page** is appended as a new paragraph at
+  the end of the page (a page that is one empty paragraph is replaced by it); it has a new id, and no history of its own.
+- The Editor menu's run and the chat's Edit mode both write the `ai` row after the change (`apply_polished`,
+  `apply_instructed`).
 
 ## The Editor menu (replaces the Editor and Simplify windows)
 
@@ -238,7 +293,8 @@ and **Stop**.
 - **Applying a reply** (`apply_polished`), in this order, and [[invariants]] #11 depends on it: flush; find the
   block by its id and check its text still equals what was sent (the writer may have edited it: skip); keep its
   inner html with `add_note_version(note, pid, "original", html)` and **change nothing if that fails**; find the
-  block again; replace its content with `<span class="ai">escaped text</span>`; add the comment, if there is one
+  block again; replace its content with `<span class="ai">escaped text</span>`; keep that as an `ai` version
+  (`add_note_version(note, pid, "ai", html)`: a failure is a notice, and the rewrite stands); add the comment, if there is one
   (`add_note_comment`); mark the editor dirty so the usual autosave writes it. A paragraph with only **Editor
   notes** ticked is not changed, only commented. Ctrl+Z may not take a rewrite back (the page is changed from
   outside the browser's editing commands): the kept original is the safety net.
@@ -275,7 +331,8 @@ turn**: it is not journaled, not sent to the chat model and not in the transcrip
 untouched. The model is asked once with the whole page (`note_instruct`); each change it proposes (a phrase,
 checked word for word like every other, [[invariants]] #11, #24) replaces the phrase **inside its paragraph as
 yellow ink** (`<span class="ai">`), and the paragraph as the person had it is kept first as an `original` version,
-**once per paragraph per instruction**. A paragraph whose original could not be kept is not changed. A notice says
+**once per paragraph per instruction**, and the paragraph as it reads after its changes is kept as an `ai` version.
+A paragraph whose original could not be kept is not changed. A notice says
 how many changes went in.
 
 - **Which page:** `Shell::open_note`. With none open the mode can still be chosen but Send is disabled and the line
@@ -341,13 +398,18 @@ term is a definition, not an idea: it has no evidence and is not on the map.
 `notes/mod.rs` has about 60 unit tests (the sanitiser has most of them, the tracked change and the paragraph ids
 included: missing, duplicate, invalid, kept, a blockquote's, a hostile id, a generator that repeats itself). The
 submodules have their own: `text.rs`, `reading.rs`, `styles.rs`, `edits.rs`, `polish.rs` (messy replies for the
-parser and each rejection rule), `rating.rs`, `terms.rs`. `store/notes.rs` tests rating selection, reading queries,
+parser and each rejection rule), `rating.rs`, `terms.rs`, `versions.rs` (which paragraphs a save changed: untouched,
+typed in, unwrapped, no model text, deleted, emptied, several). `store/notes.rs` tests rating selection, reading queries,
 the bin round trip, ids kept across saves, versions and comments (round trip, validation, cascade, the bin, a
-restore under a new id, a conversation's notes). `store/mod.rs` tests coined terms (accept, duplicates, re-read,
+restore under a new id, a conversation's notes), and the history rows `save_note` writes (when, the 60-second debounce,
+the cap of 50 and that `original` and `ai` survive it, per paragraph, content already kept, a restore not folded into
+what it replaced, `updated_at`). `store/mod.rs` tests coined terms (accept, duplicates, re-read,
 archive, bin, folders) and `store/schema.rs` the migration of the new columns and of `note_versions` and
 `note_comments`. `commands.rs` `chat_notes_tests` covers attaching, limits, re-reading and clearing.
 `ui/src/shared/notes.rs` and `ui/src/shared/polish.rs` (the tasks, which paragraphs a run takes, the selection's
-scope, ids, a run's tally, the chat's changes by paragraph) have their own.
+scope, ids, a run's tally, the chat's changes by paragraph) have their own, and `ui/src/shared/history.rs` (versions
+grouped by paragraph in page order, the "No longer on the page" split, which row is Current, plain text of a version,
+a restore's plan).
 
 ## Read next
 

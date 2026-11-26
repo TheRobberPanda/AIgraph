@@ -13,6 +13,7 @@ pub mod forks;
 pub mod graph;
 pub mod helper;
 pub mod hierarchy;
+pub mod history;
 pub mod hooks;
 pub mod i18n;
 mod i18n_table;

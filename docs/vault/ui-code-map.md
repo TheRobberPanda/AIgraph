@@ -127,6 +127,12 @@ Making and asking:
   - `notes/comments.rs` — `CommentLayer`: the editor's notes as an overlay beside the page (icon in the right gutter,
     notes opening under the paragraph and pushing the text down, Dismiss), plus the `<style>` rules keyed by
     paragraph id that make the room and mark a paragraph with a request out. `relayout` reads positions back.
+  - `notes/history.rs` — `HistoryButton` (the plain toolbar button, `IconClock`, beside the Editor one) and the
+    History `Sheet` it opens (`HistorySheet`, `CardView`, `VersionView`): a card per paragraph with versions, newest
+    first, and "No longer on the page". `read_page`/`read` load the page's paragraphs (live editor after `Ed::flush`, else
+    the stored body via `detached`) and `list_note_versions`; `restore` keeps what it replaces and what it puts in as
+    `edited` rows, then replaces the paragraph with plain words (or appends a gone one) and saves, on the live editor
+    or the stored body. Logic is in `shared/history.rs`.
 - `note_reading.rs` — `NoteReading`, the "Reading" sheet: what one or several notes seem to describe, and its questions.
   Hosts say what "Add to page" and "Answer in chat" do (`on_insert`, `on_chat`).
 - `make.rs` — make something out of a folder: the composer behind the Outputs place's "Create new" book, with a Back
@@ -209,6 +215,9 @@ Data and logic, no drawing (except pure text helpers).
   paragraphs a run takes: `p` blocks of 3 words or more, inside the selection, not wholly yellow), `selection_scope`,
   `neighbours`, `fix_pids` (paragraph ids, same rule as the backend's `assign_pids`), `Tally`/`Outcome` for a run's
   notice, `rows_by_para` for the chat's Edit mode, `POLISH_PARALLEL`, `PID_ATTR`. Tested.
+- `history.rs` — the History window's logic: `group` (versions by paragraph, newest first, in page order, with the
+  paragraphs that left the page set apart; which row is `current`), `plain` (a version's words), `unwrap_spans`,
+  `restore_plan` (what a Restore keeps first and what it puts in), `Kind`, `Row`, `Card`, `History`. Tested.
 - `notice.rs` — short warnings the app raises; intake notices. Was `notice.ts`, `intake.ts`.
 - `recall.rs` — recall markers pulled out of a reply.
 - `similarity.rs` — repeated thinking.
@@ -226,6 +235,6 @@ Data and logic, no drawing (except pure text helpers).
 
 ## Tests in `ui/`
 
-`graph.rs` (23), `hierarchy.rs` in shared (16), `models.rs` (6), `review.rs` (7), `notes.rs` in shared (37), `polish.rs` in shared (16), `small.rs` (1), `recall.rs` (7), `helper.rs`
+`graph.rs` (23), `hierarchy.rs` in shared (16), `models.rs` (6), `review.rs` (7), `notes.rs` in shared (37), `polish.rs` in shared (16), `history.rs` in shared (10), `small.rs` (1), `recall.rs` (7), `helper.rs`
 (7), `voice.rs` (4), `markdown.rs` (3), `format.rs` (3), `forks.rs` (3), `similarity.rs` (3),
 `notes_list.rs` (7), `lists.rs` (5), `note_convs.rs` in shared (6), `live_read.rs` (3), and a few more. Run `cargo test --manifest-path ui/Cargo.toml`.

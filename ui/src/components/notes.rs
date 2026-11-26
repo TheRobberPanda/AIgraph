@@ -19,6 +19,10 @@
 //!
 //! Every block has a stable id (`data-pid`), which the backend gives it on save
 //! and which versions and the editor's notes (`notes/comments.rs`) are tied to.
+//! The History window (`notes/history.rs`) lists a paragraph's versions: the
+//! `original` kept before a rewrite, the `ai` rewrite itself (kept by whichever
+//! of the two writes it, right after it is in the page) and the `edited` stages
+//! the backend keeps when the writer changes model text still in yellow.
 //!
 //! The list of notes is `notes_list.rs`, a place of its own: the editor shows
 //! whichever note `open_note` names, and anything that can pick a note sets it.
@@ -36,6 +40,7 @@
 
 mod comments;
 mod editor_menu;
+mod history;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -66,6 +71,7 @@ use crate::shared::polish::{self, BlockInfo, PID_ATTR};
 
 use comments::{CommentLayer, Spot};
 use editor_menu::EditorMenu;
+use history::HistoryButton;
 
 /// How long after the last keystroke the note is written.
 const AUTOSAVE_MS: i32 = 800;
@@ -976,6 +982,7 @@ fn Editor(
                     {move || t("notes_style_quote")}
                 </button>
                 <span class="nt-tool-grow"></span>
+                <HistoryButton ed=ed />
                 <EditorMenu ed=ed />
             </div>
 
@@ -1690,6 +1697,7 @@ async fn apply_instructed(
                 o.insert(pid.clone(), original.clone());
             });
         }
+        let before = done;
         for row in &para_rows {
             if put_in_ink(&block, row) {
                 done += 1;
@@ -1699,6 +1707,11 @@ async fn apply_instructed(
         }
         // Adjacent pieces of text, left by cutting, are one again.
         block.normalize();
+        // What the paragraph says now is the model's stage of it. A history that
+        // cannot be written to does not undo the change: the original is kept.
+        if done > before && add_note_version(id, &pid, "ai", &canonical_html(&block.inner_html())).await.is_err() {
+            notify(t("notes_hist_ai_unsaved"));
+        }
     }
     (done, skipped)
 }

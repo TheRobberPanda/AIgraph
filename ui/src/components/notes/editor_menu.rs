@@ -18,8 +18,9 @@
 //! so it is done in a fixed order (invariant 11 in the vault): find the paragraph by its
 //! id and check it still says what the model was shown; keep its words as an
 //! `original` version, and stop there if that fails; then replace its content
-//! with the reply as one `<span class="ai">`. A note, if there is one, is added
-//! beside it. Undo (Ctrl+Z) may not take a rewrite back, since the page is changed
+//! with the reply as one `<span class="ai">`, which is then kept in turn as an
+//! `ai` version (History shows the three stages of a paragraph). A note, if there
+//! is one, is added beside it. Undo (Ctrl+Z) may not take a rewrite back, since the page is changed
 //! from outside the browser's editing commands; the kept original is what
 //! brings it back (right-click the yellow words, Revert to my version).
 
@@ -396,9 +397,16 @@ async fn apply_polished(ed: Ed, job: &Job, reply: Polished) -> Outcome {
             o.insert(job.pid.clone(), original);
         });
         rewrote = true;
+        // What the paragraph says now is the editor's stage of it. Kept after the
+        // page is changed, and a failure to keep it does not undo the rewrite: the
+        // original is what makes that safe.
+        let rewritten = canonical_html(&block.inner_html());
         // Marked changed, so the usual autosave stores it.
         ed.touch();
         ed.reposition();
+        if add_note_version(ed.id, &job.pid, "ai", &rewritten).await.is_err() {
+            notify(t("notes_hist_ai_unsaved"));
+        }
     }
     let mut commented = false;
     if !reply.comment.is_empty() && add_note_comment(ed.id, &job.pid, &reply.comment).await.is_ok() {

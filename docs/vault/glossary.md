@@ -88,8 +88,10 @@ words, the UI word is what the person sees and the code word is in parentheses.
   own (Merge changes, or Accept changes on a right-click).
 - **Paragraph id (`pid`)** — the `data-pid` every block of a note carries (`notes::assign_pids`). Versions and
   editor's notes are tied to it.
-- **Version** — what a paragraph said before the model's words went over it (`note_versions`, kind `original`);
-  **Revert to my version** puts it back.
+- **Version** — one kept stage of a paragraph (`note_versions`): `original` (what it said before the model's words went
+  over it), `ai` (what the model wrote into it) or `edited` (after the person changed model text still in yellow).
+  **Revert to my version** puts the latest `original` back; the **History** window lists every version and has
+  **Restore** for each ([[notes-subsystem]], "Version history").
 - **Editor note** — a comment the editor left on a paragraph (`note_comments`, the Editor menu's "Editor notes" task).
 - **Quality / rating** — a 0..1 score and one sentence for a note (`notes.quality`,
   `quality_why`), made by `rate_note` / `rate_notes` (no screen offers them now: the backend commands and

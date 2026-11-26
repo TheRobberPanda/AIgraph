@@ -34,7 +34,9 @@
 //! [`rating`] (how good a note is) and [`terms`] (names for recurring ideas).
 //! [`text`] is what they share. None of them stores anything or writes into a
 //! note; a reply is only ever shown for the person to accept, or checked and
-//! handed to the page, which keeps the original before it writes.
+//! handed to the page, which keeps the original before it writes. [`versions`] is
+//! no prompt: it says which paragraphs a save changed while they held the model's
+//! words, so that the store can keep each stage of them.
 
 pub mod edits;
 pub mod polish;
@@ -43,6 +45,7 @@ pub mod reading;
 pub mod styles;
 pub mod terms;
 pub mod text;
+pub mod versions;
 
 use std::path::Path;
 
