@@ -18,8 +18,9 @@ What you need, the commands, what passes, what looks like a failure but is not, 
 
 | Task | Command | What it does |
 |---|---|---|
-| Run the app (dev) | `npm run tauri dev` or `start.bat` on Windows | Runs `build:ui` first. `start.bat` sets `VITE_BUILD_TAG=rust` (the "rust" tag bottom-right) |
-| Build the interface only | `npm run build:ui` | `cargo build` for `ui/` to WASM (release), then `wasm-bindgen --target web` into `src/wasm/` |
+| Run the app (dev) | `npm run tauri dev` or `start.bat` on Windows | Runs `dev`, which runs `build:ui:dev` first (quick dev-profile WASM, seconds when incremental). `start.bat` sets `VITE_BUILD_TAG=rust` (the "rust" tag bottom-right) |
+| Build the interface only (release) | `npm run build:ui` | `cargo build --release` for `ui/` to WASM (fat LTO, minutes), then `wasm-bindgen --target web` into `src/wasm/`. Used by `npm run build`, not by dev |
+| Build the interface only (dev) | `npm run build:ui:dev` | Same, with the `[profile.dev]` of `ui/Cargo.toml` (`opt-level = 1`, no LTO). Name section stripped: with it the WASM is 100 MB, without it about 19 MB |
 | Look at the UI in a browser | `npm run dev`, open `http://localhost:1420` | Vite plus the mock backend (`src/dev-mock.ts`) |
 | Full frontend build | `npm run build` | `build:ui`, `tsc --noEmit`, `vite build` |
 | Check the interface | `cargo check --manifest-path ui/Cargo.toml --target wasm32-unknown-unknown` | No warnings from your file |
@@ -36,8 +37,10 @@ running, makes the next start fail with "Port 1420 is already in use".
 
 ## What looks like a failure but is not
 
-- "Waiting for your frontend dev server to start on http://localhost:1420/" repeating for minutes: the first
-  release build of `ui/` is running. Wait.
+- "Waiting for your frontend dev server to start on http://localhost:1420/" repeating: `build:ui:dev` is still
+  compiling `ui/`. Vite, and so the port, only start after it ends. The first build in a fresh `ui/target` takes
+  a few minutes; later ones take seconds. (Dev used to run the release build, fat LTO, and sat here for many
+  minutes on every UI change; do not point `dev` back at `build:ui`.)
 - The first build after a profile change is slow. Dev builds optimise dependencies (`[profile.dev.package."*"]
   opt-level = 3`); release uses fat LTO and `opt-level = "z"` for the WASM.
 - "Access is denied … aigraph.exe" from `cargo test`: the dev app is running and holds the binary. Close it, or

@@ -143,7 +143,8 @@ Command names, arguments and return shapes are a contract with `ui/src/shared/`
 Needs: Rust with the `wasm32-unknown-unknown` target, `wasm-bindgen-cli`
 0.2.130, Node.
 
-- Dev: `npm run tauri dev` (Windows: `start.bat`). Runs `build:ui` first.
+- Dev: `npm run tauri dev` (Windows: `start.bat`). Runs `build:ui:dev` first (dev
+  profile, quick). `build:ui` is the release build, used by `npm run build` only.
 - UI only, in a browser: `npm run dev`, open `http://localhost:1420`.
   `src/dev-mock.ts` answers backend commands there; add a command to it when a
   screen needs one. This is the quick way to look at a UI change.
@@ -156,7 +157,8 @@ Needs: Rust with the `wasm32-unknown-unknown` target, `wasm-bindgen-cli`
 Things that look like failures and are not:
 
 - **"Waiting for your frontend dev server to start on http://localhost:1420/"**
-  repeating for minutes: the first release build of `ui/` is running. Wait.
+  repeating: `build:ui:dev` is still compiling `ui/`; Vite starts after it. First
+  build in a fresh `ui/target` takes a few minutes, later ones seconds.
 - **First build after a profile change is slow.** Dev builds optimise all
   dependencies (`[profile.dev.package."*"] opt-level = 3`); release uses fat LTO.
 - **Port 1420 is fixed** (`strictPort`). A second dev app, or a browser preview

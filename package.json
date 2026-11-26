@@ -6,7 +6,8 @@
   "type": "module",
   "scripts": {
     "build:ui": "cargo build --manifest-path ui/Cargo.toml --target wasm32-unknown-unknown --release && wasm-bindgen --target web --remove-name-section --out-dir src/wasm ui/target/wasm32-unknown-unknown/release/aigraph_ui.wasm",
-    "dev": "npm run build:ui && vite",
+    "build:ui:dev": "cargo build --manifest-path ui/Cargo.toml --target wasm32-unknown-unknown && wasm-bindgen --target web --remove-name-section --remove-producers-section --out-dir src/wasm ui/target/wasm32-unknown-unknown/debug/aigraph_ui.wasm",
+    "dev": "npm run build:ui:dev && vite",
     "build": "npm run build:ui && tsc --noEmit && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
