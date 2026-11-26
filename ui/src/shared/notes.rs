@@ -632,6 +632,26 @@ pub fn row_name(row: &NoteRow, untitled: &str) -> String {
     untitled.to_string()
 }
 
+/// The words under a row's name: the opening of its note on one line, less
+/// whatever the name has already said. An untitled note is named by its own
+/// first words, and showing them twice would waste the line. A conversation
+/// with no note has nothing to preview.
+pub fn row_preview(row: &NoteRow, name: &str) -> String {
+    let Some(note) = &row.note else { return String::new() };
+    let text = note.preview.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cut = name.ends_with('…');
+    let said = name.trim_end_matches('…').trim_end();
+    let rest = match text.strip_prefix(said) {
+        // A clipped name can end mid-word; the rest of that word goes with it.
+        Some(r) if !said.is_empty() && cut => r.trim_start_matches(char::is_alphanumeric),
+        // Otherwise the name only counts as said when it ends where a word does,
+        // so "A" does not eat the front of "Apple".
+        Some(r) if !said.is_empty() && !r.starts_with(char::is_alphanumeric) => r,
+        _ => text.as_str(),
+    };
+    rest.trim_start_matches(|c: char| c.is_whitespace() || ":–—-".contains(c)).to_string()
+}
+
 /// The notes, each with the conversation it came from when `sessions` has it,
 /// then every conversation that has no note. `notes` must hold both the live
 /// and the set-aside ones, or a set-aside note's conversation would turn up a
@@ -1277,6 +1297,28 @@ mod tests {
         assert_eq!(row_name(&bare, "Untitled note"), "Untitled note");
         let opening = NoteRow { note: Some(summary("", "A line from the page")), session: None };
         assert_eq!(row_name(&opening, "Untitled note"), "A line from the page");
+    }
+
+    #[test]
+    fn a_preview_is_the_note_less_what_its_name_said() {
+        let row = |title: &str, preview: &str| NoteRow { note: Some(summary(title, preview)), session: None };
+        // A title the page does not repeat leaves the page whole, on one line.
+        assert_eq!(row_preview(&row("On rest", "Rest is\n part of work"), "On rest"), "Rest is part of work");
+        // An untitled note is named by its opening; the preview carries on from there.
+        let long = "I keep thinking that rest is part of the work, not a break from it";
+        assert_eq!(
+            row_preview(&row("", long), "I keep thinking that rest is part of the…"),
+            "work, not a break from it"
+        );
+        // A name cut mid-word takes the rest of that word with it.
+        assert_eq!(row_preview(&row("", "Thinking about rest"), "Thinkin…"), "about rest");
+        // A name is only said where a word ends: "A" does not eat "Apple".
+        assert_eq!(row_preview(&row("A", "Apple pie"), "A"), "Apple pie");
+        // A title repeated as the page's first line, with a dash after it.
+        assert_eq!(row_preview(&row("Habits", "Habits — small, daily"), "Habits"), "small, daily");
+        // No note, nothing to preview.
+        let chat_only = NoteRow { note: None, session: Some(SessionSummary::default()) };
+        assert_eq!(row_preview(&chat_only, "Habits"), "");
     }
 
     #[test]

@@ -42,7 +42,9 @@ Conversation and reading:
 - `notes_list.rs` — the Notes list place (`Place::NoteList`): every note in the folder, the conversations among them
   (a note made from a conversation is a chat row carrying its marks). Sort rules (age, ideas, quality), search,
   sections, rating (`rate_notes`, the star `rail-strong`), "what is all this about?" (`NoteReading`). Was
-  `conversations_rail.rs`, itself `ConversationsRail.tsx`.
+  `conversations_rail.rs`, itself `ConversationsRail.tsx`. Each row shows two lines of its note under the name
+  (`rail-preview`, text from `shared::notes::row_preview`: `NoteSummary.preview` less what the name already said).
+  The span is always drawn, empty or not, at a fixed height: `WindowedList` sizes every row from the first.
 - `deep.rs` — a conversation's file and an idea's file. Was `Deep.tsx`. `IdeaFile` wraps `IdeaFileBody` (the
   extracted idea's page) and `MainIdeaFile` (a main idea's page: claim, made by, rating, sparks, part of), and opens
   linked ideas in place with a Back trail.

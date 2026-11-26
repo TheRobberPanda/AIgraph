@@ -68,7 +68,7 @@ use crate::shared::labels::label_color;
 use crate::shared::notes::{
     archive_note, create_note, delete_note, find_rows, is_continued, is_strong, is_unread, join_rows,
     list_notes, mark_fresh, newest_note_ids, quality_tip, rate_notes, recent_rows, rename_note,
-    row_haystack, row_name, rows_in_view, sections as split_sections, sort_rows, sync_session_notes,
+    row_haystack, row_name, row_preview, rows_in_view, sections as split_sections, sort_rows, sync_session_notes,
     Metric, NoteRow, Sections, NOTES_CHANGED, READING_NOTES,
 };
 use crate::shared::notice::{notify, warn};
@@ -1087,6 +1087,7 @@ pub fn NotesList(
         let (note_id, session_id) = (r.note_id(), r.session_id());
         let is_chat = r.is_chat();
         let name = row_name(&r, &untitled(&r));
+        let preview = row_preview(&r, &name);
         if doomed.with(|d| d.contains(&key)) {
             return view! {
                 <DeletedNotice
@@ -1416,6 +1417,9 @@ pub fn NotesList(
                                         }
                                     })}
                                 </span>
+                                // Always drawn, even empty: the windowed list
+                                // counts on every row being the same height.
+                                <span class="rail-preview">{preview.clone()}</span>
                                 <span class="rail-meta">{meta}</span>
                             </button>
                         }

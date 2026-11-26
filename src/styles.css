@@ -1264,6 +1264,21 @@ input, textarea {
 .rail-section-head.static,
 .rail-section-head:disabled { cursor: default; }
 .rail-section-head svg { width: 0.7rem; height: 0.7rem; }
+/* Two lines of the note under its name. The height is fixed, short notes
+   included, because the windowed list sizes every row from the first. */
+.rail-preview {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  height: 2.7em;
+  margin-top: 0.05rem;
+  overflow: hidden;
+  font-size: 0.7rem;
+  line-height: 1.35;
+  color: var(--muted);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .rail-meta {
   display: block;
   margin-top: 0.1rem;
