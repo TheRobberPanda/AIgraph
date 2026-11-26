@@ -16,7 +16,7 @@ Stage invariant: no lock-in. Markdown copies of the person's material sit beside
 |---|---|
 | `Store` type, all queries, all row structs (`SessionSummary`, `StoredIdea`, `ConversationView`, `IdeaView`, `Graph`, `Diagnostics`, `Definition`, `MakeOutputRow`, …) | `src-tauri/src/store/mod.rs` (about 7,200 lines; search by symbol) |
 | Schema, migrations, sync tracking triggers | `src-tauri/src/store/schema.rs` |
-| Notes rows: list, get, save, rename, move, archive, trash, conversation → note, and the reading and rating queries (`note_texts`, `recent_note_texts`, `rate_candidates`, `set_note_quality`, `note_summaries`) | `src-tauri/src/store/notes.rs` (what a body may contain is `crate::notes`) |
+| Notes rows: list, get, save, rename, move, archive, trash, conversation → note, and the reading and rating queries (`note_texts`, `recent_note_texts`, `rate_candidates`, `set_note_quality`, `note_summaries`); a paragraph's versions and comments (`add_note_version`, `list_note_versions`, `add_note_comment`, `list_note_comments`, `delete_note_comment`) and how they ride in the bin (`attach_extras`, `restore_note`) | `src-tauri/src/store/notes.rs` (what a body may contain is `crate::notes`) |
 | Definitions (found in conversations, and coined from notes): `replace_definitions`, `definitions_where`, `accept_term` | `src-tauri/src/store/mod.rs` |
 | Main ideas and their links: `create_main_idea`, `link_ideas`, `unlink_ideas`, `groupable`, `ideas_to_rate`, `set_idea_quality` | `src-tauri/src/store/hierarchy.rs` (tests: `store/hierarchy/tests.rs`) |
 | `AppState.store` (a `tokio::sync::Mutex<Store>`) | `src-tauri/src/commands.rs` |
@@ -28,7 +28,9 @@ Stage invariant: no lock-in. Markdown copies of the person's material sit beside
 
 The schema is additive. Three layers, each doing something different:
 
-1. The main `CREATE TABLE IF NOT EXISTS` block in `schema.rs` creates everything for a new database.
+1. The main `CREATE TABLE IF NOT EXISTS` block in `schema.rs` creates everything for a new database, and is
+   run on every open (`Store::init`), so a table added to it (`note_versions`, `note_comments`) also appears in an
+   older database with no rebuild.
 2. `migrate()` (around line 417) runs on **every** open. It repeats the `CREATE TABLE IF NOT EXISTS`
    for tables added later, so an older database gains them without a rebuild. It probes columns
    with `pragma_table_info`, renames with a check, and rebuilds only with `PRAGMA foreign_keys=OFF`.
@@ -90,7 +92,7 @@ Ideas and evidence:
 
 Outputs and notes:
 - `make_outputs`: documents made from folders; archive flag.
-- `notes`: the notebook. `id`, `folder_id`, `title`, `body` (sanitised HTML subset), `source_session_id`
+- `notes`: the notebook. `id`, `folder_id`, `title`, `body` (sanitised HTML subset, every block with a `data-pid`), `source_session_id`
   (unique, cleared when the conversation is binned), `quality` (0..1, null until rated), `quality_why`,
   `quality_rated_at` (the note's `updated_at` when the rating was made: later `updated_at` means
   edited since), `archived`. See [[notes-subsystem]].
@@ -102,10 +104,23 @@ Outputs and notes:
   conversation with no rows (every one filed before this) reads as `["chat"]`. Not synced. A conversation restored from
   the bin has lost its rows and so reads as `["chat"]`. Read by `Store::session_modes` and, in bulk, by a left join in
   `note_conversations` and `list_sessions`. See [[note-conversations]].
+- `note_versions`: `id`, `note_id` (`ON DELETE CASCADE`), `pid`, `kind` (`CHECK` in `original`, `ai`, `edited`),
+  `html`, `created_at`; index on `(note_id, pid)`. What a paragraph said before the model's words went over it:
+  `pid` is the paragraph's stable id (`data-pid` in the note's body, `notes::assign_pids`), not a row of anything
+  (a paragraph is not a table), and `html` is the inside of the paragraph in the body's subset
+  (`notes::sanitise_inner`). Only `original` is written today; `ai` and `edited` are room for a history panel. A row
+  is never deleted by the app except with its note. Not synced, not an edit of the note (`updated_at` stays).
+  See [[notes-subsystem]] and [[invariants]] #11.
+- `note_comments`: `id`, `note_id` (`ON DELETE CASCADE`), `pid`, `text`, `created_at`; index on `(note_id, pid)`.
+  An editor's note on a paragraph, shown beside it and never part of the body. Not synced.
 - `trash`: the bin. Restorable until purged (`restore_trash_item`, `purge_trash_item`). `kind` is one of
   `session`, `idea`, `make_output`, `note`; a conversation's notes ride inside its own snapshot rather
   than as entries of their own. A note's snapshot is `SELECT * FROM notes`, so a column added later
-  comes back with it, and an older snapshot restores into a newer table by column name. An idea's
+  comes back with it, and an older snapshot restores into a newer table by column name. The note's
+  `note_versions` and `note_comments` rows ride **inside the note's row** of the snapshot as `versions` and
+  `comments` (arrays of rows; `attach_extras`, from `trash_note` and `trash_session`), and `restore_note` takes those
+  two keys off before inserting the note and inserts the rows under the note's new id (an entry from before them has
+  neither key and restores as it did). An idea's
   snapshot is `SELECT * FROM ideas` plus its quotes, positions, revisions, relations and (new)
   `idea_links` (`child_id`, `parent_id`, `made_by`, `created_at`, no `uid`). A binned main idea is a
   bin entry of kind `idea` with `detail = 'main idea'`.

@@ -111,9 +111,22 @@ Making and asking:
 - `books.rs` — the Outputs place: `Outputs` (the three rooms: the shelf, the composer `Make`, one output's page
   `OutputFile`, with Back to the shelf; right-click a book for Rename, Re-try, Archive, Delete) and `BookShelf` (the
   grid of books, "Create new" first).
-- `notes.rs` — the editor `NoteEditor` (the Notes place; contenteditable page, selection menu, Continue, the
-  toolbar's Editor window `EditorSheet` (also the Simplify window, `simplify = true`, with `simplify_page` making one `note_simplify` call per paragraph) and the tracked-change menu `ChangeMenu`; `instruct_note` is how the chat's Edit mode puts changes into the open note, live editor or stored body) and `Notes`, the
+- `notes.rs` — the editor `NoteEditor` (the Notes place; contenteditable page, selection menu, Continue,
+  **Merge changes** in the head, the right-click menu on yellow words (`AiMenu`: Accept changes, Revert
+  to my version), paragraph ids in the live page (`ensure_pids`, `block_by_pid`), and the tracked-change menu
+  `ChangeMenu` for pages that still hold one; `instruct_note` is how the chat's Edit mode puts yellow changes
+  into the open note, live editor or stored body, via `apply_instructed`) and `Notes`, the
   Simple layout's page that sets the list (passed in as children) beside it. Which note shows is `Shell::open_note`.
+  Its two submodules are in `ui/src/components/notes/` (they see `Ed`, the editor's shared handles, which is private
+  to `notes.rs`):
+  - `notes/editor_menu.rs` — `EditorMenu`: the accent-filled toolbar button, its panel (`EditorPanel`: scope line,
+    four ticks remembered as `editor-tasks`, Rewrite / progress and Stop), and the run (`start_rewrite`,
+    `run_rewrite`, `polish_one`, `apply_polished`): `POLISH_PARALLEL` requests in flight, each reply applied as it
+    comes after the paragraph's `original` version is kept. The Editor and Simplify windows (`EditorSheet`,
+    `simplify_page`) are gone.
+  - `notes/comments.rs` — `CommentLayer`: the editor's notes as an overlay beside the page (icon in the right gutter,
+    notes opening under the paragraph and pushing the text down, Dismiss), plus the `<style>` rules keyed by
+    paragraph id that make the room and mark a paragraph with a request out. `relayout` reads positions back.
 - `note_reading.rs` — `NoteReading`, the "Reading" sheet: what one or several notes seem to describe, and its questions.
   Hosts say what "Add to page" and "Answer in chat" do (`on_insert`, `on_chat`).
 - `make.rs` — make something out of a folder: the composer behind the Outputs place's "Create new" book, with a Back
@@ -182,13 +195,20 @@ Data and logic, no drawing (except pure text helpers).
 - `notes.rs` — note types and one wrapper per notes command; how the Notes list joins notes to conversations
   (`NoteRow`, `join_rows`), orders (`sort_rows`, `Metric`), searches and sections them; AI paragraph html;
   `NOTES_CHANGED`, `NOTE_CHANGED` and `CHAT_NOTES_CHANGED` (the chat chip). The model's help lives here too, as
-  types, wrappers and pure logic: `Probe`, `StyleHint` → `style_rows`, `TermProposal` → `note_titles`,
-  `set_chat_notes` / `chat_notes`. `is_strong`, `quality_score` and `quality_tip` stay for the ideas' ratings (a note's
-  rating has no UI: no `Metric::Quality`, no `rate_notes` wrapper).
+  types, wrappers and pure logic: `Probe`, `TermProposal` → `note_titles`, `set_chat_notes` / `chat_notes`.
+  `is_strong`, `quality_score` and `quality_tip` stay for the ideas' ratings (a note's rating has no UI: no
+  `Metric::Quality`, no `rate_notes` wrapper). The Editor menu's commands are here too (`note_polish`, `add_note_version`, `list_note_versions`, `add_note_comment`,
+  `list_note_comments`, `delete_note_comment`, with `Polished`, `NoteVersion`, `NoteComment`), and for the chat's Edit
+  mode `note_instruct`, `EditHint`, `EditRow`, `edit_rows`, `PageBlock`. The wrappers for `note_edits`,
+  `note_simplify` and `note_styles` and the style rows (`StyleHint`, `StyleRole`, `StyleRow`, `style_rows`) are gone.
 - `helper.rs` — Bubik's data layer: what he knows, what an action does, how a reply is read. Prompt text in
   `prompts/self.txt`.
 - `talks.rs` — every talk with Bubik, kept apart from real work.
 - `imports.rs` — bringing conversations in from outside; each import is a batch. Was `import.ts`, `imports.ts`.
+- `polish.rs` — the Editor menu's logic with no drawing in it: `Task` and how the ticks are remembered, `plan` (which
+  paragraphs a run takes: `p` blocks of 3 words or more, inside the selection, not wholly yellow), `selection_scope`,
+  `neighbours`, `fix_pids` (paragraph ids, same rule as the backend's `assign_pids`), `Tally`/`Outcome` for a run's
+  notice, `rows_by_para` for the chat's Edit mode, `POLISH_PARALLEL`, `PID_ATTR`. Tested.
 - `notice.rs` — short warnings the app raises; intake notices. Was `notice.ts`, `intake.ts`.
 - `recall.rs` — recall markers pulled out of a reply.
 - `similarity.rs` — repeated thinking.
@@ -206,6 +226,6 @@ Data and logic, no drawing (except pure text helpers).
 
 ## Tests in `ui/`
 
-`graph.rs` (23), `hierarchy.rs` in shared (16), `models.rs` (6), `review.rs` (7), `notes.rs` in shared (36), `small.rs` (1), `recall.rs` (7), `helper.rs`
+`graph.rs` (23), `hierarchy.rs` in shared (16), `models.rs` (6), `review.rs` (7), `notes.rs` in shared (37), `polish.rs` in shared (16), `small.rs` (1), `recall.rs` (7), `helper.rs`
 (7), `voice.rs` (4), `markdown.rs` (3), `format.rs` (3), `forks.rs` (3), `similarity.rs` (3),
 `notes_list.rs` (7), `lists.rs` (5), `note_convs.rs` in shared (6), `live_read.rs` (3), and a few more. Run `cargo test --manifest-path ui/Cargo.toml`.

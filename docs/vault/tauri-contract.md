@@ -87,8 +87,10 @@ to look. Argument names are in the Rust signature in `commands.rs`.
   `delete_category`, `reset_default_categories`, `suggest_category_meta`, `rename_tag`.
 - **Notes:** `list_notes`, `get_note`, `create_note`, `save_note`, `rename_note`, `move_note`,
   `archive_note`, `delete_note`, `sync_session_notes`, `note_ai`, `note_suggest_prompts` ([[notes-subsystem]]).
+  **The Editor menu:** `note_polish`, `add_note_version`, `list_note_versions`, `add_note_comment`,
+  `list_note_comments`, `delete_note_comment`.
 - **Reading the notebook (the model reads notes, the person decides):** `note_probe`, `note_styles`,
-  `note_edits`, `note_simplify`, `note_instruct`, `note_edit_other`, `rate_note`, `rate_notes`, `coin_terms`, `accept_term`. **Chat grounded in notes:** `set_chat_notes`,
+  `note_edits`, `note_simplify` (these three are no longer called by the UI), `note_instruct`, `note_edit_other`, `rate_note`, `rate_notes`, `coin_terms`, `accept_term`. **Chat grounded in notes:** `set_chat_notes`,
   `chat_notes` ([[chat-pipeline]]), and `note_conversations` ([[note-conversations]]). Argument and return shapes below.
 - **Make, Ask, book, helper:** (the `ask_*` commands now serve the chat's Ask mode, `ui/src/components/ask_card.rs`; the
   Ask place is gone) `compose_load`, `compose_selectable`, `compose_select`, `compose_clear`,
@@ -114,6 +116,14 @@ be shown.
 
 | Command | Arguments | Returns | Emits |
 |---|---|---|---|
+| `get_note` | `note_id: i64` | `Note`. A body with a block that has no paragraph id is given ids first and stored that way, silently (no `updated_at`, no event) | none |
+| `save_note` | `note_id`, `title`, `body` | the note's `NoteSummary`. The body is sanitised and every block given a paragraph id of its own (`notes::assign_pids_from`: a block without one takes the id the block in the same place had before) | `notes:changed` |
+| `note_polish` | `tasks: Vec<String>` (a non-empty subset of `"punctuation"`, `"simplify"`, `"repetition"`, `"notes"`; an unknown name is an error), `paragraph: String` (3 words or more, at most 6,000 characters; the model is shown this), `before: String`, `after: String` (the paragraphs beside it, read-only context, cut to 300 characters) | `Polished { text: string, comment: string }`. `text` is the whole paragraph rewritten, or empty for "leave it"; `comment` is the editor's note of at most 240 characters, or empty. A reply that fails `notes/polish.rs`'s checks is an error. Nothing is stored or applied | none |
+| `add_note_version` | `note_id`, `pid: String` (a valid paragraph id), `kind: String` (`"original"`, `"ai"` or `"edited"`), `html: String` (the inside of the paragraph; cut to the body's subset) | the version's id; an error for a missing note, a bad id or kind | none; not an edit of the note |
+| `list_note_versions` | `note_id` | `Vec<NoteVersion { id, pid, kind, html, created_at }>`, oldest first | none |
+| `add_note_comment` | `note_id`, `pid`, `text` (needs a word; cut to 1,000 characters) | the comment's id | none; not an edit of the note |
+| `list_note_comments` | `note_id` | `Vec<NoteComment { id, pid, text, created_at }>`, oldest first | none |
+| `delete_note_comment` | `id: i64` | `()` (one already gone is fine) | none |
 | `note_probe` | `note_ids: Vec<i64>` (1 to 12; more, or none that has text, is an error) | `Probe { thesis, conclusion, questions: [string] }` | none; not stored |
 | `note_styles` | `paragraphs: Vec<String>` (the plain text of the page's blocks in order; first 80 used) | `Vec<StyleHint { para: usize, block: "title"\|"heading"\|"quote"\|"text", italic: [string] }>`, in page order, possibly empty | none |
 | `note_edits` | `paragraphs: Vec<String>` (as for `note_styles`) | `Vec<EditHint { para: usize, kind: "fix"\|"clear"\|"tighten"\|"polish", was: string, now: string }>`, in page order, possibly empty; every `was` is in its paragraph word for word | none |
@@ -135,8 +145,9 @@ be shown.
 `NoteSummary` gained `quality_why: String` (empty until rated). `Definition`, returned by
 `definitions` and `archived_definitions`, gained `origin: String` (`"said"` or `"coined"`) and
 `note_ids: Vec<i64>` (empty for `"said"`); for a coined one `session_id` is 0, `session_title` is
-`""` and `started_at` is when it was accepted. `rate_note`, `rate_notes`, `note_styles`, `note_edits`, `note_simplify`, `note_instruct`, `note_edit_other` and
-`coin_terms` run with reasoning off; `note_probe` uses the setting.
+`""` and `started_at` is when it was accepted. `rate_note`, `rate_notes`, `note_styles`, `note_edits`, `note_simplify`, `note_instruct`, `note_edit_other`, `note_polish` and
+`coin_terms` run with reasoning off; `note_probe` uses the setting. `Note.body` (from `get_note`) now carries
+`data-pid` on its blocks; the UI sends it back as it is.
 
 ## Idea hierarchy commands, with their shapes
 

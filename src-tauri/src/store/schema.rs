@@ -441,6 +441,38 @@ CREATE TABLE IF NOT EXISTS session_modes (
     PRIMARY KEY (session_id, mode)
 );
 
+-- What a paragraph of a note said before the model rewrote it, kept so the
+-- writer's own words can always be put back. `pid` is the paragraph's stable id
+-- (`data-pid` in the body, see `notes::assign_pids`), not a row of anything: a
+-- paragraph is not a table. `kind` is `original` (the writer's words, written
+-- before the model's went over them), and room is left for `ai` and `edited`
+-- snapshots and a history panel. `html` is the inside of the paragraph, in the
+-- body's subset (`notes::sanitise_inner`). Writing one is not an edit of the
+-- note. Goes with the note: deleted with it, and carried through the bin.
+CREATE TABLE IF NOT EXISTS note_versions (
+    id         INTEGER PRIMARY KEY,
+    note_id    INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+    pid        TEXT NOT NULL,
+    kind       TEXT NOT NULL CHECK (kind IN ('original','ai','edited')),
+    html       TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_note_versions_pid ON note_versions(note_id, pid);
+
+-- The editor's notes on a paragraph (the Editor menu's "Editor notes" task): a
+-- comment to the writer, shown beside the paragraph and never part of the body.
+-- Tied to the paragraph by `pid` like a version, and goes with the note.
+CREATE TABLE IF NOT EXISTS note_comments (
+    id         INTEGER PRIMARY KEY,
+    note_id    INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+    pid        TEXT NOT NULL,
+    text       TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_note_comments_pid ON note_comments(note_id, pid);
+
 -- Deleted on purpose, destroyed by accident. Every delete of a conversation,
 -- an idea, an output or a note moves its rows here whole, in one JSON snapshot,
 -- until it is restored or the bin is emptied. No foreign keys: a bin entry
@@ -1386,6 +1418,52 @@ mod sync_tests {
         let defs = columns(&conn, "definitions");
         for column in ["origin", "note_ids", "folder_id"] {
             assert!(defs.contains(&column.to_string()), "{column}");
+        }
+    }
+
+    #[test]
+    fn a_database_from_before_paragraph_versions_gains_the_two_tables_and_keeps_its_notes() {
+        let conn = db();
+        conn.execute("INSERT INTO folders (id, name, created_at) VALUES (1, 'Root', 't')", []).ok();
+        conn.execute(
+            "INSERT INTO notes (title, body, created_at, updated_at) VALUES ('kept', '<p>x</p>', 't', 't')",
+            [],
+        )
+        .unwrap();
+        // The database as the last release left it: neither table.
+        conn.execute_batch("DROP TABLE note_versions; DROP TABLE note_comments;").unwrap();
+
+        // What every open does: the schema is run again, then the migrations.
+        conn.execute_batch(SCHEMA).unwrap();
+        migrate(&conn).unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+
+        for (table, expected) in [
+            ("note_versions", ["id", "note_id", "pid", "kind", "html", "created_at"].as_slice()),
+            ("note_comments", ["id", "note_id", "pid", "text", "created_at"].as_slice()),
+        ] {
+            assert_eq!(columns(&conn, table), expected, "{table}");
+        }
+        let kept: String = conn.query_row("SELECT title FROM notes", [], |r| r.get(0)).unwrap();
+        assert_eq!(kept, "kept");
+
+        // The kind is checked by the table itself, and both go with their note.
+        let bad = conn.execute(
+            "INSERT INTO note_versions (note_id, pid, kind, html, created_at) VALUES (1, 'abc123', 'mine', 'x', 't')",
+            [],
+        );
+        assert!(bad.is_err());
+        conn.execute(
+            "INSERT INTO note_versions (note_id, pid, kind, html, created_at) VALUES (1, 'abc123', 'original', 'x', 't')",
+            [],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO note_comments (note_id, pid, text, created_at) VALUES (1, 'abc123', 'x', 't')", [])
+            .unwrap();
+        conn.execute("DELETE FROM notes", []).unwrap();
+        for table in ["note_versions", "note_comments"] {
+            let n: i64 = conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap();
+            assert_eq!(n, 0, "{table} follows its note");
         }
     }
 

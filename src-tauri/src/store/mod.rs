@@ -6,7 +6,7 @@ mod hierarchy;
 mod note_conversations;
 mod notes;
 pub use note_conversations::NoteConversation;
-pub use notes::{Note, NoteSummary};
+pub use notes::{Note, NoteComment, NoteSummary, NoteVersion};
 
 use std::path::{Path, PathBuf};
 
@@ -3634,12 +3634,16 @@ impl Store {
             "SELECT * FROM rejected_ideas WHERE session_id = ?1",
             [session_id],
         )?;
-        let notes = capture_rows(
+        let mut notes = capture_rows(
             &self.conn,
             "SELECT * FROM notes WHERE source_session_id = ?1 ORDER BY id",
             [session_id],
         )?;
         let note_ids: Vec<i64> = notes.iter().filter_map(|n| n["id"].as_i64()).collect();
+        // What was kept of the notes' paragraphs goes with them.
+        for (note, id) in notes.iter_mut().zip(&note_ids) {
+            notes::attach_extras(&self.conn, note, *id)?;
+        }
 
         // Ideas supported only by this conversation would be left with no
         // evidence behind them once it is gone. They are *archived* rather than

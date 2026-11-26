@@ -22,9 +22,10 @@ as `<span class="ai">`. Two things are new:
 - The label, tip and busy label ("Making note…") come from the string table
   (`chat_make_note`, `chat_making_note`, `chat_make_note_tip`).
 - A page made of a conversation draws the model's turns in **yellow** (`--gold`). The editor adds the
-  class `from-chat` to `.nt-doc` when the note has a `source_session_id` (`ui/src/components/notes.rs`),
-  and `notes.css` has `.nt-doc.from-chat .ai { color: var(--gold) }`. Model words in an ordinary note
-  keep the accent colour. The body grammar did not change: no new class is stored.
+  class `from-chat` to `.nt-doc` when the note has a `source_session_id` (`ui/src/components/notes.rs`).
+  The yellow is no longer special to such a page: **every** `.nt-doc .ai` is `--gold` now, in every note
+  ([[notes-subsystem]], "Yellow"), so the class is only a marker. The body grammar did not change: no new class
+  is stored.
 
 A conversation that was picked back up (`continue_session`) and filed again grows the same session and
 keeps its one note, which is never rewritten from the transcript ([[invariants]] #11). Make note on it

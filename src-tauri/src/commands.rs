@@ -7811,6 +7811,97 @@ pub async fn note_edit_other(
         .ok_or_else(|| "The model had nothing else to suggest. Try again.".to_string())
 }
 
+/// The Editor menu's request for ONE paragraph: rewritten under the ticked
+/// `tasks` (`punctuation`, `simplify`, `repetition`), or given an editor's note
+/// (`notes`), or both. The model sees `paragraph` and, as context it must not
+/// touch, the `before` and `after` paragraphs (cut short here). The reply is
+/// checked against the paragraph (`notes::polish`); one that fails is an error,
+/// which the page counts as a skipped paragraph, and nothing is ever applied
+/// here: the page keeps the writer's original (`add_note_version`) and then
+/// writes the rewrite as the model's yellow ink. An empty `text` is "leave it as
+/// it is", an empty `comment` is "no note". Reasoning is off. The store lock is
+/// not held while the model reads.
+#[tauri::command]
+pub async fn note_polish(
+    state: State<'_, AppState>,
+    tasks: Vec<String>,
+    paragraph: String,
+    before: String,
+    after: String,
+) -> Result<crate::notes::polish::Polished, String> {
+    use crate::notes::polish;
+    let tasks = polish::parse_tasks(&tasks)?;
+    polish::check_paragraph(&paragraph)?;
+    let reply = note_model(
+        &state,
+        polish::system(&tasks),
+        polish::request(&paragraph, &before, &after),
+        Some(false),
+    )
+    .await?;
+    polish::parse(&reply, &tasks, &paragraph)
+}
+
+/// Keep what a paragraph said (`kind` is `original`, `ai` or `edited`) under its
+/// id, before the model's words go over it. Returns the version's id. Not an
+/// edit of the note.
+#[tauri::command]
+pub async fn add_note_version(
+    state: State<'_, AppState>,
+    note_id: i64,
+    pid: String,
+    kind: String,
+    html: String,
+) -> Result<i64, String> {
+    state
+        .store
+        .lock()
+        .await
+        .add_note_version(note_id, &pid, &kind, &html)
+        .map_err(|e| e.to_string())
+}
+
+/// Every version kept for a note's paragraphs, oldest first.
+#[tauri::command]
+pub async fn list_note_versions(
+    state: State<'_, AppState>,
+    note_id: i64,
+) -> Result<Vec<crate::store::NoteVersion>, String> {
+    state.store.lock().await.list_note_versions(note_id).map_err(|e| e.to_string())
+}
+
+/// Put an editor's note on a paragraph. Returns the comment's id. Not an edit
+/// of the note.
+#[tauri::command]
+pub async fn add_note_comment(
+    state: State<'_, AppState>,
+    note_id: i64,
+    pid: String,
+    text: String,
+) -> Result<i64, String> {
+    state
+        .store
+        .lock()
+        .await
+        .add_note_comment(note_id, &pid, &text)
+        .map_err(|e| e.to_string())
+}
+
+/// Every editor's note on a note's paragraphs, oldest first.
+#[tauri::command]
+pub async fn list_note_comments(
+    state: State<'_, AppState>,
+    note_id: i64,
+) -> Result<Vec<crate::store::NoteComment>, String> {
+    state.store.lock().await.list_note_comments(note_id).map_err(|e| e.to_string())
+}
+
+/// Dismiss an editor's note.
+#[tauri::command]
+pub async fn delete_note_comment(state: State<'_, AppState>, id: i64) -> Result<(), String> {
+    state.store.lock().await.delete_note_comment(id).map_err(|e| e.to_string())
+}
+
 /// The model's rating of one note, even a short or already-rated one. The
 /// store is not held while the model reads it.
 #[tauri::command]

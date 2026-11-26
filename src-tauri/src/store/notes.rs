@@ -53,6 +53,34 @@ pub struct NoteSummary {
     pub updated_at: String,
 }
 
+/// What a paragraph said before the model rewrote it (see `note_versions` in
+/// the schema). `pid` is the paragraph's id in the body, `html` its inside.
+#[derive(Debug, Clone, Serialize)]
+pub struct NoteVersion {
+    pub id: i64,
+    pub pid: String,
+    /// `original` today; `ai` and `edited` are reserved for a history panel.
+    pub kind: String,
+    pub html: String,
+    pub created_at: String,
+}
+
+/// An editor's note on one paragraph.
+#[derive(Debug, Clone, Serialize)]
+pub struct NoteComment {
+    pub id: i64,
+    pub pid: String,
+    pub text: String,
+    pub created_at: String,
+}
+
+/// The kinds of version a row may be.
+const VERSION_KINDS: [&str; 3] = ["original", "ai", "edited"];
+
+/// The longest comment kept. The editor's own are far shorter
+/// (`notes::polish::MAX_COMMENT_CHARS`); this is only a bound.
+const MAX_COMMENT_CHARS: usize = 1_000;
+
 /// A note read for a model: its plain text, and the `updated_at` that text was
 /// current at, so a rating made from it can say what it was made from.
 #[derive(Debug, Clone)]
@@ -220,9 +248,21 @@ impl Store {
         Ok(())
     }
 
+    /// A note as the editor opens it. A body with a block that has no paragraph
+    /// id (a page made before ids, or a conversation made into a note) is given
+    /// ids here and stored that way, silently: not an edit, so `updated_at` does
+    /// not move and nothing is announced.
     pub fn get_note(&self, id: i64) -> Result<Note> {
         let mut stmt = self.conn.prepare_cached(GET_NOTE)?;
-        stmt.query_row([id], note_from_row).optional()?.ok_or_else(|| missing(id))
+        let mut note =
+            stmt.query_row([id], note_from_row).optional()?.ok_or_else(|| missing(id))?;
+        drop(stmt);
+        let ided = notes::assign_pids(&note.body, notes::new_pid);
+        if ided != note.body {
+            self.conn.execute("UPDATE notes SET body = ?2 WHERE id = ?1", params![id, ided])?;
+            note.body = ided;
+        }
+        Ok(note)
     }
 
     fn note_summary(&self, id: i64) -> Result<NoteSummary> {
@@ -373,8 +413,6 @@ impl Store {
             )));
         }
         let title = clean_title(title);
-        let body = notes::sanitise(body);
-
         let (old_title, old_body): (String, String) = self
             .conn
             .query_row("SELECT title, body FROM notes WHERE id = ?1", [id], |r| {
@@ -382,6 +420,10 @@ impl Store {
             })
             .optional()?
             .ok_or_else(|| missing(id))?;
+        // Sanitised, and every block given an id of its own. The editor sends the
+        // ids it has; a body with none takes the ones the blocks had before, so
+        // a save that changed nothing still changes nothing.
+        let body = notes::assign_pids_from(body, &old_body, notes::new_pid);
         if old_title != title || old_body != body {
             self.conn.execute(
                 "UPDATE notes SET title = ?2, body = ?3, updated_at = ?4 WHERE id = ?1",
@@ -419,6 +461,102 @@ impl Store {
             notes::write_mirror(dir, id, &title, &body);
         }
         self.note_summary(id)
+    }
+
+    /// Keep what a paragraph said, under the paragraph's id. `html` is the inside
+    /// of the paragraph; it is cut to the body's subset here, because it will be
+    /// put back into the page. Not an edit of the note, so `updated_at` stays.
+    /// Returns the version's id.
+    pub fn add_note_version(
+        &mut self,
+        note_id: i64,
+        pid: &str,
+        kind: &str,
+        html: &str,
+    ) -> Result<i64> {
+        if !notes::valid_pid(pid) {
+            return Err(StoreError::Other("that is not a paragraph id".into()));
+        }
+        if !VERSION_KINDS.contains(&kind) {
+            return Err(StoreError::Other(format!("{kind:?} is not a kind of version")));
+        }
+        if html.len() > notes::MAX_BODY_BYTES {
+            return Err(StoreError::Other("that paragraph is too long to keep".into()));
+        }
+        self.require_note(note_id)?;
+        self.conn.execute(
+            "INSERT INTO note_versions (note_id, pid, kind, html, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![note_id, pid, kind, notes::sanitise_inner(html), Utc::now().to_rfc3339()],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Every version kept for a note, oldest first.
+    pub fn list_note_versions(&self, note_id: i64) -> Result<Vec<NoteVersion>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, pid, kind, html, created_at FROM note_versions
+             WHERE note_id = ?1 ORDER BY id",
+        )?;
+        let rows = stmt.query_map([note_id], |r| {
+            Ok(NoteVersion {
+                id: r.get(0)?,
+                pid: r.get(1)?,
+                kind: r.get(2)?,
+                html: r.get(3)?,
+                created_at: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Put an editor's note on a paragraph. Not an edit of the note. Returns the
+    /// comment's id.
+    pub fn add_note_comment(&mut self, note_id: i64, pid: &str, text: &str) -> Result<i64> {
+        if !notes::valid_pid(pid) {
+            return Err(StoreError::Other("that is not a paragraph id".into()));
+        }
+        let text = notes::text::collapse(text);
+        if !notes::text::has_word(&text) {
+            return Err(StoreError::Other("a note needs some words".into()));
+        }
+        let text = text.chars().take(MAX_COMMENT_CHARS).collect::<String>();
+        self.require_note(note_id)?;
+        self.conn.execute(
+            "INSERT INTO note_comments (note_id, pid, text, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![note_id, pid, text, Utc::now().to_rfc3339()],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Every editor's note on a note's paragraphs, oldest first.
+    pub fn list_note_comments(&self, note_id: i64) -> Result<Vec<NoteComment>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, pid, text, created_at FROM note_comments WHERE note_id = ?1 ORDER BY id",
+        )?;
+        let rows = stmt.query_map([note_id], |r| {
+            Ok(NoteComment { id: r.get(0)?, pid: r.get(1)?, text: r.get(2)?, created_at: r.get(3)? })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Dismiss an editor's note. One already gone is as good as dismissed.
+    pub fn delete_note_comment(&mut self, id: i64) -> Result<()> {
+        self.conn.execute("DELETE FROM note_comments WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    fn require_note(&self, id: i64) -> Result<()> {
+        let there = self
+            .conn
+            .query_row("SELECT 1 FROM notes WHERE id = ?1", [id], |_| Ok(()))
+            .optional()?
+            .is_some();
+        if there {
+            Ok(())
+        } else {
+            Err(missing(id))
+        }
     }
 
     /// File a note in another folder. One that began as a conversation takes
@@ -489,10 +627,11 @@ impl Store {
                 "this note belongs to a conversation; delete the conversation instead".into(),
             ));
         }
-        let row = super::capture_rows(&self.conn, "SELECT * FROM notes WHERE id = ?1", [id])?
+        let mut row = super::capture_rows(&self.conn, "SELECT * FROM notes WHERE id = ?1", [id])?
             .into_iter()
             .next()
             .ok_or_else(|| missing(id))?;
+        attach_extras(&self.conn, &mut row, id)?;
 
         // What the bin list shows: the title, else how the page begins.
         let (preview, words) = notes::summarise(&note.body, BIN_LABEL_CHARS);
@@ -608,6 +747,31 @@ impl Store {
     }
 }
 
+/// Put a note's versions and comments into its bin snapshot row, as `versions`
+/// and `comments`, so they come back with it. A note's own columns stay as
+/// `SELECT *` gave them; these two keys are taken off again by [`restore_note`].
+pub(super) fn attach_extras(
+    conn: &rusqlite::Connection,
+    row: &mut serde_json::Value,
+    note_id: i64,
+) -> Result<()> {
+    let versions = super::capture_rows(
+        conn,
+        "SELECT * FROM note_versions WHERE note_id = ?1 ORDER BY id",
+        [note_id],
+    )?;
+    let comments = super::capture_rows(
+        conn,
+        "SELECT * FROM note_comments WHERE note_id = ?1 ORDER BY id",
+        [note_id],
+    )?;
+    if let Some(map) = row.as_object_mut() {
+        map.insert("versions".into(), serde_json::Value::Array(versions));
+        map.insert("comments".into(), serde_json::Value::Array(comments));
+    }
+    Ok(())
+}
+
 /// A note that came back from the bin: its id now, and what its markdown copy
 /// is written from.
 pub(super) struct RestoredNote {
@@ -650,7 +814,19 @@ pub(super) fn restore_note(
     if !folder_stands {
         overrides.push(("folder_id", serde_json::json!(ROOT_FOLDER)));
     }
-    let (_, id) = super::insert_row(tx, "notes", row, &overrides)?;
+    // The versions and comments ride in the row (`attach_extras`); the notes
+    // table has no such columns. An entry from before they were kept has none.
+    let mut plain = row.clone();
+    let (versions, comments) = match plain.as_object_mut() {
+        Some(map) => (map.remove("versions"), map.remove("comments")),
+        None => (None, None),
+    };
+    let (_, id) = super::insert_row(tx, "notes", &plain, &overrides)?;
+    for (table, rows) in [("note_versions", versions), ("note_comments", comments)] {
+        for extra in rows.as_ref().and_then(serde_json::Value::as_array).into_iter().flatten() {
+            super::insert_row(tx, table, extra, &[("note_id", serde_json::json!(id))])?;
+        }
+    }
     let text = |key: &str| row[key].as_str().unwrap_or_default().to_string();
     Ok(RestoredNote { id, title: text("title"), body: text("body") })
 }
@@ -747,7 +923,8 @@ mod tests {
         assert_eq!(s.preview, "One two");
         assert_eq!(s.words, 2);
         let n = store.get_note(id).unwrap();
-        assert_eq!(n.body, "<p>One <strong>two</strong></p>");
+        assert_eq!(notes::strip_pids(&n.body), "<p>One <strong>two</strong></p>");
+        assert!(n.body.starts_with("<p data-pid=\""), "every block has an id once saved");
 
         let long = "x".repeat(300);
         let s = store.save_note(id, &long, "", None).unwrap();
@@ -762,7 +939,7 @@ mod tests {
         let huge = "a".repeat(notes::MAX_BODY_BYTES + 1);
         assert!(store.save_note(id, "new", &huge, None).is_err());
         let n = store.get_note(id).unwrap();
-        assert_eq!((n.title.as_str(), n.body.as_str()), ("keep", "<p>kept</p>"));
+        assert_eq!((n.title.as_str(), notes::strip_pids(&n.body).as_str()), ("keep", "<p>kept</p>"));
         let edge = "a".repeat(notes::MAX_BODY_BYTES);
         assert!(store.save_note(id, "new", &edge, None).is_ok());
     }
@@ -875,7 +1052,7 @@ mod tests {
         assert_eq!(n.created_at, "2024-05-06T10:00:00+00:00");
         assert_eq!(n.updated_at, "2024-05-06T10:30:00+00:00");
         assert_eq!(
-            n.body,
+            notes::strip_pids(&n.body),
             "<p>debt is a promise<br>about time</p><p>and I mean a &lt; b</p>\
              <p><span class=\"ai\">Whose time?</span></p><p>theirs</p>"
         );
@@ -1021,7 +1198,10 @@ mod tests {
         assert_eq!(store.sync_session_notes(None).unwrap(), 0);
 
         let n = store.get_note(id).unwrap();
-        assert_eq!((n.title.as_str(), n.body.as_str()), ("My own title", "<p>my own words</p>"));
+        assert_eq!(
+            (n.title.as_str(), notes::strip_pids(&n.body).as_str()),
+            ("My own title", "<p>my own words</p>")
+        );
     }
 
     #[test]
@@ -1056,7 +1236,7 @@ mod tests {
         assert_eq!(store.sync_session_notes(None).unwrap(), 1);
         let n = store.get_note(store.list_notes(None, false).unwrap()[0].id).unwrap();
         assert_eq!(
-            n.body,
+            notes::strip_pids(&n.body),
             "<p>latency is the problem</p><p><span class=\"ai\">say more</span></p>"
         );
         assert!(n.title.starts_with("Conversation of "));
@@ -1249,7 +1429,7 @@ mod tests {
         assert_eq!(s.title, "Two lines");
         assert!(s.updated_at.as_str() > OLD, "a rename is an edit");
         assert_eq!(store.get_note(id).unwrap().title, "Two lines");
-        assert_eq!(store.get_note(id).unwrap().body, "<p>body</p>");
+        assert_eq!(notes::strip_pids(&store.get_note(id).unwrap().body), "<p>body</p>");
         let md = std::fs::read_to_string(dir.join(format!("{id}.md"))).unwrap();
         assert_eq!(md, "# Two lines\n\nbody\n");
         std::fs::remove_dir_all(&dir).ok();
@@ -1524,7 +1704,10 @@ mod tests {
 
         let n = store.get_note(talk).unwrap();
         assert_eq!(n.source_session_id, Some(1));
-        assert_eq!((n.title.as_str(), n.body.as_str()), ("My title", "<p>mine</p>"));
+        assert_eq!(
+            (n.title.as_str(), notes::strip_pids(&n.body).as_str()),
+            ("My title", "<p>mine</p>")
+        );
         assert_eq!(n.folder_id, folder);
         assert_eq!(store.sync_session_notes(None).unwrap(), 0, "no second note for it");
         assert_eq!(store.list_notes(None, false).unwrap().len(), 2);
@@ -1838,5 +2021,238 @@ mod tests {
         let back = store.get_note(id).unwrap();
         assert_eq!((back.quality, back.quality_why.as_str()), (Some(0.8), "Clear."));
         assert!(candidate_ids(&store, None).is_empty(), "restored, still rated, not asked again");
+    }
+
+    // ── paragraph ids, versions and comments ────────────────────────────────
+
+    /// The ids of a stored body's blocks, in order.
+    fn pids_of(store: &Store, id: i64) -> Vec<String> {
+        let body = store.get_note(id).unwrap().body;
+        body.split("data-pid=\"").skip(1).map(|s| s.split('"').next().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn a_saved_note_has_an_id_on_every_block_and_keeps_them_across_saves() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = plain_note(&mut store, "T", "<p>one</p><h2>two</h2><blockquote>three</blockquote>");
+        let first = pids_of(&store, id);
+        assert_eq!(first.len(), 3);
+        assert!(first.iter().all(|p| notes::valid_pid(p)));
+
+        // The page hands back what it was given, with one paragraph added.
+        let body = store.get_note(id).unwrap().body;
+        let more = format!("{body}<p>four</p>");
+        store.save_note(id, "T", &more, None).unwrap();
+        let second = pids_of(&store, id);
+        assert_eq!(&second[..3], &first[..], "the ones it had stay");
+        assert_eq!(second.len(), 4);
+        assert!(!first.contains(&second[3]));
+    }
+
+    #[test]
+    fn a_body_saved_without_ids_takes_the_ones_the_blocks_had_and_changes_nothing() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = plain_note(&mut store, "T", "<p>one</p><p>two</p>");
+        let ids = pids_of(&store, id);
+        set_updated(&store, id, OLD);
+
+        let s = store.save_note(id, "T", "<p>one</p><div>two</div>", None).unwrap();
+        assert_eq!(s.updated_at, OLD, "nothing changed");
+        assert_eq!(pids_of(&store, id), ids);
+
+        // Another paragraph on the end is new and gets its own.
+        store.save_note(id, "T", "<p>one</p><p>two</p><p>three</p>", None).unwrap();
+        let after = pids_of(&store, id);
+        assert_eq!(&after[..2], &ids[..]);
+        assert!(!ids.contains(&after[2]));
+    }
+
+    #[test]
+    fn the_same_id_on_two_blocks_is_fixed_on_save() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = plain_note(&mut store, "T", "<p>x</p>");
+        store
+            .save_note(id, "T", "<p data-pid=\"dup123\">a</p><p data-pid=\"dup123\">b</p>", None)
+            .unwrap();
+        let ids = pids_of(&store, id);
+        assert_eq!(ids[0], "dup123");
+        assert_ne!(ids[1], "dup123");
+    }
+
+    #[test]
+    fn opening_a_note_with_no_ids_gives_it_some_without_touching_its_date() {
+        let mut store = Store::open_in_memory().unwrap();
+        let talk = conversation_note(&mut store, 1, "Talk");
+        // As a conversation made it: no ids, and an `updated_at` of its own.
+        store
+            .conn
+            .execute("UPDATE notes SET body = '<p>a</p><p>b</p>' WHERE id = ?1", [talk])
+            .unwrap();
+        let before: String =
+            store.conn.query_row("SELECT updated_at FROM notes WHERE id = ?1", [talk], |r| r.get(0)).unwrap();
+
+        let opened = store.get_note(talk).unwrap();
+        assert_eq!(opened.body.matches("data-pid=").count(), 2);
+        assert_eq!(opened.updated_at, before);
+        let stored: (String, String) = store
+            .conn
+            .query_row("SELECT body, updated_at FROM notes WHERE id = ?1", [talk], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(stored, (opened.body.clone(), before), "stored, silently");
+
+        // Opened again: the same ids, nothing more to do.
+        assert_eq!(store.get_note(talk).unwrap().body, opened.body);
+    }
+
+    #[test]
+    fn versions_and_comments_round_trip_and_leave_the_note_where_it_was() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = plain_note(&mut store, "T", "<p>one two three</p>");
+        set_updated(&store, id, OLD);
+        let pid = pids_of(&store, id).remove(0);
+
+        let v1 = store.add_note_version(id, &pid, "original", "one <em>two</em> three").unwrap();
+        let v2 = store.add_note_version(id, &pid, "original", "second").unwrap();
+        let c1 = store.add_note_comment(id, &pid, "  Say what\n the plan is. ").unwrap();
+        let c2 = store.add_note_comment(id, &pid, "And why.").unwrap();
+        assert!(v2 > v1 && c2 > c1);
+
+        let versions = store.list_note_versions(id).unwrap();
+        assert_eq!(versions.iter().map(|v| v.id).collect::<Vec<_>>(), vec![v1, v2], "oldest first");
+        assert_eq!(
+            (versions[0].pid.as_str(), versions[0].kind.as_str(), versions[0].html.as_str()),
+            (pid.as_str(), "original", "one <em>two</em> three")
+        );
+        assert!(DateTime::parse_from_rfc3339(&versions[0].created_at).is_ok());
+        let comments = store.list_note_comments(id).unwrap();
+        assert_eq!(comments.len(), 2);
+        assert_eq!((comments[0].pid.as_str(), comments[0].text.as_str()), (pid.as_str(), "Say what the plan is."));
+
+        store.delete_note_comment(c1).unwrap();
+        store.delete_note_comment(c1).unwrap();
+        assert_eq!(store.list_note_comments(id).unwrap().iter().map(|c| c.id).collect::<Vec<_>>(), vec![c2]);
+
+        assert_eq!(store.get_note(id).unwrap().updated_at, OLD, "keeping a version is not an edit");
+        let other = plain_note(&mut store, "Other", "<p>x</p>");
+        assert!(store.list_note_versions(other).unwrap().is_empty());
+        assert!(store.list_note_comments(other).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_version_or_comment_must_be_for_a_real_note_a_real_pid_and_a_known_kind() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = plain_note(&mut store, "T", "<p>one two three</p>");
+        assert!(store.add_note_version(9_999, "abc123", "original", "x").is_err());
+        assert!(store.add_note_comment(9_999, "abc123", "x").is_err());
+        assert!(store.add_note_version(id, "BAD", "original", "x").is_err());
+        assert!(store.add_note_comment(id, "bad id", "x").is_err());
+        assert!(store.add_note_version(id, "abc123", "mine", "x").is_err());
+        assert!(store.add_note_comment(id, "abc123", "  ...  ").is_err(), "no words");
+        for kind in ["original", "ai", "edited"] {
+            assert!(store.add_note_version(id, "abc123", kind, "x").is_ok(), "{kind}");
+        }
+        let too_big = "a".repeat(notes::MAX_BODY_BYTES + 1);
+        assert!(store.add_note_version(id, "abc123", "original", &too_big).is_err());
+        let long = store.add_note_comment(id, "abc123", &"w ".repeat(2_000)).unwrap();
+        let got = store.list_note_comments(id).unwrap().into_iter().find(|c| c.id == long).unwrap();
+        assert!(got.text.chars().count() <= MAX_COMMENT_CHARS);
+    }
+
+    #[test]
+    fn a_kept_paragraph_is_cut_to_the_subset_because_it_goes_back_into_the_page() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = plain_note(&mut store, "T", "<p>one two three</p>");
+        store
+            .add_note_version(id, "abc123", "original", "ok <img src=x onerror=alert(1)><script>x()</script> <b>b</b>")
+            .unwrap();
+        assert_eq!(store.list_note_versions(id).unwrap()[0].html, "ok <strong>b</strong>");
+    }
+
+    #[test]
+    fn versions_and_comments_go_with_their_note() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = plain_note(&mut store, "T", "<p>one two three</p>");
+        store.add_note_version(id, "abc123", "original", "x").unwrap();
+        store.add_note_comment(id, "abc123", "x y").unwrap();
+        store.trash_note(id, None).unwrap();
+        let count = |table: &str| -> i64 {
+            store.conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap()
+        };
+        assert_eq!((count("note_versions"), count("note_comments")), (0, 0), "the cascade ran");
+    }
+
+    #[test]
+    fn a_binned_note_brings_its_versions_and_comments_back() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = plain_note(&mut store, "T", "<p>one two three</p>");
+        let pid = pids_of(&store, id).remove(0);
+        store.add_note_version(id, &pid, "original", "was <em>this</em>").unwrap();
+        store.add_note_comment(id, &pid, "Unclear.").unwrap();
+        let other = plain_note(&mut store, "Other", "<p>x y z</p>");
+        store.add_note_comment(other, "other1", "Not mine.").unwrap();
+
+        store.trash_note(id, None).unwrap();
+        let entry = store.trash_list().unwrap().remove(0);
+        // The bin's note row carries them; the notes table has no such columns.
+        let payload = bin_payload(&store, entry.id);
+        assert_eq!(payload["note"]["versions"].as_array().unwrap().len(), 1);
+        assert_eq!(payload["note"]["comments"].as_array().unwrap().len(), 1);
+
+        store.trash_restore(entry.id, None).unwrap();
+        let versions = store.list_note_versions(id).unwrap();
+        assert_eq!((versions.len(), versions[0].html.as_str()), (1, "was <em>this</em>"));
+        assert_eq!(versions[0].pid, pid);
+        assert_eq!(store.list_note_comments(id).unwrap()[0].text, "Unclear.");
+        assert_eq!(store.list_note_comments(other).unwrap().len(), 1, "the other note's is its own");
+    }
+
+    #[test]
+    fn a_binned_note_that_comes_back_under_a_new_id_takes_them_to_it() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = plain_note(&mut store, "Mine", "<p>one two three</p>");
+        store.add_note_version(id, "abc123", "original", "was").unwrap();
+        store.add_note_comment(id, "abc123", "Unclear.").unwrap();
+        store.trash_note(id, None).unwrap();
+        let squatter = plain_note(&mut store, "Theirs", "<p>x y z</p>");
+        assert_eq!(squatter, id);
+        store.add_note_version(squatter, "zzz999", "original", "theirs").unwrap();
+
+        store.trash_restore(only_bin_entry(&store).id, None).unwrap();
+        let restored = store.list_notes(None, false).unwrap().into_iter().find(|n| n.title == "Mine").unwrap().id;
+        assert_ne!(restored, id);
+        assert_eq!(store.list_note_versions(restored).unwrap()[0].html, "was");
+        assert_eq!(store.list_note_comments(restored).unwrap()[0].text, "Unclear.");
+        assert_eq!(store.list_note_versions(id).unwrap()[0].html, "theirs", "not the squatter's");
+    }
+
+    #[test]
+    fn a_conversations_notes_take_their_versions_with_them_through_the_bin() {
+        let mut store = Store::open_in_memory().unwrap();
+        let talk = conversation_note(&mut store, 1, "Talk");
+        let pid = pids_of(&store, talk).remove(0);
+        store.add_note_version(talk, &pid, "original", "was").unwrap();
+        store.add_note_comment(talk, &pid, "Unclear.").unwrap();
+
+        store.trash_session(1).unwrap();
+        store.trash_restore(only_bin_entry(&store).id, None).unwrap();
+
+        let back = store.list_notes(None, false).unwrap().remove(0).id;
+        assert_eq!(store.list_note_versions(back).unwrap().len(), 1);
+        assert_eq!(store.list_note_comments(back).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_old_bin_entry_with_no_versions_restores_as_it_did() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = plain_note(&mut store, "Old", "<p>one two three</p>");
+        store.trash_note(id, None).unwrap();
+        let entry = only_bin_entry(&store).id;
+        let mut payload = bin_payload(&store, entry);
+        payload["note"].as_object_mut().unwrap().remove("versions");
+        payload["note"].as_object_mut().unwrap().remove("comments");
+        set_bin_payload(&store, entry, &payload);
+        store.trash_restore(entry, None).unwrap();
+        assert_eq!(store.get_note(id).unwrap().title, "Old");
+        assert!(store.list_note_versions(id).unwrap().is_empty());
     }
 }

@@ -8,6 +8,12 @@
 //! the new words with the original they replaced in `data-was`, so the writer can
 //! accept the change or put the original back. It is the only place the model's
 //! words stand where the writer's were, and only the writer's tick puts them there.
+//! The other is the Editor menu's rewrite ([`polish`]), which puts a paragraph's new
+//! wording in `<span class="ai">` over the paragraph's own, after the writer's
+//! original has been kept as a `note_versions` row. Every block also carries a
+//! stable id, `data-pid` ([`assign_pids`]), which is what a kept original or a
+//! comment is tied to; it is read and written by the sanitiser and by nothing
+//! else (the plain-text and markdown views ignore it).
 //! HTML rather than markdown because that is what an editable
 //! page hands back, and a subset because the body comes from a webview and from
 //! pasted web pages, and gets put back into a page: every tag, attribute and
@@ -24,11 +30,14 @@
 //! submodules, each with its prompt and the parser that reads the reply back:
 //! [`reading`] (what the notes seem to be about), [`styles`] (a look for a
 //! page), [`edits`] (changes to a page's words, to make it fit to publish),
+//! [`polish`] (one paragraph rewritten or commented on, for the Editor menu),
 //! [`rating`] (how good a note is) and [`terms`] (names for recurring ideas).
 //! [`text`] is what they share. None of them stores anything or writes into a
-//! note; a reply is only ever shown for the person to accept.
+//! note; a reply is only ever shown for the person to accept, or checked and
+//! handed to the page, which keeps the original before it writes.
 
 pub mod edits;
+pub mod polish;
 pub mod rating;
 pub mod reading;
 pub mod styles;
@@ -146,6 +155,8 @@ enum Node {
 struct Block {
     kind: Kind,
     nodes: Vec<Node>,
+    /// The paragraph's stable id, when it has a valid one (`data-pid`).
+    pid: Option<String>,
 }
 
 /// An element that is open while parsing. `Plain` is one that is dropped but
@@ -170,6 +181,12 @@ struct Builder {
     frames: Vec<Frame>,
     quote: usize,
     marks: usize,
+    /// The id of the block being filled.
+    pid: Option<String>,
+    /// The id a `<blockquote>` carried, for the first line inside it that has
+    /// none of its own: a quotation written as `<blockquote>words</blockquote>`
+    /// is one block, and the id belongs to it.
+    quote_pid: Option<String>,
 }
 
 impl Builder {
@@ -180,6 +197,8 @@ impl Builder {
             frames: vec![Frame { tag: Open::Plain, nodes: Vec::new() }],
             quote: 0,
             marks: 0,
+            pid: None,
+            quote_pid: None,
         }
     }
 
@@ -201,12 +220,14 @@ impl Builder {
     fn begin(&mut self) {
         if self.kind.is_none() {
             self.kind = Some(self.plain_kind());
+            self.pid = self.quote_pid.take();
         }
     }
 
-    fn start_block(&mut self, kind: Kind) {
+    fn start_block(&mut self, kind: Kind, pid: Option<String>) {
         self.end_block();
         self.kind = Some(kind);
+        self.pid = pid.or_else(|| self.quote_pid.take());
     }
 
     fn end_block(&mut self) {
@@ -214,6 +235,7 @@ impl Builder {
             self.pop_frame();
         }
         let nodes = std::mem::take(&mut self.frames[0].nodes);
+        let pid = self.pid.take();
         let Some(kind) = self.kind.take() else { return };
         let mut space = true;
         let mut nodes = tidy(nodes, &mut space);
@@ -221,7 +243,7 @@ impl Builder {
         // A paragraph with nothing in it is a stray tag, not a blank line. A
         // blank line is `<p><br></p>`, which has a `br` and so survives.
         if !nodes.is_empty() {
-            self.blocks.push(Block { kind, nodes });
+            self.blocks.push(Block { kind, nodes, pid });
         }
     }
 
@@ -305,6 +327,7 @@ impl Builder {
                 "p" | "div" | "h1" | "h2" | "h3" => self.end_block(),
                 "blockquote" => {
                     self.quote = self.quote.saturating_sub(1);
+                    self.quote_pid = None;
                     self.end_block();
                 }
                 "em" | "i" => self.close(|o| matches!(o, Open::Mark(Mark::Em))),
@@ -320,14 +343,15 @@ impl Builder {
         match name {
             "p" | "div" => {
                 let kind = self.plain_kind();
-                self.start_block(kind);
+                self.start_block(kind, t.pid.clone());
             }
-            "h1" => self.start_block(Kind::H1),
-            "h2" => self.start_block(Kind::H2),
-            "h3" => self.start_block(Kind::H3),
+            "h1" => self.start_block(Kind::H1, t.pid.clone()),
+            "h2" => self.start_block(Kind::H2, t.pid.clone()),
+            "h3" => self.start_block(Kind::H3, t.pid.clone()),
             "blockquote" => {
                 self.end_block();
                 self.quote += 1;
+                self.quote_pid = t.pid.clone();
             }
             "br" => self.br(),
             "em" | "i" => self.open_mark(Mark::Em),
@@ -414,8 +438,11 @@ struct Tag {
     /// The kind of tracked change a `class` attribute names, if one.
     edit: Option<edits::Kind>,
     /// What a `data-was` attribute says, in stored form: the original of a
-    /// tracked change. `class` and `data-was` are the only attributes ever read.
+    /// tracked change. `class`, `data-was` and `data-pid` are the only
+    /// attributes ever read.
     was: Option<String>,
+    /// A block's `data-pid`, when it is a valid id (see [`valid_pid`]).
+    pid: Option<String>,
     /// Where the tag ends, just past its `>`.
     end: usize,
 }
@@ -457,6 +484,7 @@ fn lex(html: &str, at: usize) -> Option<Markup> {
     let mut ai = false;
     let mut edit = None;
     let mut was = None;
+    let mut pid = None;
     loop {
         while i < limit && (b[i].is_ascii_whitespace() || b[i] == b'/') {
             i += 1;
@@ -477,6 +505,7 @@ fn lex(html: &str, at: usize) -> Option<Markup> {
         }
         let is_class = b[name_from..i].eq_ignore_ascii_case(b"class");
         let is_was = b[name_from..i].eq_ignore_ascii_case(b"data-was");
+        let is_pid = b[name_from..i].eq_ignore_ascii_case(b"data-pid");
         while i < limit && b[i].is_ascii_whitespace() {
             i += 1;
         }
@@ -517,10 +546,15 @@ fn lex(html: &str, at: usize) -> Option<Markup> {
                 // value too long to be one of ours is as good as none.
                 let value = ingest(&String::from_utf8_lossy(&b[from..to]));
                 was = Some(value).filter(|v| v.len() <= MAX_WAS_BYTES);
+            } else if is_pid {
+                // An id that is not one of ours is as good as none: a fresh one
+                // is given where it is wanted (`assign_pids`).
+                pid = Some(String::from_utf8_lossy(&b[from..to]).into_owned())
+                    .filter(|v| valid_pid(v));
             }
         }
     }
-    Some(Markup::Tag(Tag { name, closing, ai, edit, was, end: i }))
+    Some(Markup::Tag(Tag { name, closing, ai, edit, was, pid, end: i }))
 }
 
 /// Where the content of a `script` or `style` element ends, just past its
@@ -646,13 +680,9 @@ fn write_nodes(nodes: &[Node], out: &mut String) {
     }
 }
 
-/// Reduce any HTML to the subset a note may hold.
-///
-/// Idempotent: a body that has been through this comes out unchanged, which is
-/// what lets "did the note change?" be a string comparison.
-pub fn sanitise(html: &str) -> String {
-    let mut out = String::with_capacity(html.len());
-    for block in parse(html) {
+fn write_blocks(blocks: &[Block]) -> String {
+    let mut out = String::new();
+    for block in blocks {
         let tag = match block.kind {
             Kind::Para => "p",
             Kind::H1 => "h1",
@@ -662,11 +692,145 @@ pub fn sanitise(html: &str) -> String {
         };
         out.push('<');
         out.push_str(tag);
+        if let Some(pid) = &block.pid {
+            out.push_str(" data-pid=\"");
+            out.push_str(pid);
+            out.push('"');
+        }
         out.push('>');
         write_nodes(&block.nodes, &mut out);
         out.push_str("</");
         out.push_str(tag);
         out.push('>');
+    }
+    out
+}
+
+/// Reduce any HTML to the subset a note may hold.
+///
+/// Idempotent: a body that has been through this comes out unchanged, which is
+/// what lets "did the note change?" be a string comparison. A block's valid
+/// `data-pid` is kept as it is; [`assign_pids`] is what gives every block one.
+pub fn sanitise(html: &str) -> String {
+    write_blocks(&parse(html))
+}
+
+/// A paragraph id is lowercase letters and digits, six to sixteen of them: what
+/// [`new_pid`] makes, and all that is safe in an attribute and in a CSS
+/// attribute selector without escaping.
+pub fn valid_pid(pid: &str) -> bool {
+    (6..=16).contains(&pid.len())
+        && pid.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
+/// A fresh paragraph id: the clock's nanoseconds and a counter, in base 36. The
+/// counter is what keeps two made in the same instant apart.
+pub fn new_pid() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    fn base36(mut n: u64, width: usize) -> String {
+        let mut out = Vec::new();
+        while n > 0 || out.len() < width {
+            out.push(b"0123456789abcdefghijklmnopqrstuvwxyz"[(n % 36) as usize]);
+            n /= 36;
+        }
+        out.reverse();
+        String::from_utf8(out).unwrap_or_default()
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    let count = COUNTER.fetch_add(1, Ordering::Relaxed);
+    // 36^10 nanoseconds is about 36 days: the low digits are what moves, and the
+    // counter breaks a tie. Ten digits and four make fourteen, inside the limit.
+    format!("{}{}", base36(nanos % 3_656_158_440_062_976, 10), base36(count % 1_679_616, 4))
+}
+
+/// Give every block an id of its own. A block that has none, has one that is
+/// not valid, or has one an earlier block holds is given a fresh one from
+/// `fresh`; the first holder of an id keeps it (pressing Enter in the editor
+/// copies a paragraph's attributes onto the new one). The result is a sanitised
+/// body, as if it had been through [`sanitise`] as well.
+pub fn assign_pids(body: &str, fresh: impl FnMut() -> String) -> String {
+    assign_pids_from(body, "", fresh)
+}
+
+/// [`assign_pids`] for a body that replaces `previous`: a block that needs an id
+/// and sits where a block with one sat before takes that one, if no block of the
+/// new body holds it. That is what lets a body written without ids (anything
+/// but the editor) save over one with them and change nothing.
+pub fn assign_pids_from(body: &str, previous: &str, mut fresh: impl FnMut() -> String) -> String {
+    use std::collections::HashSet;
+    let mut blocks = parse(body);
+    // First holders keep what they hold.
+    let mut used: HashSet<String> = HashSet::new();
+    for block in &mut blocks {
+        if block.pid.as_ref().is_some_and(|p| used.contains(p)) {
+            block.pid = None;
+        }
+        if let Some(p) = &block.pid {
+            used.insert(p.clone());
+        }
+    }
+    let before: Vec<Option<String>> = if previous.is_empty() {
+        Vec::new()
+    } else {
+        parse(previous).into_iter().map(|b| b.pid).collect()
+    };
+    for (i, block) in blocks.iter_mut().enumerate() {
+        if block.pid.is_some() {
+            continue;
+        }
+        let pid = before.get(i).cloned().flatten().filter(|p| !used.contains(p)).unwrap_or_else(|| {
+            // A generator that keeps giving the same answer must not hang a
+            // save: after a few tries the id is made up here.
+            for _ in 0..8 {
+                let p = fresh();
+                if valid_pid(&p) && !used.contains(&p) {
+                    return p;
+                }
+            }
+            let mut n = used.len();
+            loop {
+                let p = format!("pid{n:06}");
+                if !used.contains(&p) {
+                    return p;
+                }
+                n += 1;
+            }
+        });
+        used.insert(pid.clone());
+        block.pid = Some(pid);
+    }
+    write_blocks(&blocks)
+}
+
+/// A body with its paragraph ids taken off, for a test that cares about the words.
+#[cfg(test)]
+pub fn strip_pids(body: &str) -> String {
+    let mut out = String::new();
+    let mut rest = body;
+    while let Some(at) = rest.find(" data-pid=\"") {
+        out.push_str(&rest[..at]);
+        rest = &rest[at + " data-pid=\"".len()..];
+        rest = rest.split_once('"').map_or("", |(_, after)| after);
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The inside of one paragraph, as the subset allows it: what the editor keeps
+/// of a paragraph's earlier wording (`note_versions`), to be put back into a
+/// paragraph by the page. Read like any body and written without the block
+/// round it, so it can hold no tag the subset does not.
+pub fn sanitise_inner(html: &str) -> String {
+    let blocks = parse(&format!("<p>{html}</p>"));
+    let mut out = String::new();
+    for (i, block) in blocks.iter().enumerate() {
+        if i > 0 {
+            out.push_str("<br>");
+        }
+        write_nodes(&block.nodes, &mut out);
     }
     out
 }
@@ -1831,5 +1995,148 @@ mod tests {
         assert!(r.contains("picked") && r.contains("around it"));
         assert!(!suggest_request("picked", "  ").contains("THE NOTE AROUND IT"));
         assert!(suggest_system().contains("one per line"));
+    }
+
+    // ── paragraph ids ───────────────────────────────────────────────────────
+
+    /// Hands out `a00001`, `a00002`, … so a test can say which id a block got.
+    fn counting() -> impl FnMut() -> String {
+        let mut n = 0;
+        move || {
+            n += 1;
+            format!("a{n:05}")
+        }
+    }
+
+    #[test]
+    fn a_valid_pid_is_kept_by_the_sanitiser_and_an_invalid_one_is_dropped() {
+        assert_eq!(sanitise("<p data-pid=\"abc123\">x</p>"), "<p data-pid=\"abc123\">x</p>");
+        assert_eq!(sanitise("<h2 data-pid=\"h2h2h2\">x</h2>"), "<h2 data-pid=\"h2h2h2\">x</h2>");
+        for bad in ["ABC123", "abc12", "abc-123", "a b c 1 2 3", "abcdefghijklmnopq", ""] {
+            assert_eq!(sanitise(&format!("<p data-pid=\"{bad}\">x</p>")), "<p>x</p>", "{bad}");
+        }
+        // Idempotent with ids in it, as without.
+        let once = sanitise("<p data-pid=\"abc123\">x <em>y</em></p><blockquote data-pid=\"q12345\">z</blockquote>");
+        assert_eq!(sanitise(&once), once);
+    }
+
+    #[test]
+    fn a_pid_on_something_that_is_not_a_block_is_not_kept() {
+        assert_eq!(sanitise("<p>x <span data-pid=\"abc123\">y</span></p>"), "<p>x y</p>");
+        assert_eq!(sanitise("<p>x <em data-pid=\"abc123\">y</em></p>"), "<p>x <em>y</em></p>");
+    }
+
+    #[test]
+    fn a_blockquote_id_goes_to_its_first_line_unless_the_line_has_its_own() {
+        assert_eq!(
+            sanitise("<blockquote data-pid=\"q12345\">words</blockquote>"),
+            "<blockquote data-pid=\"q12345\">words</blockquote>"
+        );
+        assert_eq!(
+            sanitise("<blockquote data-pid=\"q12345\"><p>one</p><p>two</p></blockquote>"),
+            "<blockquote data-pid=\"q12345\">one</blockquote><blockquote>two</blockquote>"
+        );
+        assert_eq!(
+            sanitise("<blockquote data-pid=\"q12345\"><p data-pid=\"own123\">one</p></blockquote>"),
+            "<blockquote data-pid=\"own123\">one</blockquote>"
+        );
+        // The id is not left over for the paragraph after the quotation.
+        assert_eq!(sanitise("<blockquote data-pid=\"q12345\"></blockquote><p>after</p>"), "<p>after</p>");
+    }
+
+    #[test]
+    fn every_block_gets_an_id_and_the_ones_it_had_stay() {
+        let got = assign_pids("<p>one</p><h2 data-pid=\"keep01\">two</h2><p>three</p>", counting());
+        assert_eq!(
+            got,
+            "<p data-pid=\"a00001\">one</p><h2 data-pid=\"keep01\">two</h2><p data-pid=\"a00002\">three</p>"
+        );
+        // Nothing left to do the second time.
+        assert_eq!(assign_pids(&got, counting()), got);
+    }
+
+    #[test]
+    fn the_first_holder_of_an_id_keeps_it_and_a_copy_is_given_another() {
+        let got = assign_pids(
+            "<p data-pid=\"same01\">split</p><p data-pid=\"same01\">here</p><p data-pid=\"same01\">too</p>",
+            counting(),
+        );
+        assert_eq!(
+            got,
+            "<p data-pid=\"same01\">split</p><p data-pid=\"a00001\">here</p><p data-pid=\"a00002\">too</p>"
+        );
+    }
+
+    #[test]
+    fn an_invalid_id_is_replaced_and_a_fresh_one_that_is_taken_is_asked_again() {
+        // The generator offers the id the second block already holds, then a bad
+        // one, then a good one.
+        let mut offers = vec!["bad id!".to_string(), "keep01".to_string(), "fresh1".to_string()].into_iter();
+        let got = assign_pids(
+            "<p data-pid=\"keep01\">one</p><p data-pid=\"NOPE\">two</p>",
+            move || offers.next().unwrap(),
+        );
+        assert_eq!(got, "<p data-pid=\"keep01\">one</p><p data-pid=\"fresh1\">two</p>");
+    }
+
+    #[test]
+    fn a_generator_that_never_varies_cannot_hang_a_save() {
+        let got = assign_pids("<p>a</p><p>b</p><p>c</p>", || "samesame".to_string());
+        let ids: Vec<&str> = got.split("data-pid=\"").skip(1).map(|s| s.split('"').next().unwrap()).collect();
+        assert_eq!(ids.len(), 3);
+        assert_eq!(ids[0], "samesame");
+        assert!(ids.iter().all(|i| valid_pid(i)), "{ids:?}");
+        let mut unique = ids.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), 3, "{ids:?}");
+    }
+
+    #[test]
+    fn ids_are_given_through_a_messy_body_and_bare_text_too() {
+        let got = assign_pids("bare words<div>in a div</div><p><br></p><ul><li>item</li></ul>", counting());
+        assert_eq!(
+            got,
+            "<p data-pid=\"a00001\">bare words</p><p data-pid=\"a00002\">in a div</p>\
+             <p data-pid=\"a00003\"><br></p><p data-pid=\"a00004\">item</p>"
+        );
+        assert_eq!(assign_pids("", counting()), "");
+        assert_eq!(assign_pids("   ", counting()), "");
+        // A hostile id is not kept, and the markup round it is dropped as ever.
+        assert_eq!(
+            assign_pids("<p data-pid=\"x\\\"onclick=alert(1)\">hi</p>", counting()),
+            "<p data-pid=\"a00001\">hi</p>"
+        );
+    }
+
+    #[test]
+    fn what_a_note_says_does_not_depend_on_its_ids() {
+        let plain = "<p>one <em>two</em></p><h2>three</h2><blockquote>four</blockquote>";
+        let ided = assign_pids(plain, counting());
+        assert_ne!(plain, ided);
+        assert_eq!(to_plain(plain), to_plain(&ided));
+        assert_eq!(to_markdown("T", plain), to_markdown("T", &ided));
+        assert_eq!(summarise(plain, 40), summarise(&ided, 40));
+    }
+
+    #[test]
+    fn made_ids_are_valid_and_do_not_repeat() {
+        let made: Vec<String> = (0..2_000).map(|_| new_pid()).collect();
+        assert!(made.iter().all(|p| valid_pid(p)), "{:?}", made.iter().find(|p| !valid_pid(p)));
+        let mut unique = made.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), made.len());
+    }
+
+    #[test]
+    fn the_inside_of_a_paragraph_is_cut_to_the_subset() {
+        assert_eq!(sanitise_inner("a <strong>b</strong> <script>x()</script>c"), "a <strong>b</strong> c");
+        assert_eq!(
+            sanitise_inner("<span class=\"ai\">new</span> <img src=x onerror=alert(1)>"),
+            "<span class=\"ai\">new</span>"
+        );
+        assert_eq!(sanitise_inner("one</p><p>two"), "one<br>two");
+        assert_eq!(sanitise_inner(""), "");
     }
 }

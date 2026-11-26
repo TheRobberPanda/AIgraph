@@ -140,6 +140,10 @@ const notes: MockNote[] = [
 ];
 let nextNote = 5;
 let nextTrash = 100;
+let nextVersion = 1;
+let nextComment = 1;
+const versions: { id: number; note_id: number; pid: string; kind: string; html: string; created_at: string }[] = [];
+const comments: { id: number; note_id: number; pid: string; text: string; created_at: string }[] = [];
 let chatNotes: number[] = [];
 
 const plainText = (html: string) => new DOMParser().parseFromString(html.replace(/<\/(p|h[1-3]|blockquote)>/g, " "), "text/html").body.textContent ?? "";
@@ -684,58 +688,55 @@ const handlers: Record<string, (a: Args) => unknown> = {
       ],
     };
   },
-  // Hints that point at the paragraphs it was given: the first becomes a
-  // title when it is short, an own-addition becomes a quote, and a phrase from
-  // a short list is set in italics where the paragraph holds it.
-  note_styles: async (a) => {
-    await wait(500);
-    const paragraphs = (a.paragraphs as string[]) ?? [];
-    const phrases = ["rest is part of the work", "the days you do not want to", "one decision per item", "Finish", "a bad mood"];
-    const hints: { para: number; block: string; italic: string[] }[] = [];
-    paragraphs.forEach((p, para) => {
-      const block = para === 0 && p.split(/\s+/).length <= 4 ? "title" : /^my own/i.test(p) ? "quote" : "text";
-      const italic = phrases.filter((phrase) => p.includes(phrase));
-      hints.push({ para, block, italic });
-    });
-    return hints;
-  },
-  // Changes to the words, to make a page fit to publish. Each rule names a phrase
-  // of the seed notes; one is offered where the paragraph holds it word for word,
-  // as the backend would have checked.
-  note_edits: async (a) => {
-    await wait(600);
-    const rules: [string, string, string][] = [
-      ["clear", "Ideas for the Tuesday review", "Agenda for the Tuesday review"],
-      ["polish", "keep it to twenty minutes", "limit it to twenty minutes"],
-      ["tighten", "and nobody presents slides", "and no slides"],
-      ["polish", "I should plan the rest days the way I plan the hard ones", "I should plan rest days as deliberately as hard ones"],
-      ["fix", "My own addition:", "My own addition —"],
-      ["clear", "You asked whether a habit survives a bad mood", "You asked whether a habit can survive a bad mood"],
-      ["tighten", "if it was small enough to do on the worst day", "if it is small enough for the worst day"],
-      ["clear", "Start with", "Begin with"],
-    ];
-    const paragraphs = (a.paragraphs as string[]) ?? [];
-    const hints: { para: number; kind: string; was: string; now: string }[] = [];
-    paragraphs.forEach((p, para) => {
-      for (const [kind, was, now] of rules) if (p.includes(was)) hints.push({ para, kind, was, now });
-    });
-    return hints;
-  },
-  // Plainer wording for one paragraph. Like the backend, it is shown that paragraph
-  // only, and a rule is offered where the paragraph holds its phrase word for word.
-  note_simplify: async (a) => {
-    await wait(400);
-    const rules: [string, string][] = [
-      ["and nobody presents slides", "and no slides"],
-      ["if it was small enough to do on the worst day", "if it was small enough for the worst day"],
-      ["I should plan the rest days the way I plan the hard ones", "I should plan rest as I plan the hard days"],
-      ["You asked whether a habit survives a bad mood", "You asked if a habit survives a bad mood"],
-    ];
+  // The Editor menu, one paragraph at a time. The mock cannot edit, so it applies a
+  // small rule per ticked task after a pause like a model's. A rewrite that is the
+  // paragraph again comes back with no text, as the backend sends it, and a
+  // paragraph under three words is refused.
+  note_polish: async (a) => {
+    await wait(900 + Math.random() * 900);
+    const tasks = (a.tasks as string[]) ?? [];
     const paragraph = String(a.paragraph ?? "");
-    if (paragraph.split(/\s+/).filter(Boolean).length < 8) return [];
-    return rules
-      .filter(([was]) => paragraph.includes(was))
-      .map(([was, now]) => ({ para: a.para as number, kind: "tighten", was, now }));
+    if (paragraph.split(/\s+/).filter(Boolean).length < 3) throw "That paragraph is too short to work on.";
+    let text = paragraph;
+    if (tasks.includes("simplify")) {
+      for (const [was, now] of [["and nobody presents slides", "and no slides"], ["if it was small enough to do on the worst day", "if it was small enough for the worst day"], ["the way I plan the hard ones", "as I plan the hard ones"]]) text = text.replace(was, now);
+    }
+    if (tasks.includes("repetition")) text = text.replace(/\b(\w+) \1\b/gi, "$1");
+    if (tasks.includes("punctuation")) {
+      text = text.trim();
+      text = text.charAt(0).toUpperCase() + text.slice(1);
+      if (!/[.!?"”]$/.test(text)) text += ".";
+    }
+    const comment = tasks.includes("notes") ? (paragraph.length > 90 ? "This runs long: which of these is the point?" : "Say who or what this is about.") : "";
+    return { text: tasks.some((t) => t !== "notes") && text !== paragraph ? text : "", comment };
+  },
+  // What a paragraph said before the model's words went over it, and the editor's
+  // notes on a paragraph. Kept in memory, in the order they were made.
+  add_note_version: (a) => {
+    findNote(a.noteId);
+    if (!/^[a-z0-9]{6,16}$/.test(String(a.pid))) throw "that is not a paragraph id";
+    if (!["original", "ai", "edited"].includes(String(a.kind))) throw `"${String(a.kind)}" is not a kind of version`;
+    const v = { id: nextVersion++, note_id: a.noteId as number, pid: String(a.pid), kind: String(a.kind), html: String(a.html ?? ""), created_at: iso(0) };
+    versions.push(v);
+    return v.id;
+  },
+  list_note_versions: (a) =>
+    versions.filter((v) => v.note_id === a.noteId).map((v) => ({ id: v.id, pid: v.pid, kind: v.kind, html: v.html, created_at: v.created_at })),
+  add_note_comment: (a) => {
+    findNote(a.noteId);
+    if (!/^[a-z0-9]{6,16}$/.test(String(a.pid))) throw "that is not a paragraph id";
+    const text = String(a.text ?? "").replace(/\s+/g, " ").trim();
+    if (!text) throw "a note needs some words";
+    const c = { id: nextComment++, note_id: a.noteId as number, pid: String(a.pid), text, created_at: iso(0) };
+    comments.push(c);
+    return c.id;
+  },
+  list_note_comments: (a) =>
+    comments.filter((c) => c.note_id === a.noteId).map((c) => ({ id: c.id, pid: c.pid, text: c.text, created_at: c.created_at })),
+  delete_note_comment: (a) => {
+    const at = comments.findIndex((c) => c.id === a.id);
+    if (at >= 0) comments.splice(at, 1);
+    return null;
   },
   // Changes the writer asked for in the chat's edit mode. The mock cannot read an
   // instruction, so it offers one rule per seed phrase, as the backend would have

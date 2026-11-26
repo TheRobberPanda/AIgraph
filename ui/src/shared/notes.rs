@@ -218,18 +218,6 @@ pub struct Probe {
     pub questions: Vec<String>,
 }
 
-/// One proposal for how a paragraph of the page should look. `para` counts the
-/// page's blocks that have words in them, from nought; `block` is one of
-/// "title", "heading", "quote" and "text"; `italic` names phrases inside it.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct StyleHint {
-    pub para: usize,
-    #[serde(default)]
-    pub block: String,
-    #[serde(default)]
-    pub italic: Vec<String>,
-}
-
 /// A word the writer's notes keep reaching for, with what they seem to mean by
 /// it and the notes and words it was drawn from.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -248,17 +236,92 @@ pub async fn note_probe(note_ids: &[i64]) -> R<Probe> {
     invoke("note_probe", json!({ "noteIds": note_ids })).await
 }
 
-/// Propose styles for a page. `paragraphs` are the plain texts of its blocks
-/// that have words in them, in order; each hint's `para` indexes that list.
-pub async fn note_styles(paragraphs: &[String]) -> R<Vec<StyleHint>> {
-    invoke("note_styles", json!({ "paragraphs": paragraphs })).await
+// ── the Editor menu: a paragraph at a time ──────────────────────────────────
+//
+// What the Editor menu does is in `components/notes/editor_menu.rs`, and the
+// logic with no drawing in it in `shared/polish.rs`. These are the commands it
+// uses: one request to the model for one paragraph, and the rows that keep what
+// the writer had written and what the editor said about it. The backend's
+// `note_edits`, `note_simplify` and `note_styles` are still there, but nothing in
+// the window asks them any more.
+
+/// What the editor gave back for one paragraph: its rewrite (empty to leave the
+/// paragraph as it is) and its note to the writer (empty for none).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct Polished {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub comment: String,
 }
 
-// ── the Editor: changes to a page's words ───────────────────────────────────
+/// What a paragraph said before it was rewritten (or, later, after).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct NoteVersion {
+    pub id: i64,
+    pub pid: String,
+    /// `original`; `ai` and `edited` are reserved.
+    pub kind: String,
+    /// The inside of the paragraph, in the body's subset.
+    pub html: String,
+    pub created_at: String,
+}
+
+/// The editor's note on a paragraph.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct NoteComment {
+    pub id: i64,
+    pub pid: String,
+    pub text: String,
+    pub created_at: String,
+}
+
+/// Ask the model about ONE paragraph, under the ticked `tasks` (the backend's
+/// names: `punctuation`, `simplify`, `repetition`, `notes`). `before` and `after`
+/// are the paragraphs beside it, which it may read and not change. An error is a
+/// paragraph that was skipped.
+pub async fn note_polish(
+    tasks: &[&str],
+    paragraph: &str,
+    before: &str,
+    after: &str,
+) -> R<Polished> {
+    invoke(
+        "note_polish",
+        json!({ "tasks": tasks, "paragraph": paragraph, "before": before, "after": after }),
+    )
+    .await
+}
+
+/// Keep what a paragraph said, under its id, before the model's words go over it.
+pub async fn add_note_version(note_id: i64, pid: &str, kind: &str, html: &str) -> R<i64> {
+    invoke("add_note_version", json!({ "noteId": note_id, "pid": pid, "kind": kind, "html": html }))
+        .await
+}
+
+pub async fn list_note_versions(note_id: i64) -> R<Vec<NoteVersion>> {
+    invoke("list_note_versions", json!({ "noteId": note_id })).await
+}
+
+pub async fn add_note_comment(note_id: i64, pid: &str, text: &str) -> R<i64> {
+    invoke("add_note_comment", json!({ "noteId": note_id, "pid": pid, "text": text })).await
+}
+
+pub async fn list_note_comments(note_id: i64) -> R<Vec<NoteComment>> {
+    invoke("list_note_comments", json!({ "noteId": note_id })).await
+}
+
+pub async fn delete_note_comment(id: i64) -> R<()> {
+    invoke("delete_note_comment", json!({ "id": id })).await
+}
+
+// ── the chat's Edit mode, and the tracked changes a page may still hold ─────
 
 /// What a change to the words is for. Each has its own colour on the page
 /// (`chg-fix`, `chg-clear`, `chg-tighten`, `chg-polish` in `styles/notes.css`);
-/// yellow is the notebook's own and none of them uses it.
+/// yellow is the model's ink (`.ai`) and none of them uses it. No new change is
+/// made any more (the chat's Edit mode and the Editor menu write yellow ink), but
+/// a page that holds one still draws it and offers to accept or revert it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditKind {
     Fix,
@@ -327,7 +390,7 @@ impl EditKind {
 pub const WAS_ATTR: &str = "data-was";
 
 /// One proposed replacement, as the backend sends it. `para` counts the page's
-/// blocks that have words in them, from nought, as for a style.
+/// blocks that have words in them, from nought.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct EditHint {
     pub para: usize,
@@ -339,10 +402,18 @@ pub struct EditHint {
     pub now: String,
 }
 
-/// One row of the Editor's window: a phrase and what would stand in its place.
+/// One block of the page as the chat's Edit mode read it: its words. The model
+/// is shown these, and its changes count in them (`EditHint::para`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageBlock {
+    pub text: String,
+}
+
+/// One change the chat's Edit mode was asked for: a phrase and what is to stand
+/// in its place.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditRow {
-    /// The row's place in the list, which is what the ticks are kept by.
+    /// The row's place in the list.
     pub id: usize,
     pub para: usize,
     pub kind: EditKind,
@@ -354,7 +425,7 @@ pub struct EditRow {
 /// the page does not have (the model counted wrong), of a kind not known, that
 /// replaces a phrase the paragraph does not hold or with itself would each do
 /// nothing, so they are left out, and so is a phrase that is already a row.
-pub fn edit_rows(hints: &[EditHint], blocks: &[StyleBlock]) -> Vec<EditRow> {
+pub fn edit_rows(hints: &[EditHint], blocks: &[PageBlock]) -> Vec<EditRow> {
     let mut rows: Vec<EditRow> = Vec::new();
     for hint in hints {
         let Some(block) = blocks.get(hint.para) else { continue };
@@ -388,27 +459,13 @@ pub fn utf16_span(text: &str, phrase: &str) -> Option<(u32, u32)> {
     Some((start, start + len))
 }
 
-/// Propose changes to the words of a page. `paragraphs` are the plain texts of
-/// its blocks that have words in them, in order; each hint's `para` indexes that
-/// list, and each `was` is in its paragraph word for word.
-pub async fn note_edits(paragraphs: &[String]) -> R<Vec<EditHint>> {
-    invoke("note_edits", json!({ "paragraphs": paragraphs })).await
-}
-
-/// Plainer wording for one paragraph of the page, as `tighten` hints whose `para`
-/// is the `para` given. The model is shown this paragraph and no other, so a page
-/// is simplified by one call for each paragraph, never by one call for the page.
-pub async fn note_simplify(para: usize, paragraph: &str) -> R<Vec<EditHint>> {
-    invoke("note_simplify", json!({ "para": para, "paragraph": paragraph })).await
-}
-
 /// How long an instruction to the model about a note may be; the backend
 /// refuses longer (`MAX_INSTRUCTION_CHARS`).
 pub const MAX_INSTRUCTION_CHARS: usize = 1_000;
 
 /// Changes to the page as the writer asked, from the chat's edit mode:
-/// `polish` hints over the same paragraphs `note_edits` takes, each phrase in
-/// its paragraph word for word. Nothing is applied here.
+/// `polish` hints over the plain texts of the page's blocks that have words in
+/// them, each phrase in its paragraph word for word. Nothing is applied here.
 pub async fn note_instruct(paragraphs: &[String], instruction: &str) -> R<Vec<EditHint>> {
     invoke("note_instruct", json!({ "paragraphs": paragraphs, "instruction": instruction })).await
 }
@@ -722,114 +779,6 @@ pub fn quality_tip(quality: f64, why: &str, strong: &str) -> String {
     }
 }
 
-// ── styles ──────────────────────────────────────────────────────────────────
-
-/// The four kinds of block the Styles window can ask for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StyleRole {
-    Title,
-    Heading,
-    Quote,
-    Text,
-}
-
-impl StyleRole {
-    /// The model's word for it, in any case; `None` for a word it should not
-    /// have used.
-    pub fn parse(name: &str) -> Option<StyleRole> {
-        match name.trim().to_lowercase().as_str() {
-            "title" => Some(StyleRole::Title),
-            "heading" => Some(StyleRole::Heading),
-            "quote" => Some(StyleRole::Quote),
-            "text" => Some(StyleRole::Text),
-            _ => None,
-        }
-    }
-
-    /// The tag the page keeps the block in, and the toolbar's `formatBlock`
-    /// asks for: a title is the page's `h1`, a heading its `h2`.
-    pub fn tag(self) -> &'static str {
-        match self {
-            StyleRole::Title => "h1",
-            StyleRole::Heading => "h2",
-            StyleRole::Quote => "blockquote",
-            StyleRole::Text => "p",
-        }
-    }
-
-    /// The role a tag already plays. A third-level heading is none of the four.
-    pub fn of_tag(tag: &str) -> Option<StyleRole> {
-        match tag.to_lowercase().as_str() {
-            "h1" => Some(StyleRole::Title),
-            "h2" => Some(StyleRole::Heading),
-            "blockquote" => Some(StyleRole::Quote),
-            "p" => Some(StyleRole::Text),
-            _ => None,
-        }
-    }
-}
-
-/// One block of the page as the Styles window sees it: its words, and the role
-/// it plays now.
-#[derive(Clone, Debug, PartialEq)]
-pub struct StyleBlock {
-    pub text: String,
-    pub role: Option<StyleRole>,
-}
-
-/// One row of the Styles window: a paragraph, and what is proposed for it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct StyleRow {
-    pub para: usize,
-    /// The paragraph's opening, to know it by.
-    pub excerpt: String,
-    /// The role proposed, when it is not the one the block has already.
-    pub role: Option<StyleRole>,
-    /// Phrases to set in italics; every one is in the paragraph's words.
-    pub italic: Vec<String>,
-}
-
-/// How many characters of a paragraph stand for it in the Styles window.
-const EXCERPT_CHARS: usize = 60;
-
-/// The model's hints as rows, one per paragraph, in page order. A hint for a
-/// paragraph the page does not have (the model counted wrong), a role that
-/// is already the block's, and a phrase the paragraph does not hold would each
-/// do nothing, so they are left out; a paragraph left with nothing to change
-/// is not a row. Two hints for one paragraph are one row, the later role
-/// winning.
-pub fn style_rows(hints: &[StyleHint], blocks: &[StyleBlock]) -> Vec<StyleRow> {
-    let mut by_para: BTreeMap<usize, (Option<StyleRole>, Vec<String>)> = BTreeMap::new();
-    for hint in hints {
-        let Some(block) = blocks.get(hint.para) else { continue };
-        let entry = by_para.entry(hint.para).or_default();
-        if let Some(role) = StyleRole::parse(&hint.block) {
-            entry.0 = Some(role);
-        }
-        for phrase in &hint.italic {
-            let phrase = phrase.trim();
-            if !phrase.is_empty()
-                && block.text.contains(phrase)
-                && !entry.1.iter().any(|p| p == phrase)
-            {
-                entry.1.push(phrase.to_string());
-            }
-        }
-    }
-    by_para
-        .into_iter()
-        .filter_map(|(para, (role, italic))| {
-            let block = &blocks[para];
-            let role = role.filter(|r| Some(*r) != block.role);
-            if role.is_none() && italic.is_empty() {
-                return None;
-            }
-            let opening = block.text.split_whitespace().collect::<Vec<_>>().join(" ");
-            Some(StyleRow { para, excerpt: clip(&opening, EXCERPT_CHARS), role, italic })
-        })
-        .collect()
-}
-
 /// What a proposal was drawn from: the titles of its notes, in the order the
 /// model named them. A note that is not in `notes` (set aside since, or in
 /// another folder) is left out rather than shown as a number.
@@ -1084,6 +1033,10 @@ mod tests {
         EditHint { para, kind: kind.into(), was: was.into(), now: now.into() }
     }
 
+    fn block(text: &str) -> PageBlock {
+        PageBlock { text: text.into() }
+    }
+
     #[test]
     fn the_four_kinds_are_named_and_classed_once_each() {
         for k in EditKind::ALL {
@@ -1100,8 +1053,8 @@ mod tests {
     #[test]
     fn a_hint_that_would_do_nothing_is_not_a_row() {
         let page = [
-            block("i think rest is kinda part of the work", StyleRole::Text),
-            block("Other words here", StyleRole::Text),
+            block("i think rest is kinda part of the work"),
+            block("Other words here"),
         ];
         let rows = edit_rows(
             &[
@@ -1404,8 +1357,14 @@ mod tests {
             "quality":0.5,"words":2,"archived":false,"updated_at":""}"#;
         let note: NoteSummary = serde_json::from_str(sent).unwrap();
         assert_eq!(note.quality_why, "");
-        let hint: StyleHint = serde_json::from_str(r#"{"para":2,"block":"quote"}"#).unwrap();
-        assert!(hint.italic.is_empty());
+    }
+
+    #[test]
+    fn a_reply_with_a_part_missing_still_reads() {
+        let said: Polished = serde_json::from_str(r#"{"text":"New words."}"#).unwrap();
+        assert_eq!((said.text.as_str(), said.comment.as_str()), ("New words.", ""));
+        let none: Polished = serde_json::from_str("{}").unwrap();
+        assert_eq!(none, Polished::default());
     }
 
     #[test]
@@ -1415,71 +1374,5 @@ mod tests {
         assert_eq!(named, vec![(3, "Habits".to_string()), (1, "On rest".to_string())]);
         // A note with no title is named by its opening, or by nothing.
         assert_eq!(note_titles(&[2], &notes, "Untitled note")[0].1, "Untitled note");
-    }
-
-    #[test]
-    fn roles_go_by_the_models_words_and_the_pages_tags() {
-        assert_eq!(StyleRole::parse(" Quote "), Some(StyleRole::Quote));
-        assert_eq!(StyleRole::parse("subtitle"), None);
-        assert_eq!(StyleRole::Title.tag(), "h1");
-        assert_eq!(StyleRole::Heading.tag(), "h2");
-        assert_eq!(StyleRole::of_tag("BLOCKQUOTE"), Some(StyleRole::Quote));
-        assert_eq!(StyleRole::of_tag("h3"), None);
-    }
-
-    fn block(text: &str, role: StyleRole) -> StyleBlock {
-        StyleBlock { text: text.into(), role: Some(role) }
-    }
-
-    fn hint(para: usize, role: &str, italic: &[&str]) -> StyleHint {
-        StyleHint { para, block: role.into(), italic: italic.iter().map(|s| s.to_string()).collect() }
-    }
-
-    #[test]
-    fn hints_become_rows_in_page_order_one_per_paragraph() {
-        let blocks = vec![
-            block("On rest", StyleRole::Text),
-            block("Rest is part of the work, not a break from it.", StyleRole::Text),
-            block("Plan the rest days.", StyleRole::Text),
-        ];
-        let rows = style_rows(
-            &[hint(2, "quote", &[]), hint(1, "text", &["not a break"]), hint(0, "title", &[]), hint(2, "heading", &[])],
-            &blocks,
-        );
-        assert_eq!(rows.iter().map(|r| r.para).collect::<Vec<_>>(), vec![0, 1, 2]);
-        assert_eq!(rows[0].role, Some(StyleRole::Title));
-        // Already text: the role is not a change, the phrase is.
-        assert_eq!((rows[1].role, rows[1].italic.clone()), (None, vec!["not a break".to_string()]));
-        // The later of two hints for a paragraph wins.
-        assert_eq!(rows[2].role, Some(StyleRole::Heading));
-    }
-
-    #[test]
-    fn a_hint_that_could_change_nothing_is_not_a_row() {
-        let blocks = vec![block("On rest", StyleRole::Heading), block("Some words here.", StyleRole::Text)];
-        let rows = style_rows(
-            &[
-                // Already a heading.
-                hint(0, "heading", &[]),
-                // A phrase the paragraph does not hold, and a made-up role.
-                hint(1, "banner", &["words elsewhere", "  "]),
-                // A paragraph the page does not have.
-                hint(7, "title", &["x"]),
-            ],
-            &blocks,
-        );
-        assert!(rows.is_empty());
-        assert!(style_rows(&[], &blocks).is_empty());
-    }
-
-    #[test]
-    fn a_phrase_is_listed_once_and_the_row_is_named_by_the_paragraphs_opening() {
-        let long = "word ".repeat(30);
-        let blocks = vec![block(&format!("  {long}"), StyleRole::Text)];
-        let rows = style_rows(&[hint(0, "text", &["word word", "word word"])], &blocks);
-        assert_eq!(rows[0].italic, vec!["word word".to_string()]);
-        assert!(rows[0].excerpt.ends_with('…'));
-        assert!(rows[0].excerpt.starts_with("word word"));
-        assert!(rows[0].excerpt.chars().count() <= EXCERPT_CHARS + 1);
     }
 }

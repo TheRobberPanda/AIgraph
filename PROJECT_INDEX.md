@@ -50,11 +50,15 @@ Modules are the pipeline stages; each holds an invariant. Order matters.
                    a reverse tree (`idea_links`); AI grouping proposals and idea
                    ratings. Rows and guards in `store/hierarchy.rs`.
 - `notes/`       — the notebook: pages of rich text, a sanitised HTML subset where
-                   `<span class="ai">` marks the model's own words and
-                   `<span class="chg-KIND" data-was="…">` an Editor change awaiting accept
-                   or revert (`edits.rs` = its prompt and checker). `mod.rs` =
-                   sanitiser, plain/markdown renderers, prompts and reply cleaning
-                   for `note_ai` / `note_suggest_prompts`. Rows, and the one-off
+                   `<span class="ai">` marks the model's own words (yellow, until the
+                   person merges them), every block carries a `data-pid` id, and an old
+                   `<span class="chg-KIND" data-was="…">` is a phrase-level change awaiting
+                   accept or revert (`edits.rs` = its prompt and checker; the chat's Edit
+                   note still uses it). `polish.rs` = the Editor menu's one-paragraph
+                   request and the checks on a rewrite. `mod.rs` =
+                   sanitiser, paragraph ids, plain/markdown renderers, prompts and reply cleaning
+                   for `note_ai` / `note_suggest_prompts`. Rows (and a paragraph's
+                   versions and comments), and the one-off
                    conversation -> note sync, are in `store/notes.rs`. A markdown
                    mirror is written to `<app data>/notes/<id>.md` (AI spans as
                    `<ai>…</ai>`). The Tauri commands sit at the end of `commands.rs`.
@@ -105,7 +109,7 @@ build:ui` compiles `ui/` into `src/wasm/` (git-ignored); `build` runs it first,
   `views` (+ review), `compose` (+ outputs, book, ask), `chat_mode` (Ask / Edit / Chat), `chat_context` (the open note as
   the chat's context; other conversations), `imports`, `notice`
   (+ intake), `helper` (Bubik; prompt text in `shared/prompts/*.txt`), `talks`,
-  `notes` (types, command wrappers, list label/filter, AI paragraph html), `recall`, `similarity` (+ repeats), `voice`, `i18n` (+ generated
+  `notes` (types, command wrappers, list label/filter, AI paragraph html), `polish` (the Editor menu's logic: tasks, which paragraphs a run takes, paragraph ids), `recall`, `similarity` (+ repeats), `voice`, `i18n` (+ generated
   `i18n_table.rs`), `minimap`, `live_read`, `document`, `escape`, `hooks`,
   `small` (sessions, trash, definitions, dictation, recents, making, waiting).
 - `ui/src/components/` — one module per React file, all ported: `kit`
@@ -114,7 +118,8 @@ build:ui` compiles `ui/` into `src/wasm/` (git-ignored); `build` runs it first,
   files), `definitions`, `folders`, `queue`, `review`, `wire_log`, `credits`,
   `graph` (hand-rolled force simulation — no d3), `fork_map` / `fork_minimap`,
   `notes_list` (the Notes list place: the old conversations rail, merged with the notes; the conversations had about a note are child rows under it), `ideas`, `notes` (the Notes editor place, the home screen: a
-  contenteditable page, selection menu, Continue button), `mode_menu` (the composer's mode pill), `ask_card` (Ask mode's
+  contenteditable page, selection menu, Continue button, Merge changes; submodules `notes/editor_menu.rs` = the Editor menu and its run,
+  `notes/comments.rs` = the editor's notes beside the page), `mode_menu` (the composer's mode pill), `ask_card` (Ask mode's
   answer card), `other_convs` ("Other conversations" under the chat), `books` (the Outputs place: a shelf of books),
   `make` (its composer), `outputs` (one output's page), `book_writer`,
   `settings`, `models`, `engine`, `runtime`, `route_picker`, `helper`, `mic`,

@@ -2,16 +2,23 @@
 //! it beside the list.
 //!
 //! The window opens here. A note is a short document the writer shapes by
-//! hand; the model can add to it, and everything it adds is set in its own
-//! colour and typeface (`span.ai`) so the page always shows who wrote what.
-//! The model inserts — after the paragraph it was asked about — and does not
-//! replace a word the writer put down, with one exception: the Editor. Its
-//! proposals are listed in a window, and only the ones the writer ticks go into
-//! the text, each as a tracked change (`span.chg-KIND`, the original kept in
-//! `data-was`) coloured by what it is for. Hovering one offers to accept it,
-//! to ask for another, or to put the original back; until then the writer's
-//! words are one click from returning. To drop what the model wrote the writer
-//! deletes it, like any other text.
+//! hand; the model can add to it, and everything it adds is yellow (`span.ai`,
+//! `--gold`) so the page always shows who wrote what, and what is still waiting
+//! to be taken as the writer's own. The model inserts — after the paragraph it
+//! was asked about — and does not replace a word the writer put down, with two
+//! exceptions, both asked for: the Editor menu's Rewrite (`notes/editor_menu.rs`)
+//! and the chat's Edit mode (`instruct_note`). Each puts its new wording over a
+//! paragraph's own as yellow ink, and only after the writer's paragraph has been
+//! kept as an `original` version, so that it can be put back (right-click the
+//! yellow words) however the page has changed since. The writer takes yellow
+//! words as their own, one stretch at a time (right-click: Accept changes) or all
+//! at once (Merge changes in the head). To drop what the model wrote the writer
+//! deletes it, like any other text. Pages made before this may still hold a
+//! tracked change (`span.chg-KIND`, the original in `data-was`): hovering one
+//! offers to accept it, to ask for another, or to put the original back.
+//!
+//! Every block has a stable id (`data-pid`), which the backend gives it on save
+//! and which versions and the editor's notes (`notes/comments.rs`) are tied to.
 //!
 //! The list of notes is `notes_list.rs`, a place of its own: the editor shows
 //! whichever note `open_note` names, and anything that can pick a note sets it.
@@ -27,8 +34,11 @@
 //! straight away, from a snapshot kept as the writer types, so nothing waits
 //! on a timer that the screen outlived.
 
+mod comments;
+mod editor_menu;
+
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use leptos::ev;
@@ -39,20 +49,23 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Element, Node};
 
-use crate::components::kit::Sheet;
-use crate::icons::{IconChats, IconClose, IconPencil, IconPlus, IconSliders};
-use crate::local::{on_cleanup, listen_dom, sleep};
+use crate::components::lists::{ContextMenu, MenuItem};
+use crate::icons::{IconCheck, IconChats, IconPencil, IconPlus, IconRewind};
+use crate::local::{cb, on_cleanup, listen_dom, sleep};
 use crate::on_bus;
 use crate::shared::escape::use_escape_layer;
 use crate::shared::i18n::{t, tv};
 use crate::shared::notes::{
-    ai_html, canonical_html, clip, create_note, edit_rows, get_note, join_blocks,
-    list_notes, mark_fresh, note_ai, note_edit_other, note_edits, note_instruct, note_simplify,
-    note_styles, note_suggest_prompts, paste_html, save_note, style_rows,
-    take_fresh, utf16_span, AiAction, EditHint, EditKind, EditRow, NoteChange, NoteSummary, StyleBlock,
-    StyleRole, StyleRow, NOTE_CHANGED, WAS_ATTR,
+    add_note_version, ai_html, canonical_html, clip, create_note, edit_rows, get_note, join_blocks,
+    list_note_comments, list_note_versions, list_notes, mark_fresh, note_ai, note_edit_other,
+    note_instruct, note_suggest_prompts, paste_html, save_note, take_fresh, utf16_span, AiAction,
+    EditKind, EditRow, NoteChange, NoteComment, NoteSummary, PageBlock, NOTE_CHANGED, WAS_ATTR,
 };
 use crate::shared::notice::{notify, warn};
+use crate::shared::polish::{self, BlockInfo, PID_ATTR};
+
+use comments::{CommentLayer, Spot};
+use editor_menu::EditorMenu;
 
 /// How long after the last keystroke the note is written.
 const AUTOSAVE_MS: i32 = 800;
@@ -286,6 +299,25 @@ struct Ed {
     /// one selection when it is clicked, and a toolbar button pressed from
     /// there should still know what it was for.
     saved: StoredValue<Option<SendWrapper<web_sys::Range>>>,
+    /// How many stretches of the model's words (yellow) are waiting on the page,
+    /// for the Merge changes button.
+    ai_spans: RwSignal<usize>,
+    /// What an Editor run has done: paragraphs finished, and in all. `None`
+    /// while there is no run.
+    run: RwSignal<Option<(usize, usize)>>,
+    /// Raised by Stop. Read by a run before each request.
+    stop: StoredValue<bool>,
+    /// The paragraphs a request is out for, by id, so they can look busy.
+    working: RwSignal<HashSet<String>>,
+    /// The editor's notes on this page's paragraphs.
+    comments: RwSignal<Vec<NoteComment>>,
+    /// The paragraphs whose notes are open, by id.
+    open_notes: RwSignal<HashSet<String>>,
+    /// Where the paragraphs with notes are, for their icons and open notes.
+    spots: RwSignal<Vec<Spot>>,
+    /// The writer's own words from before the model's went over them: for each
+    /// paragraph (by id) the latest `original`, as the inside of the block.
+    originals: StoredValue<HashMap<String, String>>,
 }
 
 impl Ed {
@@ -300,10 +332,17 @@ impl Ed {
             return;
         }
         let Some(doc) = self.doc_el() else { return };
+        // Every block has an id of its own before it is written, so that what is
+        // kept against a paragraph still finds it.
+        ensure_pids(&doc);
         // A page with no words on it is an empty body, not a bare paragraph.
         let blank = page_is_blank(&doc);
         let body = if blank { String::new() } else { canonical_html(&doc.inner_html()) };
         let _ = self.blank.try_set(blank);
+        let waiting = ai_spans(&doc).len();
+        if self.ai_spans.try_get_untracked() != Some(waiting) {
+            let _ = self.ai_spans.try_set(waiting);
+        }
         let Some(epoch) = self.snap.try_update_value(|s| {
             s.body = body;
             s.dirty = true;
@@ -509,10 +548,8 @@ fn Editor(
     let from_chat = RwSignal::new(false);
     let load_error = RwSignal::new(None::<String>);
     let menu = RwSignal::new(None::<Captured>);
-    // The Editor's window, which the toolbar opens.
-    let editing = RwSignal::new(false);
-    // The Editor's window again, asked to simplify the wording a paragraph at a time.
-    let simplifying = RwSignal::new(false);
+    // The yellow words that were right-clicked, and the menu offered for them.
+    let ai_menu = RwSignal::new(None::<AiMenu>);
     // The tracked change the pointer is on, and the menu that is offered for it.
     let change = RwSignal::new(None::<Hovered>);
     // Bumped to call off a menu that was about to open or close.
@@ -532,6 +569,14 @@ fn Editor(
         active: StoredValue::new(None),
         hover_y: StoredValue::new(None),
         saved: StoredValue::new(None),
+        ai_spans: RwSignal::new(0),
+        run: RwSignal::new(None),
+        stop: StoredValue::new(false),
+        working: RwSignal::new(HashSet::new()),
+        comments: RwSignal::new(Vec::new()),
+        open_notes: RwSignal::new(HashSet::new()),
+        spots: RwSignal::new(Vec::new()),
+        originals: StoredValue::new(HashMap::new()),
     };
     let doc = ed.doc;
     let page = ed.page;
@@ -551,9 +596,9 @@ fn Editor(
 
     // The page can change width after it has loaded (the list beside it
     // finishes drawing, a panel opens, the window is resized), and the Continue
-    // button was placed for the old wrapping. The browser may still deliver a
-    // notification after this page has gone, so the callback is made inert by a
-    // flag rather than dropped.
+    // button and the icons of the editor's notes were placed for the old
+    // wrapping. The browser may still deliver a notification after this page has
+    // gone, so the callback is made inert by a flag rather than dropped.
     let gone = Rc::new(Cell::new(false));
     {
         let gone = gone.clone();
@@ -569,6 +614,7 @@ fn Editor(
         let on_resize = Closure::<dyn FnMut()>::new(move || {
             if !gone.get() {
                 ed.reposition();
+                comments::relayout(ed);
             }
         });
         if let Ok(observer) = web_sys::ResizeObserver::new(on_resize.as_ref().unchecked_ref()) {
@@ -586,9 +632,27 @@ fn Editor(
                     s.body = if page_is_blank(&el) { String::new() } else { canonical_html(&el.inner_html()) };
                     s.dirty = false;
                 });
+                let _ = ed.ai_spans.try_set(ai_spans(&el).len());
                 // Enter in the page starts a `<p>`, not the browser's `<div>`.
                 command("defaultParagraphSeparator", Some("p"));
                 let _ = ed.ready.try_set(true);
+                // What was kept of the writer's paragraphs, and what the editor
+                // said about them. The page does not wait for either.
+                leptos::task::spawn_local(async move {
+                    if let Ok(versions) = list_note_versions(id).await {
+                        let _ = ed.originals.try_update_value(|o| {
+                            // Oldest first, so the latest of a paragraph is what stays.
+                            for v in versions.into_iter().filter(|v| v.kind == "original") {
+                                o.insert(v.pid, v.html);
+                            }
+                        });
+                    }
+                });
+                leptos::task::spawn_local(async move {
+                    if let Ok(list) = list_note_comments(id).await {
+                        let _ = ed.comments.try_set(list);
+                    }
+                });
                 // The title is enabled a moment after `ready` is set.
                 crate::local::frame(move || {
                     if fresh {
@@ -692,16 +756,59 @@ fn Editor(
     };
     let show_continue = Memo::new(move |_| ed.cont.get().is_some() && menu.get().is_none());
 
-    let open_editor = move |_| {
-        if ed.ready.get_untracked() {
-            editing.set(true);
+    // Right-clicking yellow words offers to take them as the writer's own, or to
+    // put the writer's paragraph back. A right-click anywhere else on the page is
+    // left to the browser. Listened for on the document and checked against the
+    // page, as the selection is, because the page is only there once it has loaded.
+    listen_dom(&document(), "contextmenu", None, move |e| {
+        let Some(doc) = ed.doc_el() else { return };
+        let Some(pointer) = e.dyn_ref::<web_sys::MouseEvent>() else { return };
+        let Some(span) = e
+            .target()
+            .and_then(|t| t.dyn_into::<Node>().ok())
+            .and_then(|n| ai_of(&doc, &n))
+        else {
+            return;
+        };
+        e.prevent_default();
+        let can_revert = top_block(&doc, &span)
+            .and_then(|b| pid_of(&b))
+            .is_some_and(|pid| ed.originals.with_value(|o| o.contains_key(&pid)));
+        ai_menu.set(Some(AiMenu {
+            x: f64::from(pointer.client_x()),
+            y: f64::from(pointer.client_y()),
+            span: SendWrapper::new(span),
+            can_revert,
+        }));
+    });
+    let ai_items = move |at: &AiMenu| {
+        let (accept, revert) = (at.span.clone(), at.span.clone());
+        let mut items = vec![MenuItem::new(
+            t("notes_ai_accept"),
+            cb(move |()| {
+                accept_change(&accept);
+                ai_menu.set(None);
+                ed.touch();
+                ed.reposition();
+                comments::relayout(ed);
+            }),
+        )
+        .icon(|| view! { <IconCheck /> })];
+        if at.can_revert {
+            items.push(
+                MenuItem::new(
+                    t("notes_ai_revert"),
+                    cb(move |()| {
+                        ai_menu.set(None);
+                        revert_to_original(ed, &revert);
+                    }),
+                )
+                .icon(|| view! { <IconRewind /> }),
+            );
         }
+        items
     };
-    let open_simplifier = move |_| {
-        if ed.ready.get_untracked() {
-            simplifying.set(true);
-        }
-    };
+    let merge = move |_| merge_changes(ed);
 
     // The menu of a tracked change comes a moment after the pointer settles on
     // it, and goes a moment after the pointer has left both the words and the
@@ -789,6 +896,19 @@ fn Editor(
                         Status::Failed => t("notes_save_failed"),
                     }}
                 </span>
+                // Only while some of the page is the model's, in yellow.
+                {move || (ed.ai_spans.get() > 0).then(|| view! {
+                    <button
+                        type="button"
+                        class="nt-merge"
+                        data-tip=move || t("notes_merge_tip")
+                        on:mousedown=keep_selection
+                        on:click=merge
+                    >
+                        <IconCheck />
+                        {move || t("notes_merge")}
+                    </button>
+                })}
             </div>
 
             <div class="nt-toolbar" role="toolbar">
@@ -856,26 +976,7 @@ fn Editor(
                     {move || t("notes_style_quote")}
                 </button>
                 <span class="nt-tool-grow"></span>
-                <button
-                    type="button"
-                    class="nt-tool"
-                    data-tip=move || t("notes_editor_tip")
-                    disabled=move || !ed.ready.get()
-                    on:click=open_editor
-                >
-                    <IconSliders />
-                    {move || t("notes_editor")}
-                </button>
-                <button
-                    type="button"
-                    class="nt-tool"
-                    data-tip=move || t("notes_simplify_tip")
-                    disabled=move || !ed.ready.get()
-                    on:click=open_simplifier
-                >
-                    <IconPencil />
-                    {move || t("notes_simplify")}
-                </button>
+                <EditorMenu ed=ed />
             </div>
 
             {move || load_error.get().map(|e| view! {
@@ -918,8 +1019,8 @@ fn Editor(
                 <div class="nt-page" node_ref=page>
                     <div
                         class=move || {
-                            // A page made of a conversation shows the model's turns
-                            // in yellow: that page is mostly the model's words.
+                            // The model's words are yellow on every page; this one
+                            // is made of a conversation, so mostly of them.
                             let mut c = String::from("nt-doc");
                             if ed.blank.get() {
                                 c.push_str(" blank");
@@ -949,6 +1050,7 @@ fn Editor(
                             }
                             ed.touch();
                             ed.reposition();
+                            comments::relayout(ed);
                         }
                         on:mouseover=move |e: ev::MouseEvent| {
                             let Some(doc) = ed.doc_el() else { return };
@@ -1001,6 +1103,7 @@ fn Editor(
                             }
                         }
                     ></div>
+                    <CommentLayer ed=ed />
                     <Show when=move || show_continue.get()>
                         <button
                             type="button"
@@ -1035,11 +1138,14 @@ fn Editor(
                 />
             })}
 
-            {move || editing.get().then(|| view! {
-                <EditorSheet ed=ed simplify=false on_close=Callback::new(move |()| editing.set(false)) />
-            })}
-            {move || simplifying.get().then(|| view! {
-                <EditorSheet ed=ed simplify=true on_close=Callback::new(move |()| simplifying.set(false)) />
+            {move || ai_menu.get().map(|at| view! {
+                <ContextMenu
+                    x=at.x
+                    y=at.y
+                    items=ai_items(&at)
+                    on_close=Callback::new(move |()| ai_menu.set(None))
+                    labelled=true
+                />
             })}
         </div>
     }
@@ -1279,27 +1385,16 @@ fn menu_style(c: &Captured) -> String {
     )
 }
 
-// ── styles ──────────────────────────────────────────────────────────────────
-//
-// The model proposes how the page should look; the writer picks which of it to
-// take. Only the look moves: a block's kind and which phrases are in italics.
-// The words are never touched, and a paragraph that is not what was read (the
-// writer typed with the window open) is left alone.
+// ── the page's blocks, their ids, and the model's yellow words ──────────────
 
 /// The page's top-level blocks that have words in them, in order. This is the
-/// list the model is shown and the list its answers count in.
+/// list the chat's Edit mode shows the model, and the list its changes count in.
 fn worded_blocks(doc: &Element) -> Vec<Element> {
     blocks(doc).into_iter().filter(|b| !page_is_blank(b)).collect()
 }
 
-fn read_blocks(found: &[Element]) -> Vec<StyleBlock> {
-    found
-        .iter()
-        .map(|b| StyleBlock {
-            text: b.text_content().unwrap_or_default(),
-            role: StyleRole::of_tag(&b.tag_name()),
-        })
-        .collect()
+fn read_blocks(found: &[Element]) -> Vec<PageBlock> {
+    found.iter().map(|b| PageBlock { text: b.text_content().unwrap_or_default() }).collect()
 }
 
 /// Every text node under `node`, in the order the words are read.
@@ -1317,131 +1412,139 @@ fn text_nodes(node: &Node, out: &mut Vec<web_sys::Text>) {
     }
 }
 
-/// A range over `start..end` of `block`'s words, counted in the UTF-16 units
-/// the browser counts in, however many text nodes they are spread over.
-fn range_over(block: &Element, start: u32, end: u32) -> Option<web_sys::Range> {
-    let range = document().create_range().ok()?;
+/// A block's id, when it has a valid one.
+fn pid_of(block: &Element) -> Option<String> {
+    block.get_attribute(PID_ATTR).filter(|p| polish::valid_pid(p))
+}
+
+/// Give every block of the page an id of its own: the ones without, the ones
+/// with a bad one, and the ones that copy another's (pressing Enter in the
+/// middle of a paragraph copies its attributes onto the new one). The first holder
+/// of an id keeps it. Run before anything is saved or asked of the model.
+fn ensure_pids(doc: &Element) {
+    let all = blocks(doc);
+    let have: Vec<Option<String>> = all.iter().map(|b| b.get_attribute(PID_ATTR)).collect();
+    for (block, fix) in all.iter().zip(polish::fix_pids(&have, crate::local::fresh_id)) {
+        if let Some(pid) = fix {
+            let _ = block.set_attribute(PID_ATTR, &pid);
+        }
+    }
+}
+
+/// The block with this id, if the page still has it.
+fn block_by_pid(doc: &Element, pid: &str) -> Option<Element> {
+    blocks(doc).into_iter().find(|b| b.get_attribute(PID_ATTR).as_deref() == Some(pid))
+}
+
+/// Is every word of the block yellow? A block with no words is not.
+fn is_all_ai(block: &Element) -> bool {
     let mut texts = Vec::new();
     text_nodes(block, &mut texts);
-    let (mut seen, mut begun) = (0u32, false);
+    let mut any = false;
     for text in texts {
-        let len = text.length();
-        if !begun && start < seen + len {
-            range.set_start(&text, start - seen).ok()?;
-            begun = true;
+        if text.text_content().unwrap_or_default().trim().is_empty() {
+            continue;
         }
-        if begun && end <= seen + len {
-            range.set_end(&text, end - seen).ok()?;
-            return Some(range);
+        any = true;
+        let yellow = text.parent_element().is_some_and(|p| p.closest("span.ai").ok().flatten().is_some());
+        if !yellow {
+            return false;
         }
-        seen += len;
+    }
+    any
+}
+
+/// The page as a run of the Editor menu reads it, block by block.
+fn read_infos(doc: &Element) -> Vec<BlockInfo> {
+    blocks(doc)
+        .iter()
+        .map(|b| BlockInfo {
+            tag: b.tag_name().to_lowercase(),
+            text: b.text_content().unwrap_or_default(),
+            all_ai: is_all_ai(b),
+        })
+        .collect()
+}
+
+/// Every stretch of the model's words (yellow) on the page, in order.
+fn ai_spans(doc: &Element) -> Vec<Element> {
+    let Ok(found) = doc.query_selector_all("span.ai") else { return Vec::new() };
+    (0..found.length())
+        .filter_map(|i| found.item(i))
+        .filter_map(|n| n.dyn_into::<Element>().ok())
+        .collect()
+}
+
+/// The yellow words `node` is somewhere inside, if it is.
+fn ai_of(doc: &Element, node: &Node) -> Option<Element> {
+    if !holds(doc, node) {
+        return None;
+    }
+    let mut here = Some(node.clone());
+    while let Some(n) = here {
+        if is_doc(doc, &n) {
+            return None;
+        }
+        if let Some(el) = n
+            .dyn_ref::<Element>()
+            .filter(|el| el.tag_name().eq_ignore_ascii_case("span") && el.class_list().contains("ai"))
+        {
+            return Some(el.clone());
+        }
+        here = n.parent_node();
     }
     None
 }
 
-/// Is `node` somewhere inside italic words of the page?
-fn inside_italic(doc: &Element, node: &Node) -> bool {
-    let mut here = Some(node.clone());
-    while let Some(n) = here {
-        if is_doc(doc, &n) {
-            return false;
-        }
-        if n.dyn_ref::<Element>().is_some_and(|e| matches!(e.tag_name().as_str(), "EM" | "I")) {
-            return true;
-        }
-        here = n.parent_node();
-    }
-    false
+/// The yellow words that were right-clicked, and where the menu for them goes.
+#[derive(Clone)]
+struct AiMenu {
+    x: f64,
+    y: f64,
+    span: SendWrapper<Element>,
+    /// The paragraph they are in has an original to go back to.
+    can_revert: bool,
 }
 
-/// Set the first appearance of `phrase` in `block` in italics, by the same
-/// command the toolbar's button uses. False when it is not there, or is
-/// already italic: the command is a switch, and a second press would take the
-/// italics off again.
-fn italicise(ed: Ed, doc: &Element, block: &Element, phrase: &str) -> bool {
-    let text = block.text_content().unwrap_or_default();
-    let Some(at) = text.find(phrase) else { return false };
-    let start = u32::try_from(text[..at].encode_utf16().count()).unwrap_or(0);
-    let end = start + u32::try_from(phrase.encode_utf16().count()).unwrap_or(0);
-    let Some(range) = range_over(block, start, end) else { return false };
-    if range.common_ancestor_container().ok().is_some_and(|n| inside_italic(doc, &n)) {
-        return false;
+/// Take all the model's yellow words as the writer's own. Keeps no version of
+/// anything and removes none: the originals stay where they are kept.
+fn merge_changes(ed: Ed) {
+    let Some(doc) = ed.doc_el() else { return };
+    let spans = ai_spans(&doc);
+    if spans.is_empty() {
+        return;
     }
-    // Focus first: it can move the selection, and the selection is the point.
-    ed.focus_doc();
-    let Some(sel) = selection() else { return false };
-    let _ = sel.remove_all_ranges();
-    if sel.add_range(&range).is_err() {
-        return false;
+    let n = spans.len();
+    for span in &spans {
+        accept_change(span);
     }
-    // "On" only when all of the selection already is.
-    if command_on("italic") {
-        return false;
-    }
-    command("italic", None)
+    ed.touch();
+    ed.reposition();
+    comments::relayout(ed);
+    leptos::task::spawn_local(async move { ed.flush().await });
+    notify(if n == 1 { t("notes_merged_one") } else { tv("notes_merged", &[("n", &n)]) });
 }
 
-/// Carry out `rows` on the live page. `read` is the page as it was when the
-/// model was asked, which `rows` count in. Returns how many things changed,
-/// and whether a paragraph was skipped because it is no longer what was read.
-fn apply_styles(ed: Ed, read: &[StyleBlock], rows: &[StyleRow]) -> (usize, bool) {
-    let Some(doc) = ed.doc_el() else { return (0, false) };
-    let (mut changes, mut skipped) = (0, false);
-    for row in rows {
-        // Found again for every row: giving a block another kind replaces its
-        // element, and the words are the only thing that stays the same.
-        let found = |doc: &Element| worded_blocks(doc).get(row.para).cloned();
-        let Some(block) = found(&doc) else {
-            skipped = true;
-            continue;
-        };
-        let was = read.get(row.para).map(|b| b.text.as_str());
-        if was != block.text_content().as_deref() {
-            skipped = true;
-            continue;
-        }
-        if let Some(role) = row.role.filter(|r| StyleRole::of_tag(&block.tag_name()) != Some(*r)) {
-            caret_into(&doc, &block);
-            command("formatBlock", Some(&format!("<{}>", role.tag())));
-            let now = found(&doc).and_then(|b| StyleRole::of_tag(&b.tag_name()));
-            if now == Some(role) {
-                changes += 1;
-            }
-        }
-        let Some(block) = found(&doc) else { continue };
-        for phrase in &row.italic {
-            if italicise(ed, &doc, &block, phrase) {
-                changes += 1;
-            }
-        }
-    }
-    if changes > 0 {
-        if let Some(sel) = selection() {
-            let _ = sel.collapse_to_end();
-        }
-        ed.touch();
-        ed.refresh_marks();
-        ed.reposition();
-    }
-    (changes, skipped)
+/// Put the writer's paragraph back where the yellow words are: the latest
+/// original kept for it replaces the paragraph's content, and the model's words
+/// in it go.
+fn revert_to_original(ed: Ed, span: &Element) {
+    let Some(doc) = ed.doc_el() else { return };
+    let Some(block) = top_block(&doc, span) else { return };
+    let Some(pid) = pid_of(&block) else { return };
+    let Some(html) = ed.originals.with_value(|o| o.get(&pid).cloned()) else { return };
+    block.set_inner_html(&html);
+    ed.touch();
+    ed.reposition();
+    comments::relayout(ed);
 }
 
-fn role_name(role: StyleRole) -> String {
-    t(match role {
-        StyleRole::Title => "notes_style_title",
-        StyleRole::Heading => "notes_style_heading",
-        StyleRole::Quote => "notes_style_quote",
-        StyleRole::Text => "notes_style_text",
-    })
-}
-
-// ── the Editor: tracked changes ─────────────────────────────────────────────
+// ── tracked changes ─────────────────────────────────────────────────────────
 //
-// What the writer ticks in the Editor's window goes into the page as a span of
-// the new words that remembers the old: `<span class="chg-KIND" data-was="…">`.
-// Only a phrase that sits whole inside one plain run of text is changed, so
-// that putting the original back restores exactly what was there, and nothing
-// that is the model's ink or another change is ever written over.
+// A page made before the Editor wrote yellow ink may hold tracked changes: a
+// span of new words that remembers the old, `<span class="chg-KIND" data-was="…">`.
+// They are still drawn, and hovering one offers to accept it, to ask for another
+// wording, or to put the original back. Nothing makes a new one.
 
 /// The kind of change a span is, if it is one.
 fn change_kind(el: &Element) -> Option<EditKind> {
@@ -1491,17 +1594,33 @@ fn plain_text(node: &Node, out: &mut Vec<web_sys::Text>) {
     }
 }
 
-/// Replace the first plain appearance of `row.was` in `block` with a tracked
-/// change holding `row.now`. False when it is not there as plain words in one
-/// piece, which is when it is across a bold or italic edge, or inside the
-/// model's ink or another change.
-fn track_change(block: &Element, row: &EditRow) -> bool {
+// ── the chat's Edit mode ────────────────────────────────────────────────────
+//
+// The writer says in the chat what to change; the model reads the page and says
+// which phrases to replace. Each new wording goes in as the model's yellow ink,
+// in place of the phrase, inside its own paragraph, and the paragraph as the
+// writer had it is kept first as an `original` version (once for each paragraph,
+// however many phrases of it change), so that it can be put back. Only a phrase
+// that sits whole in one run of the writer's plain words is replaced: not one
+// across a bold or italic edge, and never one inside yellow words or a change.
+
+/// Does `row.was` sit whole in a run of `block`'s plain words?
+fn has_phrase(block: &Element, row: &EditRow) -> bool {
+    let mut texts = Vec::new();
+    plain_text(block, &mut texts);
+    texts.iter().any(|t| utf16_span(&t.text_content().unwrap_or_default(), &row.was).is_some())
+}
+
+/// Replace the first plain appearance of `row.was` in `block` with the model's
+/// `row.now`, as yellow ink. False when it is not there as plain words in one
+/// piece.
+fn put_in_ink(block: &Element, row: &EditRow) -> bool {
     let mut texts = Vec::new();
     plain_text(block, &mut texts);
     for text in texts {
         let words = text.text_content().unwrap_or_default();
         let Some((start, end)) = utf16_span(&words, &row.was) else { continue };
-        // Cut the text node in three and put the change where the middle was.
+        // Cut the text node in three and put the ink where the middle was.
         let Ok(middle) = text.split_text(start) else { return false };
         if middle.split_text(end - start).is_err() {
             return false;
@@ -1510,51 +1629,76 @@ fn track_change(block: &Element, row: &EditRow) -> bool {
         else {
             return false;
         };
-        span.set_class_name(row.kind.class());
-        let _ = span.set_attribute(WAS_ATTR, &row.was);
+        span.set_class_name("ai");
         span.set_text_content(Some(&row.now));
         return parent.replace_child(&span, &middle).is_ok();
     }
     false
 }
 
-/// Put the ticked `rows` into the live page as tracked changes. `read` is the
-/// page as it was when the model was asked, which `rows` count in. Returns how
-/// many went in, and whether one was left out because its paragraph is no
-/// longer what was read, or its phrase is no longer there to be changed.
-fn apply_edits(ed: Ed, read: &[StyleBlock], rows: &[EditRow]) -> (usize, bool) {
-    let Some(doc) = ed.doc_el() else { return (0, false) };
-    let (done, skipped) = apply_edits_to(&doc, read, rows);
-    if done > 0 {
-        ed.touch();
-        ed.reposition();
-    }
-    (done, skipped)
-}
-
-/// [`apply_edits`] on any page element, the live one or a copy built from a
-/// stored body, and nothing more: saving what it changed is the caller's.
-fn apply_edits_to(doc: &Element, read: &[StyleBlock], rows: &[EditRow]) -> (usize, bool) {
-    let page = worded_blocks(doc);
-    // Judged before the first change, which changes its own paragraph's words.
-    let unchanged: Vec<bool> = page
-        .iter()
-        .enumerate()
-        .map(|(i, b)| read.get(i).map(|r| r.text.as_str()) == b.text_content().as_deref())
-        .collect();
+/// Carry out `rows` on `doc`, the live page or a copy built from a stored body,
+/// a paragraph at a time. `read` is the page as it was when the model was asked,
+/// which `rows` count in; a paragraph that is no longer what was read is left
+/// alone. Returns how many changes went in, and whether one was left out. With
+/// `live`, what is kept is also told to the editor, so that its right-click menu
+/// can offer the original.
+///
+/// Saving a copy is the caller's. The order is the Editor menu's: the original
+/// is kept before anything is written, and a paragraph whose original could not
+/// be kept is not changed.
+async fn apply_instructed(
+    id: i64,
+    doc: &Element,
+    read: &[PageBlock],
+    rows: &[EditRow],
+    live: Option<Ed>,
+) -> (usize, bool) {
+    ensure_pids(doc);
     let (mut done, mut skipped) = (0, false);
-    for row in rows {
-        let block = page.get(row.para).filter(|_| unchanged.get(row.para) == Some(&true));
-        match block {
-            Some(block) if track_change(block, row) => done += 1,
-            _ => skipped = true,
+    for (para, para_rows) in polish::rows_by_para(rows) {
+        // Found again for every paragraph: the page is live, and the original is
+        // kept over the network in between.
+        let still = |doc: &Element| {
+            worded_blocks(doc)
+                .get(para)
+                .filter(|b| Some(b.text_content().unwrap_or_default()) == read.get(para).map(|r| r.text.clone()))
+                .cloned()
+        };
+        let Some(block) = still(doc) else {
+            skipped = true;
+            continue;
+        };
+        if !para_rows.iter().any(|r| has_phrase(&block, r)) {
+            skipped = true;
+            continue;
         }
-    }
-    if done > 0 {
+        let Some(pid) = pid_of(&block) else {
+            skipped = true;
+            continue;
+        };
+        let original = canonical_html(&block.inner_html());
+        if add_note_version(id, &pid, "original", &original).await.is_err() {
+            skipped = true;
+            continue;
+        }
+        let Some(block) = still(doc) else {
+            skipped = true;
+            continue;
+        };
+        if let Some(ed) = live {
+            let _ = ed.originals.try_update_value(|o| {
+                o.insert(pid.clone(), original.clone());
+            });
+        }
+        for row in &para_rows {
+            if put_in_ink(&block, row) {
+                done += 1;
+            } else {
+                skipped = true;
+            }
+        }
         // Adjacent pieces of text, left by cutting, are one again.
-        for block in &page {
-            block.normalize();
-        }
+        block.normalize();
     }
     (done, skipped)
 }
@@ -1584,10 +1728,11 @@ fn detached(body: &str) -> Result<Element, String> {
 }
 
 /// Change a note as the writer has asked, in words: the model reads the page
-/// and says which phrases to replace, and each goes in as a tracked change
-/// (`polish`), so the writer's own words are one click from coming back. Goes
-/// through the editor if the note is on screen, so what the writer has typed
-/// and not yet saved is not lost; else through the stored body, saved here.
+/// and says which phrases to replace, and each goes in as yellow ink in place
+/// of the phrase, with the paragraph's original kept first, so the writer's own
+/// words are a right-click from coming back. Goes through the editor if the
+/// note is on screen, so what the writer has typed and not yet saved is not
+/// lost; else through the stored body, saved here.
 pub async fn instruct_note(id: i64, instruction: &str) -> Result<Instructed, String> {
     let (title, page) = match live_editor(id) {
         Some(ed) => {
@@ -1615,13 +1760,20 @@ pub async fn instruct_note(id: i64, instruction: &str) -> Result<Instructed, Str
     // The page may have been closed, or opened, while the model thought: go by
     // what is on screen now.
     if let Some(ed) = live_editor(id) {
-        let (changes, skipped) = apply_edits(ed, &page, &rows);
-        return Ok(Instructed { title, changes, skipped });
+        if let Some(doc) = ed.doc_el() {
+            let (changes, skipped) = apply_instructed(id, &doc, &page, &rows, Some(ed)).await;
+            if changes > 0 {
+                ed.touch();
+                ed.reposition();
+                comments::relayout(ed);
+            }
+            return Ok(Instructed { title, changes, skipped });
+        }
     }
     settled().await;
     let note = get_note(id).await?;
     let doc = detached(&note.body)?;
-    let (changes, skipped) = apply_edits_to(&doc, &page, &rows);
+    let (changes, skipped) = apply_instructed(id, &doc, &page, &rows, None).await;
     if changes > 0 {
         let body = canonical_html(&doc.inner_html());
         save(id, &note.title, &body).await?;
@@ -1793,312 +1945,6 @@ fn ChangeMenu(
                 <div class="nt-menu-wait" role="status">{t("notes_thinking")}</div>
             })}
         </div>
-    }
-}
-
-/// What the last Apply did, in words.
-fn applied_said(n: usize, skipped: bool) -> String {
-    let said = match n {
-        0 => t("notes_styles_applied_none"),
-        1 => t("notes_styles_applied_one"),
-        n => tv("notes_styles_applied", &[("n", &n)]),
-    };
-    if skipped { format!("{said}. {}", t("notes_styles_page_moved")) } else { said }
-}
-
-/// A row of the Editor's wording list: the phrase, what would replace it, and
-/// what the change is for.
-fn edit_row_view(row: EditRow, chosen: RwSignal<HashSet<usize>>) -> impl IntoView {
-    let (id, kind) = (row.id, row.kind);
-    view! {
-        <li class="nt-style-row">
-            <label class="nt-style-pick">
-                <input
-                    type="checkbox"
-                    prop:checked=move || chosen.with(|c| c.contains(&id))
-                    on:change=move |e| {
-                        let on = event_target_checked(&e);
-                        chosen.update(|c| {
-                            if on {
-                                c.insert(id);
-                            } else {
-                                c.remove(&id);
-                            }
-                        });
-                    }
-                />
-                <span class="nt-edit-text">
-                    <span class="nt-edit-was">{row.was}</span>
-                    <span class="nt-edit-arrow" aria-hidden="true">"→"</span>
-                    <span class="nt-edit-now">{row.now}</span>
-                </span>
-            </label>
-            <span class="nt-style-chips">
-                <span class=format!("nt-kind {}", kind.class()) data-tip=move || t(kind.tip_key())>
-                    {move || t(kind.label_key())}
-                </span>
-            </span>
-        </li>
-    }
-}
-
-/// A row of the Editor's look list: a paragraph, and what is proposed for it.
-fn look_row_view(row: StyleRow, chosen: RwSignal<HashSet<usize>>) -> impl IntoView {
-    let para = row.para;
-    view! {
-        <li class="nt-style-row">
-            <label class="nt-style-pick">
-                <input
-                    type="checkbox"
-                    prop:checked=move || chosen.with(|c| c.contains(&para))
-                    on:change=move |e| {
-                        let on = event_target_checked(&e);
-                        chosen.update(|c| {
-                            if on {
-                                c.insert(para);
-                            } else {
-                                c.remove(&para);
-                            }
-                        });
-                    }
-                />
-                <span class="nt-style-text">{row.excerpt}</span>
-            </label>
-            <span class="nt-style-chips">
-                {row.role.map(|r| view! { <span class="nt-role">{role_name(r)}</span> })}
-                {row
-                    .italic
-                    .into_iter()
-                    .map(|phrase| view! {
-                        <span class="nt-italic" data-tip=t("notes_styles_italic")>{phrase}</span>
-                    })
-                    .collect_view()}
-            </span>
-        </li>
-    }
-}
-
-/// How many paragraphs are with the model at once when a page is simplified. A
-/// local model takes them in turn anyway; a hosted one takes a few together.
-const SIMPLIFY_AT_ONCE: usize = 3;
-
-/// Ask for plainer wording, one call for each paragraph with words in it, and
-/// give the proposals in page order. `on_step` is told how many calls are done.
-/// `None` when `alive` says the window has gone, with the calls still out
-/// dropped; else the proposals and the last error, if any call failed.
-async fn simplify_page(
-    page: &[StyleBlock],
-    alive: impl Fn() -> bool,
-    on_step: impl Fn(usize, usize),
-) -> Option<(Vec<EditHint>, Option<String>)> {
-    use futures::StreamExt;
-    let todo: Vec<(usize, String)> = page
-        .iter()
-        .enumerate()
-        .filter(|(_, b)| !b.text.trim().is_empty())
-        .map(|(i, b)| (i, b.text.clone()))
-        .collect();
-    let total = todo.len();
-    on_step(0, total);
-    let mut calls = futures::stream::iter(todo.into_iter().map(|(i, text)| async move {
-        note_simplify(i, &text).await
-    }))
-    .buffer_unordered(SIMPLIFY_AT_ONCE);
-    let (mut hints, mut failed, mut done) = (Vec::new(), None, 0);
-    while let Some(got) = calls.next().await {
-        if !alive() {
-            return None;
-        }
-        match got {
-            Ok(h) => hints.extend(h),
-            Err(e) => failed = Some(e),
-        }
-        done += 1;
-        on_step(done, total);
-    }
-    // Calls finish in any order; the list reads in the page's.
-    hints.sort_by_key(|h: &EditHint| {
-        (h.para, page.get(h.para).and_then(|b| b.text.find(&h.was)))
-    });
-    Some((hints, failed))
-}
-
-/// The Editor's window: what the model would change to make the page fit to
-/// publish, the words first and then how it looks, each with a tick, and the
-/// button that puts the ticked ones into the page. With `simplify` it asks for
-/// something else: plainer wording, a paragraph at a time, and no look.
-#[component]
-fn EditorSheet(ed: Ed, simplify: bool, on_close: Callback<()>) -> impl IntoView {
-    // `None` while the model is reading.
-    let words = RwSignal::new(None::<Vec<EditRow>>);
-    let looks = RwSignal::new(None::<Vec<StyleRow>>);
-    // Paragraphs simplified so far, and how many there are, while that goes on.
-    let progress = RwSignal::new(None::<(usize, usize)>);
-    let words_on = RwSignal::new(HashSet::<usize>::new());
-    let looks_on = RwSignal::new(HashSet::<usize>::new());
-    // How many things the last Apply did, and whether it skipped any.
-    let done = RwSignal::new(None::<(usize, bool)>);
-    // The page as it was read, which both lists count in.
-    let read = StoredValue::new(Vec::<StyleBlock>::new());
-
-    leptos::task::spawn_local(async move {
-        // What is on the page is what is stored, and what the model reads.
-        ed.flush().await;
-        let Some(doc) = ed.doc_el() else { return };
-        let page = read_blocks(&worded_blocks(&doc));
-        if page.is_empty() {
-            let _ = words.try_set(Some(Vec::new()));
-            let _ = looks.try_set(Some(Vec::new()));
-            return;
-        }
-        if simplify {
-            let _ = looks.try_set(Some(Vec::new()));
-            let got = simplify_page(
-                &page,
-                || words.try_with_untracked(|_| ()).is_some(),
-                |done, total| {
-                    let _ = progress.try_set(Some((done, total)));
-                },
-            )
-            .await;
-            // The window was closed meanwhile.
-            let Some((hints, failed)) = got else { return };
-            if let Some(e) = failed {
-                warn(e);
-                if hints.is_empty() {
-                    on_close.try_run(());
-                    return;
-                }
-            }
-            let rows = edit_rows(&hints, &page);
-            let _ = words_on.try_set(rows.iter().map(|r| r.id).collect());
-            let _ = read.try_set_value(page);
-            let _ = progress.try_set(None);
-            let _ = words.try_set(Some(rows));
-            return;
-        }
-        let texts: Vec<String> = page.iter().map(|b| b.text.clone()).collect();
-        // Two questions about two things, asked together.
-        let (edited, styled) = futures::join!(note_edits(&texts), note_styles(&texts));
-        if let (Err(e), Err(_)) = (&edited, &styled) {
-            warn(e.clone());
-            on_close.try_run(());
-            return;
-        }
-        let proposed_words = match edited {
-            Ok(hints) => edit_rows(&hints, &page),
-            Err(e) => {
-                warn(e);
-                Vec::new()
-            }
-        };
-        let proposed_looks = styled.map(|h| style_rows(&h, &page)).unwrap_or_default();
-        let _ = words_on.try_set(proposed_words.iter().map(|r| r.id).collect());
-        let _ = looks_on.try_set(proposed_looks.iter().map(|r| r.para).collect());
-        let _ = read.try_set_value(page);
-        let _ = words.try_set(Some(proposed_words));
-        let _ = looks.try_set(Some(proposed_looks));
-    });
-
-    let apply = move |_| {
-        let page = read.get_value();
-        let picked_words: Vec<EditRow> = words.with_untracked(|all| {
-            all.iter()
-                .flatten()
-                .filter(|r| words_on.with_untracked(|on| on.contains(&r.id)))
-                .cloned()
-                .collect()
-        });
-        let picked_looks: Vec<StyleRow> = looks.with_untracked(|all| {
-            all.iter()
-                .flatten()
-                .filter(|r| looks_on.with_untracked(|on| on.contains(&r.para)))
-                .cloned()
-                .collect()
-        });
-        // The look first: a block of another kind, or a phrase in italics, moves
-        // no word, so the wording is still where the model read it afterwards.
-        let (styled, styles_moved) = apply_styles(ed, &page, &picked_looks);
-        let (edited, words_moved) = apply_edits(ed, &page, &picked_words);
-        let (n, skipped) = (styled + edited, styles_moved || words_moved);
-        if n > 0 && !skipped {
-            // Closed, to leave the changes in the page to be looked at.
-            notify(applied_said(n, false));
-            on_close.run(());
-        } else {
-            done.set(Some((n, skipped)));
-        }
-    };
-    let loading = move || words.with(Option::is_none) || looks.with(Option::is_none);
-    let nothing_to_do = move || {
-        words.with(|w| w.as_ref().is_some_and(Vec::is_empty))
-            && looks.with(|l| l.as_ref().is_some_and(Vec::is_empty))
-    };
-    let nothing_ticked = move || words_on.with(HashSet::is_empty) && looks_on.with(HashSet::is_empty);
-
-    view! {
-        <Sheet on_close=on_close class="nt-sheet">
-            <div class="sheet-head">
-                <h2 class="sheet-title">
-                    {move || t(if simplify { "notes_simplify_title" } else { "notes_editor_title" })}
-                </h2>
-                <button class="icon-btn" data-tip=move || t("close") on:click=move |_| on_close.run(())>
-                    <IconClose />
-                </button>
-            </div>
-            <div class="nt-sheet-body">
-                {move || {
-                    if loading() {
-                        let said = match progress.get() {
-                            Some((done, total)) => {
-                                tv("notes_simplify_progress", &[("done", &done), ("total", &total)])
-                            }
-                            None => t("notes_styles_loading"),
-                        };
-                        return view! { <p class="nt-wait" role="status">{said}</p> }.into_any();
-                    }
-                    if nothing_to_do() {
-                        return view! { <p class="nt-wait">{t("notes_styles_none")}</p> }.into_any();
-                    }
-                    let (w, l) = (words.get().unwrap_or_default(), looks.get().unwrap_or_default());
-                    view! {
-                        {(!w.is_empty()).then(|| view! {
-                            <h3 class="nt-read-label">{t("notes_editor_words")}</h3>
-                            <p class="nt-hint">
-                                {t(if simplify { "notes_simplify_hint" } else { "notes_editor_hint" })}
-                            </p>
-                            <ul class="nt-styles-list">
-                                {w.into_iter().map(|row| edit_row_view(row, words_on)).collect_view()}
-                            </ul>
-                        })}
-                        {(!l.is_empty()).then(|| view! {
-                            <h3 class="nt-read-label">{t("notes_editor_look")}</h3>
-                            <p class="nt-hint">{t("notes_styles_hint")}</p>
-                            <ul class="nt-styles-list">
-                                {l.into_iter().map(|row| look_row_view(row, looks_on)).collect_view()}
-                            </ul>
-                        })}
-                    }
-                    .into_any()
-                }}
-            </div>
-            <div class="nt-sheet-foot">
-                <span class="nt-sheet-note" role="status">
-                    {move || done.get().map(|(n, skipped)| applied_said(n, skipped))}
-                </span>
-                <button
-                    type="button"
-                    class="btn"
-                    disabled=move || loading() || nothing_to_do() || nothing_ticked()
-                    on:click=apply
-                >
-                    {move || t("notes_styles_apply")}
-                </button>
-                <button type="button" class="btn" on:click=move |_| on_close.run(())>
-                    {move || t("notes_styles_close")}
-                </button>
-            </div>
-        </Sheet>
     }
 }
 

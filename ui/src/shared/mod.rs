@@ -24,6 +24,7 @@ pub mod minimap;
 pub mod note_convs;
 pub mod notes;
 pub mod notice;
+pub mod polish;
 pub mod recall;
 pub mod settings;
 pub mod similarity;

@@ -1,0 +1,413 @@
+//! The Editor menu: one button on the toolbar, filled with the accent colour, and
+//! the panel it opens. Tick what the editor should do (punctuation, simpler
+//! wording, repetition, comments instead of changes), press Rewrite, and it goes
+//! through the page a paragraph at a time. Each paragraph is its own request to
+//! the model (`note_polish`), so it reads that paragraph and no other, and its
+//! reply goes into the page the moment it arrives: the writer watches the text
+//! turn yellow, a paragraph after another.
+//!
+//! What a run takes (`shared::polish::plan`): paragraphs of three words or more,
+//! inside the selection when there is one, that are not yellow already, so that
+//! changes do not stack. Requests are queued in page order with at most
+//! `POLISH_PARALLEL` out at once; a failure ends one paragraph's request and
+//! nothing else, and Stop ends the dispatching while the replies already out are
+//! still taken. Closing the note ends the run, since its state lives in the
+//! note's editor and goes with it.
+//!
+//! Putting a reply in is the one place the model writes over the writer's words,
+//! so it is done in a fixed order (invariant 11 in the vault): find the paragraph by its
+//! id and check it still says what the model was shown; keep its words as an
+//! `original` version, and stop there if that fails; then replace its content
+//! with the reply as one `<span class="ai">`. A note, if there is one, is added
+//! beside it. Undo (Ctrl+Z) may not take a rewrite back, since the page is changed
+//! from outside the browser's editing commands; the kept original is what
+//! brings it back (right-click the yellow words, Revert to my version).
+
+use futures::StreamExt;
+use leptos::ev;
+use leptos::html;
+use leptos::prelude::*;
+use wasm_bindgen::JsCast;
+use web_sys::{Element, Node};
+
+use super::comments;
+use super::{
+    block_at, block_by_pid, blocks, holds, keep_selection, partial, pid_of, read_infos, selection,
+    Ed,
+};
+use crate::icons::IconSliders;
+use crate::local::{listen_dom, store, stored};
+use crate::shared::escape::use_escape_layer;
+use crate::shared::i18n::{t, tv};
+use crate::shared::notes::{add_note_comment, add_note_version, canonical_html, inline_html, note_polish, Polished};
+use crate::shared::notice::{notify, warn};
+use crate::shared::polish::{
+    neighbours, plan, scope_len, selection_scope, tasks_from_stored, tasks_to_stored, Outcome,
+    Tally, Task, POLISH_PARALLEL,
+};
+
+/// Where the ticks are remembered.
+const TASKS_KEY: &str = "editor-tasks";
+
+// ── the button and its panel ────────────────────────────────────────────────
+
+/// The Editor button. It is the one filled control of the toolbar, and while a
+/// run is on it says how far it has got.
+#[component]
+pub(super) fn EditorMenu(ed: Ed) -> impl IntoView {
+    let open = RwSignal::new(false);
+    // The button's right and bottom edge in the window, where the panel hangs from.
+    let anchor = RwSignal::new((0.0, 0.0));
+    let wrap = NodeRef::<html::Div>::new();
+    let button = NodeRef::<html::Button>::new();
+    let toggle = move |_| {
+        if open.get_untracked() {
+            open.set(false);
+            return;
+        }
+        if let Some(b) = button.get_untracked() {
+            let r = b.get_bounding_client_rect();
+            anchor.set((r.right(), r.bottom()));
+        }
+        open.set(true);
+    };
+    view! {
+        <div class="nt-edmenu-wrap" node_ref=wrap>
+            <button
+                type="button"
+                class="nt-tool nt-editor-btn"
+                node_ref=button
+                aria-haspopup="dialog"
+                aria-expanded=move || open.get().to_string()
+                data-tip=move || t("notes_editor_tip")
+                disabled=move || !ed.ready.get()
+                on:mousedown=keep_selection
+                on:click=toggle
+            >
+                <IconSliders />
+                {move || match ed.run.get() {
+                    Some((done, total)) if total > 0 => format!("{} {done}/{total}", t("notes_editor")),
+                    _ => t("notes_editor"),
+                }}
+            </button>
+            {move || open.get().then(|| view! {
+                <EditorPanel
+                    ed=ed
+                    wrap=wrap
+                    anchor=anchor.get_untracked()
+                    on_close=Callback::new(move |()| open.set(false))
+                />
+            })}
+        </div>
+    }
+}
+
+/// Where the panel goes: under the button, its right edge on the button's, kept
+/// inside the window. Only the stylesheet knows its width in the person's own
+/// text size, so the clamp is done there.
+fn panel_style((right, bottom): (f64, f64)) -> String {
+    format!(
+        "left: clamp(8px, calc({right}px - min(23rem, 92vw)), calc(100vw - min(23rem, 92vw) - 8px)); \
+         top: {}px;",
+        bottom + 6.0
+    )
+}
+
+/// The panel: what is in scope, the four things the editor can do, and the
+/// button that starts it. Mounted while it is open, so its Escape layer and its
+/// listener last only that long.
+#[component]
+fn EditorPanel(
+    ed: Ed,
+    wrap: NodeRef<html::Div>,
+    anchor: (f64, f64),
+    on_close: Callback<()>,
+) -> impl IntoView {
+    use_escape_layer(move || on_close.run(()));
+    // A press anywhere else puts it away. The button and the panel are one
+    // thing: a press on the button is its own toggle.
+    listen_dom(&document(), "mousedown", None, move |e| {
+        let target = e.target().and_then(|t| t.dyn_into::<Node>().ok());
+        if wrap.try_get_untracked().flatten().is_some_and(|n| !n.contains(target.as_ref())) {
+            on_close.run(());
+        }
+    });
+
+    let ticked = RwSignal::new(tasks_from_stored(stored(TASKS_KEY).as_deref()));
+    // What a run would take: the paragraphs the selection touches, else the page.
+    let scope = ed.doc_el().and_then(|d| selection_blocks(&d));
+    let scope_line = match scope {
+        None => t("notes_ed_scope_all"),
+        Some(s) if scope_len(s) == 1 => t("notes_ed_scope_one"),
+        Some(s) => tv("notes_ed_scope_n", &[("n", &scope_len(s))]),
+    };
+    let tick = move |task: Task, on: bool| {
+        ticked.update(|all| {
+            all.retain(|t| *t != task);
+            if on {
+                all.push(task);
+            }
+        });
+        store(TASKS_KEY, &tasks_to_stored(&ticked.get_untracked()));
+    };
+    let go = move |_| start_rewrite(ed, ticked.get_untracked());
+
+    view! {
+        <div
+            class="nt-menu nt-edmenu"
+            role="dialog"
+            aria-label=move || t("notes_editor")
+            style=panel_style(anchor)
+            // The page keeps its selection while the panel is used.
+            on:mousedown=keep_selection
+        >
+            <div class="nt-edmenu-head">
+                <h3 class="nt-edmenu-title">{move || t("notes_editor")}</h3>
+                <span class="nt-edmenu-scope">{scope_line}</span>
+            </div>
+            <ul class="nt-edmenu-list">
+                {Task::ALL
+                    .into_iter()
+                    .map(|task| view! {
+                        <li>
+                            <label class="nt-edmenu-item">
+                                <input
+                                    type="checkbox"
+                                    prop:checked=move || ticked.with(|all| all.contains(&task))
+                                    on:change=move |e: ev::Event| tick(task, event_target_checked(&e))
+                                />
+                                <span class="nt-edmenu-text">
+                                    <span class="nt-edmenu-name">{move || t(task.label_key())}</span>
+                                    <span class="nt-edmenu-hint">{move || t(task.hint_key())}</span>
+                                </span>
+                            </label>
+                        </li>
+                    })
+                    .collect_view()}
+            </ul>
+            <div class="nt-edmenu-foot">
+                {move || match ed.run.get() {
+                    Some((done, total)) => view! {
+                        <span class="nt-edmenu-progress" role="status">
+                            {tv("notes_ed_progress", &[("done", &done), ("total", &total)])}
+                        </span>
+                        <button
+                            type="button"
+                            class="btn"
+                            on:click=move |_| ed.stop.set_value(true)
+                        >
+                            {t("notes_ed_stop")}
+                        </button>
+                    }
+                    .into_any(),
+                    None => view! {
+                        <button
+                            type="button"
+                            class="btn nt-edmenu-go"
+                            disabled=move || {
+                                ticked.with(Vec::is_empty) || ed.blank.get() || !ed.ready.get()
+                            }
+                            on:click=go
+                        >
+                            {t("notes_ed_rewrite")}
+                        </button>
+                    }
+                    .into_any(),
+                }}
+            </div>
+        </div>
+    }
+}
+
+/// The first and last block the selection touches, when something is selected.
+/// A selection that ends at the very start of a block (a triple click does) does
+/// not touch that block.
+fn selection_blocks(doc: &Element) -> Option<(usize, usize)> {
+    let sel = selection()?;
+    if sel.is_collapsed() || sel.range_count() == 0 {
+        return None;
+    }
+    let range = sel.get_range_at(0).ok()?;
+    let (start, end) = (range.start_container().ok()?, range.end_container().ok()?);
+    if !holds(doc, &start) || !holds(doc, &end) {
+        return None;
+    }
+    let (start_at, end_at) = (range.start_offset().ok()?, range.end_offset().ok()?);
+    let all = blocks(doc);
+    let index = |block: &Option<Element>| {
+        block.as_ref().and_then(|b| all.iter().position(|x| x == b))
+    };
+    let first = block_at(doc, &all, &start, start_at, false);
+    let last = block_at(doc, &all, &end, end_at, true);
+    let (a, mut b) = (index(&first), index(&last));
+    if let (Some(a_i), Some(b_i), Some(last)) = (a, b, &last) {
+        if b_i > a_i && partial(last, &end, end_at, true).trim().is_empty() {
+            b = Some(b_i - 1);
+        }
+    }
+    selection_scope(a, b, all.len())
+}
+
+// ── a run ───────────────────────────────────────────────────────────────────
+
+/// One paragraph as it was sent: its id, the words the model was shown (the page
+/// is checked against them before anything is written), and its neighbours.
+struct Job {
+    pid: String,
+    text: String,
+    before: String,
+    after: String,
+}
+
+/// What became of one paragraph's request, and why, if it failed.
+struct Done {
+    outcome: Outcome,
+    error: Option<String>,
+}
+
+/// Rewrite the page, or what the selection touches, under what is ticked. A
+/// second press while a run is on does nothing.
+fn start_rewrite(ed: Ed, ticked: Vec<Task>) {
+    if ticked.is_empty() || !ed.ready.get_untracked() || ed.run.get_untracked().is_some() {
+        return;
+    }
+    // Read now: the writer may click elsewhere while the model works.
+    let scope = ed.doc_el().and_then(|d| selection_blocks(&d));
+    // Marked at once, which is what a second press looks at.
+    ed.run.set(Some((0, 0)));
+    ed.stop.set_value(false);
+    leptos::task::spawn_local(async move { run_rewrite(ed, ticked, scope).await });
+}
+
+async fn run_rewrite(ed: Ed, ticked: Vec<Task>, scope: Option<(usize, usize)>) {
+    // What is on the page is what is stored, and what the model reads: the ids
+    // are given to the blocks that lack one, and typing not yet saved goes out.
+    ed.touch();
+    ed.flush().await;
+    let Some(doc) = ed.doc_el() else {
+        let _ = ed.run.try_set(None);
+        return;
+    };
+    let infos = read_infos(&doc);
+    let all = blocks(&doc);
+    let taken = plan(&infos, scope);
+    let jobs: Vec<Job> = taken
+        .jobs
+        .iter()
+        .filter_map(|&i| {
+            let pid = pid_of(all.get(i)?)?;
+            let (before, after) = neighbours(&infos, i);
+            Some(Job { pid, text: infos[i].text.clone(), before, after })
+        })
+        .collect();
+    if jobs.is_empty() {
+        let _ = ed.run.try_set(None);
+        notify(t("notes_ed_nothing"));
+        return;
+    }
+    let total = jobs.len();
+    let _ = ed.run.try_set(Some((0, total)));
+
+    // In page order, `POLISH_PARALLEL` at a time: each reply is dealt with as it
+    // comes, and the next paragraph is sent when a place is free.
+    let names: Vec<&'static str> = ticked.iter().map(|t| t.name()).collect();
+    let mut calls =
+        futures::stream::iter(jobs.into_iter().map(|job| polish_one(ed, names.clone(), job)))
+            .buffer_unordered(POLISH_PARALLEL);
+    let (mut tally, mut error, mut done) = (Tally::default(), None, 0);
+    while let Some(d) = calls.next().await {
+        // The note was closed: the run goes with its editor.
+        if ed.run.try_get_untracked().is_none() {
+            return;
+        }
+        tally.add(d.outcome);
+        if d.error.is_some() {
+            error = d.error;
+        }
+        if d.outcome != Outcome::NotSent {
+            done += 1;
+        }
+        let _ = ed.run.try_set(Some((done, total)));
+    }
+    let stopped = ed.stop.try_get_value() == Some(true);
+    let _ = ed.run.try_set(None);
+    ed.flush().await;
+
+    if tally.rewrote + tally.commented + tally.unchanged == 0 && tally.skipped > 0 {
+        if let Some(e) = error {
+            warn(e);
+            return;
+        }
+    }
+    let left_out = tally.left_out(taken.yellow);
+    let line = tv(
+        "notes_ed_done",
+        &[("changed", &tally.rewrote), ("commented", &tally.commented), ("skipped", &left_out)],
+    );
+    notify(if stopped { format!("{} {line}", t("notes_ed_stopped")) } else { line });
+}
+
+/// One paragraph: ask, then put the answer in. Nothing is asked once Stop has
+/// been pressed or the note has gone.
+async fn polish_one(ed: Ed, tasks: Vec<&'static str>, job: Job) -> Done {
+    if ed.stop.try_get_value() != Some(false) {
+        return Done { outcome: Outcome::NotSent, error: None };
+    }
+    let _ = ed.working.try_update(|w| {
+        w.insert(job.pid.clone());
+    });
+    let got = note_polish(&tasks, &job.text, &job.before, &job.after).await;
+    let _ = ed.working.try_update(|w| {
+        w.remove(&job.pid);
+    });
+    match got {
+        Ok(reply) => Done { outcome: apply_polished(ed, &job, reply).await, error: None },
+        Err(e) => Done { outcome: Outcome::Skipped, error: Some(e) },
+    }
+}
+
+/// Put one reply into the page, in the order that keeps the writer's words safe.
+async fn apply_polished(ed: Ed, job: &Job, reply: Polished) -> Outcome {
+    if reply.text.is_empty() && reply.comment.is_empty() {
+        return Outcome::Unchanged;
+    }
+    // What is on the page is what is stored: typing not yet saved is kept.
+    ed.flush().await;
+    // The paragraph, if it is still there and still says what the model read. The
+    // writer may have changed it meanwhile, and then the reply is for words that
+    // are not there.
+    let find = || -> Option<Element> {
+        let doc = ed.doc_el()?;
+        let block = block_by_pid(&doc, &job.pid)?;
+        (block.text_content().unwrap_or_default() == job.text).then_some(block)
+    };
+    let mut rewrote = false;
+    if !reply.text.is_empty() {
+        let Some(block) = find() else { return Outcome::Skipped };
+        let original = canonical_html(&block.inner_html());
+        // The original is kept first, and nothing is changed if it cannot be.
+        if add_note_version(ed.id, &job.pid, "original", &original).await.is_err() {
+            return Outcome::Skipped;
+        }
+        // The page may have moved while it was being kept.
+        let Some(block) = find() else { return Outcome::Skipped };
+        block.set_inner_html(&format!("<span class=\"ai\">{}</span>", inline_html(&reply.text)));
+        let _ = ed.originals.try_update_value(|o| {
+            o.insert(job.pid.clone(), original);
+        });
+        rewrote = true;
+        // Marked changed, so the usual autosave stores it.
+        ed.touch();
+        ed.reposition();
+    }
+    let mut commented = false;
+    if !reply.comment.is_empty() && add_note_comment(ed.id, &job.pid, &reply.comment).await.is_ok() {
+        commented = true;
+        comments::reload(ed).await;
+    }
+    if rewrote || commented {
+        Outcome::Applied { rewrote, commented }
+    } else {
+        Outcome::Skipped
+    }
+}

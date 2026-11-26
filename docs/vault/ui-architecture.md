@@ -163,13 +163,17 @@ on leaving. Anything that must act on the page goes through `Ed` (`flush`, `touc
 
 ### The model's help for notes
 
-All of it is shown for the writer to accept, or inserted as `<span class="ai">` ink; nothing is written over the
-writer's words except what they tick in the Editor, which stands as a tracked change they can revert ([[invariants]] #11). Command wrappers and the pure logic are in `shared/notes.rs`; the backend
+All of it is shown for the writer to accept, or inserted as `<span class="ai">` ink (yellow); nothing is written over the
+writer's words except what they ask for in the Editor menu or the chat's Edit mode, which stands as yellow ink with the
+writer's paragraph kept as a version they can put back ([[invariants]] #11). Command wrappers are in `shared/notes.rs`, the Editor menu's pure logic in `shared/polish.rs`; the backend
 side is [[notes-subsystem]].
 
 | Feature | Where it is wired | Commands |
 |---|---|---|
-| "Editor" window: propose changes to the words (tracked changes) and to the look (block kinds, italic phrases), tick, apply | `notes.rs` `EditorSheet`, opened by the toolbar's Editor button; the two questions are asked together (`futures::join!`). Wording rows come from `edit_rows`; `apply_edits` cuts the text node and puts a `span.chg-KIND[data-was]` in (`track_change`), skipping a paragraph that no longer matches what was read or a phrase that is not whole in one plain run of text. Look rows come from `style_rows`; `apply_styles` (run first: it moves no word) sets a block with `formatBlock` and a phrase with `italic`. The window closes on a clean apply, to leave the changes on the page | `note_edits`, `note_styles` |
+| Editor menu: tick what to do, Rewrite, paragraph by paragraph in yellow | `notes/editor_menu.rs` `EditorMenu`, the toolbar's one accent-filled button and its `EditorPanel`. A run (`run_rewrite`) takes the paragraphs `shared::polish::plan` picks and sends `POLISH_PARALLEL` (3) `note_polish` requests at once through `buffer_unordered`; `apply_polished` keeps the original (`add_note_version`), then sets the block's content to one `span.ai`. State is on `Ed` (`run`, `stop`, `working`), so closing the note ends it | `note_polish`, `add_note_version`, `add_note_comment` |
+| Editor notes | `notes/comments.rs` `CommentLayer`: an overlay beside `.nt-doc` with an icon per paragraph that has notes; open ones push the text below down by a `<style>` rule keyed by `data-pid`. Nothing is written into the page | `list_note_comments`, `delete_note_comment` |
+| Merge changes, Accept changes, Revert to my version | `notes.rs`: the head's button (`merge_changes`, shown while `Ed::ai_spans > 0`) and the right-click menu on `span.ai` (`AiMenu`, `ContextMenu`; `revert_to_original` reads `Ed::originals`, loaded with `list_note_versions`) | `list_note_versions` |
+| The chat's Edit mode | `notes.rs` `instruct_note` / `apply_instructed`: for each paragraph with a change, keeps the original, then `put_in_ink` replaces the phrase with a `span.ai` | `note_instruct`, `add_note_version` |
 | Tracked-change menu | `notes.rs` `ChangeMenu`, a `position: fixed` menu over a `span[data-was]` the pointer rests on (or that is clicked): Accept change (`accept_change`), Suggest other (`note_edit_other`, shares `Ed::busy`), Revert to original (`revert_change`). `Hovered` is its anchor; `change_turn` is the counter that lets a later hover or leave call off an earlier one | `note_edit_other` |
 | "What am I describing?": thesis, direction, questions | `note_reading.rs` `NoteReading`, kept but with **no host now**: the Notes list's "What is all this about?" button (and `newest_note_ids`) was removed, and the editor has no button for it. `on_chat` / `chat_callback` wait for the next host | `note_probe` |
 | Chatting about notes | "Answer in chat" and "Talk about it" call `set_chat_notes`, then `on_chat` (the shell's `talk_about_notes`). The chip above the composer, `app/chat.rs` `ChatNotes`, reads `chat_notes` on mount, on `CHAT_NOTES_CHANGED` and when `rail_version` moves (a conversation was filed) | `set_chat_notes`, `chat_notes` |

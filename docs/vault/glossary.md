@@ -78,12 +78,19 @@ words, the UI word is what the person sees and the code word is in parentheses.
 - **Probe / reading** — what the model says a few notes seem to be about: a thesis, a conclusion and
   questions (`note_probe`, `notes/reading.rs`). Shown, not stored.
 - **Style hint** — a proposed role (title, heading, quote, text) and phrases to italicise for one
-  paragraph of a page (`note_styles`, `StyleHint`). The phrases are checked verbatim.
-- **Edit hint / tracked change** — a proposed replacement of one exact phrase, of kind `fix`, `clear`, `tighten` or
-  `polish`, to make a page fit to publish (`note_edits`, `EditHint`, `notes/edits.rs`). Once the person ticks it, it
-  stands in the page as `<span class="chg-KIND" data-was="…">` until they accept or revert it. Simplify makes
-  `tighten` ones; the chat's **Edit** mode (`note_instruct`) makes `polish` ones the person asked for in
-  words, which go in without a tick and wait the same way to be accepted or reverted.
+  paragraph of a page (`note_styles`, `StyleHint`). The phrases are checked verbatim. No window asks for it now.
+- **Edit hint** — a proposed replacement of one exact phrase (`EditHint`, `notes/edits.rs`), of kind `fix`, `clear`,
+  `tighten` or `polish`. The chat's **Edit** mode (`note_instruct`) is what uses them now: each goes into the
+  page as yellow ink in place of the phrase, with the paragraph's original kept first.
+- **Tracked change** — `<span class="chg-KIND" data-was="…">`, an older Editor's replacement that waited to be
+  accepted or reverted. Still drawn and still has its hover menu; nothing makes a new one.
+- **Yellow** — pending AI text: every `<span class="ai">` is yellow (`--gold`) until the person takes it as their
+  own (Merge changes, or Accept changes on a right-click).
+- **Paragraph id (`pid`)** — the `data-pid` every block of a note carries (`notes::assign_pids`). Versions and
+  editor's notes are tied to it.
+- **Version** — what a paragraph said before the model's words went over it (`note_versions`, kind `original`);
+  **Revert to my version** puts it back.
+- **Editor note** — a comment the editor left on a paragraph (`note_comments`, the Editor menu's "Editor notes" task).
 - **Quality / rating** — a 0..1 score and one sentence for a note (`notes.quality`,
   `quality_why`), made by `rate_note` / `rate_notes` (no screen offers them now: the backend commands and
   columns stay, the Notes list and editor no longer rate or show it); and for an idea (`ideas.quality`,
@@ -97,7 +104,9 @@ words, the UI word is what the person sees and the code word is in parentheses.
   the pill in the composer bar (`ChatMode`, `Shell::mode`). Ask and Edit are not turns. A filed conversation keeps
   the modes it used as labels (`session_modes`). See [[note-conversations]].
 - **AI span** — `<span class="ai">` in a note body; the model's words.
-- **Editor** — the editor toolbar's button (it was "Styles") that proposes changes to a page's words and look; `EditorSheet`.
+- **Editor** — the editor toolbar's one accent-filled button: a menu of what to do (punctuation, simpler wording,
+  repetition, notes), and **Rewrite**, which goes through the page a paragraph at a time (`note_polish`,
+  `notes/editor_menu.rs`). It replaced the Editor and Simplify windows (`EditorSheet`, gone).
 - **Make** — writing a document from a folder's conversations: the composer behind the Outputs place's
   "Create new" book (`components/make.rs`). Outputs are `make_outputs`. Not part of the map.
 - **Outputs** — the place (it was Make) whose front page is a shelf of books, one per thing the folder has been

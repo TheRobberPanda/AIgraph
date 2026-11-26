@@ -40,20 +40,22 @@ Windows' 100–200% scaling. `32x32.png`, `128x128.png` and `256x256.png` are La
 
 ## Class names the notes code owns (`notes.css`)
 
-Markup that uses them: `ui/src/components/notes.rs`, `notes_list.rs`, `note_reading.rs`, `coin_terms.rs`,
+Markup that uses them: `ui/src/components/notes.rs` (and its `notes/editor_menu.rs`, `notes/comments.rs`), `notes_list.rs`, `note_reading.rs`, `coin_terms.rs`,
 `definitions.rs`, `ui/src/app/chat.rs`.
 
 | Classes | What they style |
 |---|---|
 | `nt-shell`, `nt-grid`, `nt-list-col`, `nt-pane`, `nt-solo`, `nt-compact`, `nt-empty*` | The page of the Simple layout and the editor's frame |
-| `nt-ed-head`, `nt-title`, `nt-status`, `nt-chat-mark`, `nt-toolbar`, `nt-tool*`, `nt-scroll`, `nt-page`, `nt-doc` (and `.ai`) | The editor: head, toolbar, the page. `.nt-doc .ai` is the model's ink |
-| `chg-fix`, `chg-clear`, `chg-tighten`, `chg-polish`, `nt-kind`, `nt-change-menu`, `nt-change-head`, `nt-change-was`, `nt-edit-*` | The Editor's tracked changes. The `chg-KIND` classes are stored in note bodies and read by the backend sanitiser (`edits::Kind::class`): never rename one. They set `--chg`; `.nt-doc span[data-was]` draws the tint and underline from it, `.nt-kind` is the chip. No yellow: `--gold` is the notebook's own |
+| `nt-ed-head`, `nt-title`, `nt-status`, `nt-chat-mark`, `nt-toolbar`, `nt-tool*`, `nt-scroll`, `nt-page`, `nt-doc` (and `.ai`) | The editor: head, toolbar, the page. **`.nt-doc .ai` is the model's ink and is `--gold` (yellow) in every note**: pending AI text until the person merges or accepts it. `.nt-scroll` hides sideways overflow and keeps a right margin for the notes' icons |
+| `nt-editor-btn` (on `nt-tool`), `nt-edmenu-wrap`, `nt-edmenu` (on `nt-menu`), `nt-edmenu-head`, `nt-edmenu-title`, `nt-edmenu-scope`, `nt-edmenu-list`, `nt-edmenu-item`, `nt-edmenu-text`, `nt-edmenu-name`, `nt-edmenu-hint`, `nt-edmenu-foot`, `nt-edmenu-progress`, `nt-edmenu-go` | The Editor menu: the toolbar's one accent-filled button (`--accent`, `--on-accent`), and its panel. The panel is `position: fixed`, placed by `editor_menu.rs` `panel_style` |
+| `nt-merge` | Merge changes, in the editor head: gold, because it takes the yellow |
+| `nt-cmt-layer`, `nt-cmt-icon` (`.open`), `nt-cmt-panel`, `nt-cmt-note`, `nt-cmt-label`, `nt-cmt-text`, `nt-cmt-dismiss` | The editor's notes (`notes/comments.rs`): an overlay in `.nt-page` beside `.nt-doc` (pointer-events off, back on for the icons and panels). The room an open note takes under its paragraph, and the busy look of a paragraph with a request out (`@keyframes nt-working`), are `<style>` rules generated per `data-pid`, not classes |
+| `chg-fix`, `chg-clear`, `chg-tighten`, `chg-polish`, `nt-kind`, `nt-change-menu`, `nt-change-head`, `nt-change-was` | The old tracked changes, drawn for a page that still holds one. The `chg-KIND` classes are stored in note bodies and read by the backend sanitiser (`edits::Kind::class`): never rename one. They set `--chg`; `.nt-doc span[data-was]` draws the tint and underline from it, `.nt-kind` is the chip. No yellow: `--gold` is the model's ink |
 | `nt-continue`, `nt-menu*`, `nt-chip*` | Continue button and the floating selection menu |
 | `nt-head-btn` | The editor head's "what am I describing?" button (the rating chip `nt-quality` was removed with ratings) |
 | `nt-row-chat`, `nt-row-btn` | The Notes list: the chat mark (on a note made from a conversation, and on a conversation's child row) and the second button on a row in the Chat tab. `notes.css` also lets `.rail-head` wrap. Removed with ratings and the head's two buttons: `nt-list-tools`, `rail-strong`, `nt-quality` |
-| `nt-sheet` (on `Sheet`), `nt-sheet-body`, `nt-sheet-foot`, `nt-sheet-note`, `nt-wait`, `nt-hint` | The small windows (Styles, Reading, Terms): content-height, not the fixed sheet height |
-| `nt-read*`, `nt-questions`, `nt-question*` | The Reading sheet |
-| `nt-styles-list`, `nt-style-row`, `nt-style-pick`, `nt-style-text`, `nt-style-chips`, `nt-role`, `nt-italic` | The Styles sheet |
+| `nt-sheet` (on `Sheet`), `nt-sheet-body`, `nt-sheet-foot`, `nt-sheet-note`, `nt-wait`, `nt-hint` | The small windows (Reading, Terms): content-height, not the fixed sheet height |
+| `nt-read*`, `nt-questions`, `nt-question*` | The Reading sheet (its model text is `--gold` too, as on the page). The Styles sheet's classes (`nt-styles-list`, `nt-style-*`, `nt-role`, `nt-italic`) and `nt-edit-*` were deleted with the Editor window |
 | `nt-term*` | One proposal in the Terms sheet |
 | `nt-from-notes` | The "from notes" mark on a coined definition |
 | `nt-chat-line`, `nt-chat-chip`, `nt-chat-chip-text`, `nt-chat-chip-x` | The chip above the chat composer |
@@ -69,7 +71,7 @@ Imported by `src/main.ts` after `notes.css`.
 |---|---|
 | `rail-child` (`.end`, `.last`), `has-kids` (on a note's `.rail-item`), `rail-conv-row` | A conversation's own row under its note in the Notes list: indented, one line, shorter than a note's row (the windowed list measures the two kinds apart). `.has-kids` and `.rail-child` draw no rule; the rule goes under the `.end` row. Removed with the old three-line list: `rail-convs`, `rail-conv`, `rail-conv-title`, `rail-conv-n`, `rail-conv-more` |
 | `conv-mini`, `conv-mini-chip` (`.open`, `.live`) | The chat's rail down its left edge: a column of round chips, the lit one is the conversation being had |
-| `nt-doc.from-chat` (in `notes.css`) | Set by `notes.rs` on a page made of a conversation; turns the model's ink (`.ai`) to `--gold` |
+| `nt-doc.from-chat` (in `notes.css`) | Set by `notes.rs` on a page made of a conversation. It no longer changes a colour: `.ai` is `--gold` on every page |
 
 ## Class names the Notes list's head and menus own (`styles.css`)
 
