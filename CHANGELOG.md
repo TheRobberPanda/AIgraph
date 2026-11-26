@@ -26,6 +26,12 @@ is what has landed on `main` since.
   the same thing in plainer, shorter words, one paragraph at a time: each
   paragraph is its own model call, so the model never sees the rest of the page.
   The proposals are concise changes, ticked and applied like the Editor's.
+- **Edit note.** A switch in the chat's composer turns the box from talking to
+  changing the note you have open: say what you want ("make this more formal",
+  "fix the second paragraph") and the model's changes go into the page as
+  tracked changes you accept or revert. What you type in this mode is never a
+  turn of the conversation. The "This conversation goes in" folder row moved to
+  the bottom of the Notes list.
 - **Main ideas.** A curated idea with no quote of its own, held over the ideas
   that sparked it. You make them, or the model proposes groupings and you
   accept. They are never merged, re-read or archived by the pipeline, and show

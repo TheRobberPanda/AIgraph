@@ -56,6 +56,7 @@ Markup that uses them: `ui/src/components/notes.rs`, `notes_list.rs`, `note_read
 | `nt-term*` | One proposal in the Terms sheet |
 | `nt-from-notes` | The "from notes" mark on a coined definition |
 | `nt-chat-line`, `nt-chat-chip`, `nt-chat-chip-text`, `nt-chat-chip-x` | The chip above the chat composer |
+| `composer-edit` (with `btn on`), `composer-mode` (`.busy`), `rail-foot` | The composer's Edit note switch; the line above the box in edit mode (`.composer:has(.composer-edit.on)` also tints the box); the Notes list's footer row, where `.folder-banner` now sits (`styles.css`) |
 
 ## Class names the conversations code owns (`conv-rail.css`)
 

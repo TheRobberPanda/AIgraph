@@ -24,8 +24,12 @@ Read the module's `//!` comment for why it is the way it is. Find a symbol with 
 - `app/shell.rs` — the window's state and loops. Was the top of `App.tsx`. Where-you-are helpers sit together:
   `show_notes`, `show_chat`, `show_note(id)` (open it in the editor and bring the editor up) and
   `talk_about_notes(question)` (to the chat, the question left in the composer draft, never sent).
-- `app/chat.rs` — the conversation pane, the composer, the folder banner, the Notes list beside it. Was `chatPane`.
+- `app/chat.rs` — the conversation pane, the composer, the Notes list beside it. Was `chatPane`.
   `ChatNotes` is the chip above the composer naming the notes the chat is grounded in (`chat_notes`).
+  `folder_banner` is "This conversation goes in …" with its Change: it no longer sits above the composer but is
+  the footer `places::note_list` hands to every Notes list. The composer's **Edit note** switch
+  (`Shell::edit_note`) turns Send and Enter (`submit`) from saying the draft to `send_edit`, which asks
+  `components::notes::instruct_note` to change the open note; see [[notes-subsystem]] "Edit mode".
 - `app/overlays.rs` — everything that opens over the window.
 - `app/places.rs` — the places (`Place`: Notes, NoteList, Chat, Make, Map, Ideas, Definitions, Ask, Archive, Trash)
   and what each draws; `note_list` wires the Notes list to the shell; `chat_callback` / `note_callback` turn
@@ -45,6 +49,8 @@ Conversation and reading:
   `conversations_rail.rs`, itself `ConversationsRail.tsx`. Each row shows two lines of its note under the name
   (`rail-preview`, text from `shared::notes::row_preview`: `NoteSummary.preview` less what the name already said).
   The span is always drawn, empty or not, at a fixed height: `WindowedList` sizes every row from the first.
+  The optional `footer` prop is a row under the scrolling part, always in view (`rail-foot`); the shell passes the
+  chat's folder banner.
 - `deep.rs` — a conversation's file and an idea's file. Was `Deep.tsx`. `IdeaFile` wraps `IdeaFileBody` (the
   extracted idea's page) and `MainIdeaFile` (a main idea's page: claim, made by, rating, sparks, part of), and opens
   linked ideas in place with a Back trail.
@@ -81,7 +87,7 @@ Import:
 
 Making and asking:
 - `notes.rs` — the editor `NoteEditor` (the Notes place; contenteditable page, selection menu, Continue, the head's
-  quality chip, the toolbar's Editor window `EditorSheet` (also the Simplify window, `simplify = true`, with `simplify_page` making one `note_simplify` call per paragraph) and the tracked-change menu `ChangeMenu`) and `Notes`, the
+  quality chip, the toolbar's Editor window `EditorSheet` (also the Simplify window, `simplify = true`, with `simplify_page` making one `note_simplify` call per paragraph) and the tracked-change menu `ChangeMenu`; `instruct_note` is how the chat's Edit note switch puts changes into the open note, live editor or stored body) and `Notes`, the
   Simple layout's page that sets the list (passed in as children) beside it. Which note shows is `Shell::open_note`.
 - `note_reading.rs` — `NoteReading`, the "Reading" sheet: what one or several notes seem to describe, and its questions.
   Hosts say what "Add to page" and "Answer in chat" do (`on_insert`, `on_chat`).

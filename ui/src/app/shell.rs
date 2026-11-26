@@ -452,6 +452,11 @@ pub(super) struct Shell {
     pub rail_version: RwSignal<usize>,
     pub rail_open: RwSignal<bool>,
     pub wait_tick: RwSignal<usize>,
+    /// The composer's edit mode: what is sent changes the open note instead of
+    /// being said in the conversation. Never remembered; every start is chat.
+    pub edit_note: RwSignal<bool>,
+    /// The model is changing the note; another instruction waits.
+    pub editing_note: RwSignal<bool>,
 
     // ── where you are ───────────────────────────────────────────────────────
     pub view: RwSignal<Tab>,
@@ -624,6 +629,8 @@ impl Shell {
             rail_version: RwSignal::new(0),
             rail_open: RwSignal::new(true),
             wait_tick: RwSignal::new(0),
+            edit_note: RwSignal::new(false),
+            editing_note: RwSignal::new(false),
 
             view: RwSignal::new(tab_from_hash()),
             deep,
@@ -3078,6 +3085,9 @@ impl Shell {
 
     /// What the box says when nothing has been typed.
     pub(super) fn placeholder(&self) -> String {
+        if self.edit_note.get() {
+            return t("chat_edit_placeholder");
+        }
         if self.provider.get().is_some() {
             return t("chat_placeholder_ready");
         }
@@ -3094,7 +3104,9 @@ impl Shell {
     pub(super) fn ghost(&self) -> String {
         let draft = self.draft.get();
         let suggestion = self.suggestion.get();
+        // Edit mode is not the conversation, so there is no guess at its next words.
         if self.streaming.get()
+            || self.edit_note.get()
             || suggestion.is_empty()
             || !suggestion.to_lowercase().starts_with(&draft.to_lowercase())
             || draft.len() >= suggestion.len()

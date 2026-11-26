@@ -389,6 +389,11 @@ pub fn NotesList(
     /// the reading panel "what is all this about?" opens.
     #[prop(optional, into)]
     on_chat: Option<Callback<Option<String>>>,
+    /// The list's last row, under the part that scrolls and always in view.
+    /// The host puts there what belongs with the list but is not a note: the
+    /// chat's folder, which the conversation is filed in.
+    #[prop(optional, into)]
+    footer: Option<Callback<(), AnyView>>,
 ) -> impl IntoView {
     // Every row of the folder, current and set aside alike; `None` until the
     // first read is in. The conversations are kept apart as well: the repeat
@@ -2152,6 +2157,7 @@ pub fn NotesList(
                 }
                 view! { <div class="rail-scroll" node_ref=scroller>{blocks}</div> }.into_any()
             }}
+            {footer.map(|f| view! { <div class="rail-foot">{f.run(())}</div> })}
         </aside>
 
         {move || {

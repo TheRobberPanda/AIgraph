@@ -47,8 +47,8 @@ use crate::shared::escape::use_escape_layer;
 use crate::shared::i18n::{t, tv};
 use crate::shared::notes::{
     ai_html, canonical_html, clip, create_note, edit_rows, get_note, is_strong, join_blocks,
-    list_notes, mark_fresh, note_ai, note_edit_other, note_edits, note_simplify, note_styles,
-    note_suggest_prompts, paste_html, quality_score, quality_tip, save_note, style_rows,
+    list_notes, mark_fresh, note_ai, note_edit_other, note_edits, note_instruct, note_simplify,
+    note_styles, note_suggest_prompts, paste_html, quality_score, quality_tip, save_note, style_rows,
     take_fresh, utf16_span, AiAction, EditHint, EditKind, EditRow, NoteChange, NoteSummary, StyleBlock,
     StyleRole, StyleRow, NOTE_CHANGED, WAS_ATTR,
 };
@@ -233,6 +233,12 @@ struct Snap {
 thread_local! {
     /// Saves sent and not yet answered, across every editor that has been open.
     static IN_FLIGHT: Cell<u32> = const { Cell::new(0) };
+    /// The editor that is on screen, for words that arrive from outside it (the
+    /// chat's edit mode), tagged with the turn it was made on so that a page
+    /// closing after its replacement opened does not take the replacement's
+    /// place.
+    static LIVE: Cell<Option<(u64, Ed)>> = const { Cell::new(None) };
+    static LIVE_TURN: Cell<u64> = const { Cell::new(0) };
 }
 
 /// A save that the next note to open can wait for.
@@ -531,6 +537,19 @@ fn Editor(
     };
     let doc = ed.doc;
     let page = ed.page;
+
+    let turn = LIVE_TURN.with(|t| {
+        t.set(t.get() + 1);
+        t.get()
+    });
+    LIVE.with(|l| l.set(Some((turn, ed))));
+    on_cleanup(move || {
+        LIVE.with(|l| {
+            if l.get().is_some_and(|(t, _)| t == turn) {
+                l.set(None);
+            }
+        })
+    });
 
     // The page can change width after it has loaded (the list beside it
     // finishes drawing, a panel opens, the window is resized), and the Continue
@@ -1523,7 +1542,18 @@ fn track_change(block: &Element, row: &EditRow) -> bool {
 /// longer what was read, or its phrase is no longer there to be changed.
 fn apply_edits(ed: Ed, read: &[StyleBlock], rows: &[EditRow]) -> (usize, bool) {
     let Some(doc) = ed.doc_el() else { return (0, false) };
-    let page = worded_blocks(&doc);
+    let (done, skipped) = apply_edits_to(&doc, read, rows);
+    if done > 0 {
+        ed.touch();
+        ed.reposition();
+    }
+    (done, skipped)
+}
+
+/// [`apply_edits`] on any page element, the live one or a copy built from a
+/// stored body, and nothing more: saving what it changed is the caller's.
+fn apply_edits_to(doc: &Element, read: &[StyleBlock], rows: &[EditRow]) -> (usize, bool) {
+    let page = worded_blocks(doc);
     // Judged before the first change, which changes its own paragraph's words.
     let unchanged: Vec<bool> = page
         .iter()
@@ -1543,10 +1573,78 @@ fn apply_edits(ed: Ed, read: &[StyleBlock], rows: &[EditRow]) -> (usize, bool) {
         for block in &page {
             block.normalize();
         }
-        ed.touch();
-        ed.reposition();
     }
     (done, skipped)
+}
+
+/// What the chat's edit mode did to a note.
+pub struct Instructed {
+    pub title: String,
+    /// How many changes went into the page.
+    pub changes: usize,
+    /// One was left out: its paragraph had moved while the model was thinking,
+    /// or its phrase was no longer there to be changed.
+    pub skipped: bool,
+}
+
+/// The editor that has note `id` on screen and has read it in, if there is one.
+fn live_editor(id: i64) -> Option<Ed> {
+    let (_, ed) = LIVE.with(Cell::get)?;
+    (ed.id == id && ed.ready.try_get_untracked() == Some(true)).then_some(ed)
+}
+
+/// A copy of a stored body that can be read and changed without a page on
+/// screen.
+fn detached(body: &str) -> Result<Element, String> {
+    let div = document().create_element("div").map_err(|_| t("chat_edit_failed"))?;
+    div.set_inner_html(if body.trim().is_empty() { EMPTY_PAGE } else { body });
+    Ok(div)
+}
+
+/// Change a note as the writer has asked, in words: the model reads the page
+/// and says which phrases to replace, and each goes in as a tracked change
+/// (`polish`), so the writer's own words are one click from coming back. Goes
+/// through the editor if the note is on screen, so what the writer has typed
+/// and not yet saved is not lost; else through the stored body, saved here.
+pub async fn instruct_note(id: i64, instruction: &str) -> Result<Instructed, String> {
+    let (title, page) = match live_editor(id) {
+        Some(ed) => {
+            // What is on the page is what is stored, and what the model reads.
+            ed.flush().await;
+            let doc = ed.doc_el().ok_or_else(|| t("chat_edit_failed"))?;
+            let title = ed.title.try_get_untracked().unwrap_or_default();
+            (title, read_blocks(&worded_blocks(&doc)))
+        }
+        None => {
+            settled().await;
+            let note = get_note(id).await?;
+            let doc = detached(&note.body)?;
+            (note.title, read_blocks(&worded_blocks(&doc)))
+        }
+    };
+    if page.is_empty() {
+        return Err(t("chat_edit_empty_note"));
+    }
+    let texts: Vec<String> = page.iter().map(|b| b.text.clone()).collect();
+    let rows = edit_rows(&note_instruct(&texts, instruction).await?, &page);
+    if rows.is_empty() {
+        return Ok(Instructed { title, changes: 0, skipped: false });
+    }
+    // The page may have been closed, or opened, while the model thought: go by
+    // what is on screen now.
+    if let Some(ed) = live_editor(id) {
+        let (changes, skipped) = apply_edits(ed, &page, &rows);
+        return Ok(Instructed { title, changes, skipped });
+    }
+    settled().await;
+    let note = get_note(id).await?;
+    let doc = detached(&note.body)?;
+    let (changes, skipped) = apply_edits_to(&doc, &page, &rows);
+    if changes > 0 {
+        let body = canonical_html(&doc.inner_html());
+        save(id, &note.title, &body).await?;
+    }
+    Ok(Instructed { title: note.title, changes, skipped })
 }
 
 /// The change becomes the writer's own words: they stay, the marking and the

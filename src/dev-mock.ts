@@ -732,6 +732,26 @@ const handlers: Record<string, (a: Args) => unknown> = {
       .filter(([was]) => paragraph.includes(was))
       .map(([was, now]) => ({ para: a.para as number, kind: "tighten", was, now }));
   },
+  // Changes the writer asked for in the chat's edit mode. The mock cannot read an
+  // instruction, so it offers one rule per seed phrase, as the backend would have
+  // checked it: the phrase is in its paragraph word for word, and every change is
+  // a polish one.
+  note_instruct: async (a) => {
+    await wait(800);
+    if (!String(a.instruction ?? "").trim()) throw "Say what to change in the note.";
+    const rules: [string, string][] = [
+      ["Ideas for the Tuesday review", "Agenda for the Tuesday review"],
+      ["keep it to twenty minutes", "hold it to twenty minutes"],
+      ["and nobody presents slides", "and nobody shows slides"],
+      ["You asked whether a habit survives a bad mood", "You asked whether a habit outlasts a bad mood"],
+    ];
+    const paragraphs = (a.paragraphs as string[]) ?? [];
+    const hints: { para: number; kind: string; was: string; now: string }[] = [];
+    paragraphs.forEach((p, para) => {
+      for (const [was, now] of rules) if (p.includes(was)) hints.push({ para, kind: "polish", was, now });
+    });
+    return hints;
+  },
   note_edit_other: async (a) => {
     await wait(700);
     const other: Record<string, string> = {

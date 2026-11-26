@@ -81,7 +81,9 @@ words, the UI word is what the person sees and the code word is in parentheses.
   paragraph of a page (`note_styles`, `StyleHint`). The phrases are checked verbatim.
 - **Edit hint / tracked change** — a proposed replacement of one exact phrase, of kind `fix`, `clear`, `tighten` or
   `polish`, to make a page fit to publish (`note_edits`, `EditHint`, `notes/edits.rs`). Once the person ticks it, it
-  stands in the page as `<span class="chg-KIND" data-was="…">` until they accept or revert it.
+  stands in the page as `<span class="chg-KIND" data-was="…">` until they accept or revert it. Simplify makes
+  `tighten` ones; the chat's **Edit note** switch (`note_instruct`) makes `polish` ones the person asked for in
+  words, which go in without a tick and wait the same way to be accepted or reverted.
 - **Quality / rating** — a 0..1 score and one sentence for a note (`notes.quality`,
   `quality_why`), made by `rate_note` / `rate_notes`; and for an idea (`ideas.quality`, `quality_why`),
   made by `rate_idea` / `rate_ideas` so the strong ones can be highlighted on the map. An opinion

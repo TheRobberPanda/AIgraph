@@ -87,6 +87,9 @@ attached notes. See [[invariants]] #1 and the exceptions in the same note.
   stripped; keep both working if you touch the parser.
 - The chat and the extractor are different objects. Do not share a `Conversation` between
   them.
+- The composer's **Edit note** switch is not the chat. While it is on, Send runs `note_instruct` against the
+  open note and nothing reaches `send_message`, the journal or the transcript ([[notes-subsystem]], "Edit
+  mode"). Keep it that way: an instruction to change a page is not something the person said to the model.
 - Messages are journaled before they are sent. Do not move the journal write after the model
   call; the "never lose a sentence" promise depends on the order.
 

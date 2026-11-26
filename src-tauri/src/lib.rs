@@ -282,6 +282,7 @@ pub fn run() {
             commands::note_edits,
             commands::note_edit_other,
             commands::note_simplify,
+            commands::note_instruct,
             commands::rate_note,
             commands::rate_notes,
             commands::coin_terms,

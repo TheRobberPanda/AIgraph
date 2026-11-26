@@ -256,10 +256,14 @@ pub(super) fn render_place(sh: &Shell, kind: Place, compact: bool) -> AnyView {
 pub(super) fn note_list(sh: &Shell, primary: ListPrimary) -> AnyView {
     let sh = sh.clone();
     let on_chat = chat_callback(&sh);
+    // Which folder the conversation will be filed in is a fact about the chat,
+    // and the list is where its folder is chosen from: it sits at the bottom.
+    let footer = Callback::new(move |()| super::chat::folder_banner(&sh));
     view! {
         <NotesList
             folder=maybe_prop(sh.folder_sig)
             on_chat=on_chat
+            footer=footer
             action=sh.read_action()
             version=Signal::from(sh.rail_version)
             on_continue=cb(move |id: i64| {

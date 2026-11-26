@@ -1170,6 +1170,14 @@ input, textarea {
      the track is transparent, so an empty one is only the gap. */
   overflow-y: scroll;
 }
+/* The list's last row, under the scroller and always in view: the folder the
+   chat will file its conversation in. */
+.rail-foot {
+  flex: none;
+  padding: 0.45rem 0.55rem;
+  border-top: 1px solid var(--line);
+}
+.rail-foot .folder-banner { margin: 0; max-width: none; }
 .rail-list {
   list-style: none;
   margin: 0;
@@ -2600,6 +2608,27 @@ textarea.field:focus-visible { outline-offset: -3px; }
 }
 .bar { display: flex; align-items: center; gap: 0.4rem; padding-top: 0.1rem; }
 .bar .spacer { margin-left: auto; }
+/* Edit mode: the box changes the open note instead of talking. The switch stays
+   pressed (`.btn.on`), the box takes the accent, and the line above it says
+   what the box will do or what it is doing. */
+.composer:has(.composer-edit.on) .composer-box {
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--line));
+}
+.composer-mode {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin: 0 auto 0.4rem;
+  font-size: 0.74rem;
+  line-height: 1.35;
+  color: var(--muted);
+}
+.composer-mode.busy { color: var(--fg); }
+.composer-mode .spinner { flex: none; }
+/* A narrow middle column wraps the bar's buttons onto a second row rather than
+   squeezing the switch's label into two lines. */
+.composer .bar { flex-wrap: wrap; row-gap: 0.3rem; }
+.composer-edit { flex: none; white-space: nowrap; }
 
 .thinking { color: var(--muted); font-size: 0.82rem; font-style: italic; }
 .thought-size { opacity: 0.6; font-style: normal; }

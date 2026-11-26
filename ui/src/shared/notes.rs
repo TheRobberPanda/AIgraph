@@ -404,6 +404,17 @@ pub async fn note_simplify(para: usize, paragraph: &str) -> R<Vec<EditHint>> {
     invoke("note_simplify", json!({ "para": para, "paragraph": paragraph })).await
 }
 
+/// How long an instruction to the model about a note may be; the backend
+/// refuses longer (`MAX_INSTRUCTION_CHARS`).
+pub const MAX_INSTRUCTION_CHARS: usize = 1_000;
+
+/// Changes to the page as the writer asked, from the chat's edit mode:
+/// `polish` hints over the same paragraphs `note_edits` takes, each phrase in
+/// its paragraph word for word. Nothing is applied here.
+pub async fn note_instruct(paragraphs: &[String], instruction: &str) -> R<Vec<EditHint>> {
+    invoke("note_instruct", json!({ "paragraphs": paragraphs, "instruction": instruction })).await
+}
+
 /// Another replacement for the phrase of a change: `was` is the phrase as the
 /// writer wrote it, `now` what stands there, `before` and `after` the page
 /// round it.

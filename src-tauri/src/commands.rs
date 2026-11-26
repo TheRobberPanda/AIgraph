@@ -7636,6 +7636,34 @@ pub async fn note_simplify(
     Ok(edits::parse_simplified(&reply, &paragraph, para))
 }
 
+/// Changes to a page as the writer asked for them, from the chat's edit mode.
+/// `paragraphs` are the plain texts of the page's blocks that have words in
+/// them, sent by the editor as for `note_edits`, and `instruction` is the
+/// writer's own words. Every hint is a `polish` change whose phrase is in its
+/// paragraph word for word. Nothing is applied or stored here: the UI puts the
+/// changes into the page as tracked changes, which the writer can accept or
+/// revert. Reasoning is off.
+#[tauri::command]
+pub async fn note_instruct(
+    state: State<'_, AppState>,
+    paragraphs: Vec<String>,
+    instruction: String,
+) -> Result<Vec<crate::notes::edits::EditHint>, String> {
+    use crate::notes::edits;
+    edits::check_instruction(&instruction)?;
+    if !edits::has_text(&paragraphs) {
+        return Ok(Vec::new());
+    }
+    let reply = note_model(
+        &state,
+        edits::instruct_system(),
+        edits::instruct_request(&instruction, &paragraphs),
+        Some(false),
+    )
+    .await?;
+    Ok(edits::parse_instructed(&reply, &paragraphs))
+}
+
 /// Another replacement for the phrase of a tracked change, when the writer does
 /// not like the one proposed. `before` and `after` are the page around it. The
 /// reply is one new replacement, never the original and never the one already

@@ -25,12 +25,14 @@ use crate::components::kit::Confirm;
 use crate::components::lists::{ContextMenu, FolderMark, MenuItem};
 use crate::components::markdown::Markdown;
 use crate::components::mic::Mic;
+use crate::components::notes::instruct_note;
 use crate::components::notes_list::ListPrimary;
 use crate::components::quick_tune::QuickTune;
 use crate::components::session_menu::{session_menu_items, SessionChange};
 use crate::format::{auto_name, copy_text, long_date, time_only};
 use crate::icons::{
-    IconBranch, IconChevron, IconClose, IconLoading, IconRemake, IconReturn, IconSpeaker, IconStop,
+    IconBranch, IconChevron, IconClose, IconLoading, IconPencil, IconRemake, IconReturn,
+    IconSpeaker, IconStop,
 };
 use crate::on_bus;
 use crate::shared::chat::Turn;
@@ -40,7 +42,7 @@ use crate::shared::labels::label_color;
 use crate::shared::notes::{
     chat_notes, note_label, set_chat_notes, NoteSummary, CHAT_NOTES_CHANGED,
 };
-use crate::shared::notice::warn;
+use crate::shared::notice::{notify, warn};
 use crate::shared::small::thinking_message;
 
 use super::places::note_list;
@@ -1086,9 +1088,108 @@ fn queued_note(sh: Shell, i: usize) -> AnyView {
     .into_any()
 }
 
-/// The composer: the folder it will be filed in, the box, and the buttons.
-fn composer(sh: Shell) -> AnyView {
+/// Where the conversation will be filed: the folder it is talking to, and the
+/// way to change it. It is the Notes list's last row (`NotesList`'s footer),
+/// where it moved from above the composer; the picker it opens is the shell's
+/// (`picking_folder`), so it works the same from wherever the list is shown.
+pub(super) fn folder_banner(sh: &Shell) -> AnyView {
     let sh_banner = sh.clone();
+    view! {
+        <button
+            class="folder-banner"
+            data-tip=move || t("chat_folder_tip")
+            style=move || {
+                let sh = sh_banner.clone();
+                format!("--folder-color: {}", folder_color(&sh.folder_name.get()))
+            }
+            on:click=move |ev: web_sys::MouseEvent| {
+                let sh = sh_banner.clone();
+                let Some(target) = ev.current_target() else { return };
+                let target: web_sys::Element = target.unchecked_into();
+                let r = target.get_bounding_client_rect();
+                sh.folder_anchor.set(Some(crate::components::folders::Anchor {
+                    x: r.left(),
+                    y: r.top(),
+                    w: r.width(),
+                }));
+                sh.picking_folder.set(true);
+            }
+        >
+            {move || {
+                let sh = sh_banner.clone();
+                let name = sh.folder_name.get();
+                let id = sh.folder_id.get();
+                view! { <FolderMark name=name id=id size=20 /> }
+            }}
+            <span class="folder-banner-text">
+                <span class="folder-banner-label">{move || t("chat_folder_label")}</span>
+                <span class="folder-banner-name">
+                    {move || {
+                        let sh = sh_banner.clone();
+                        sh.folder_name.get()
+                    }}
+                </span>
+            </span>
+            <span class="folder-banner-change">{move || t("chat_folder_change")}</span>
+        </button>
+    }
+    .into_any()
+}
+
+/// What Send and Enter do. In the conversation they say the draft; in edit mode
+/// the draft is an instruction for the open note and never becomes a turn, so
+/// the conversation stays the writer's own words.
+fn submit(sh: Shell) {
+    if sh.edit_note.get_untracked() {
+        leptos::task::spawn_local(async move { send_edit(sh).await });
+    } else {
+        leptos::task::spawn_local(async move { sh.send().await });
+    }
+}
+
+/// Edit mode's send: have the model change the open note as the draft says.
+/// The changes come back as tracked changes in the note, which says so in a
+/// notice; a draft that could not be carried out is put back in the box.
+async fn send_edit(sh: Shell) {
+    let instruction = sh.draft.get_untracked().trim().to_string();
+    if instruction.is_empty() || sh.editing_note.get_untracked() {
+        return;
+    }
+    let Some(id) = sh.open_note.get_untracked() else {
+        notify(t("chat_edit_no_note"));
+        return;
+    };
+    let _ = sh.editing_note.try_set(true);
+    let _ = sh.draft.try_set(String::new());
+    match instruct_note(id, &instruction).await {
+        Ok(done) => {
+            let title = note_label(&done.title, "", &t("notes_untitled"));
+            let mut said = match done.changes {
+                0 => tv("chat_edit_none", &[("title", &title)]),
+                1 => tv("chat_edit_done_one", &[("title", &title)]),
+                n => tv("chat_edit_done", &[("n", &n), ("title", &title)]),
+            };
+            if done.skipped {
+                said = format!("{said} {}", t("chat_edit_moved"));
+            }
+            notify(said);
+        }
+        Err(e) => {
+            // Back in the box, so a request that failed is not typed twice.
+            let _ = sh.draft.try_update(|d| {
+                if d.is_empty() {
+                    *d = instruction;
+                }
+            });
+            warn(e);
+        }
+    }
+    let _ = sh.editing_note.try_set(false);
+}
+
+/// The composer: the box and the buttons, and the switch that turns the box
+/// from talking to editing the open note.
+fn composer(sh: Shell) -> AnyView {
     let sh_value = sh.clone();
     let sh_key = sh.clone();
     let sh_placeholder = sh.clone();
@@ -1103,53 +1204,28 @@ fn composer(sh: Shell) -> AnyView {
     view! {
         <div class="composer">
             <ChatNotes reset=sh.rail_version />
-            // The folder stays a decision even as the chat fills: it says which
-            // folder this conversation is talking to, above the box, whether or
-            // not anything has been said yet. Once a conversation is under way
-            // it shrinks to a compact row so it gets out of the way.
-            <button
-                class=move || {
-                    let sh = sh_banner.clone();
-                    if sh.turns.with(|t| !t.is_empty()) {
-                        "folder-banner compact"
-                    } else {
-                        "folder-banner"
+            // In edit mode the box changes the open note, and this row says so,
+            // or says why it cannot (no note open), or that the model is at it.
+            {move || {
+                if !sh.edit_note.get() {
+                    return ().into_any();
+                }
+                if sh.editing_note.get() {
+                    return view! {
+                        <p class="composer-mode busy" role="status" aria-live="polite">
+                            <span class="spinner" aria-hidden="true"></span>
+                            {move || t("chat_edit_working")}
+                        </p>
                     }
+                        .into_any();
                 }
-                style=move || {
-                    let sh = sh_banner.clone();
-                    format!("--folder-color: {}", folder_color(&sh.folder_name.get()))
-                }
-                on:click=move |ev: web_sys::MouseEvent| {
-                    let sh = sh_banner.clone();
-                    let Some(target) = ev.current_target() else { return };
-                    let target: web_sys::Element = target.unchecked_into();
-                    let r = target.get_bounding_client_rect();
-                    sh.folder_anchor.set(Some(crate::components::folders::Anchor {
-                        x: r.left(),
-                        y: r.top(),
-                        w: r.width(),
-                    }));
-                    sh.picking_folder.set(true);
-                }
-            >
-                {move || {
-                    let sh = sh_banner.clone();
-                    let name = sh.folder_name.get();
-                    let id = sh.folder_id.get();
-                    view! { <FolderMark name=name id=id size=20 /> }
-                }}
-                <span class="folder-banner-text">
-                    <span class="folder-banner-label">{move || t("chat_folder_label")}</span>
-                    <span class="folder-banner-name">
-                        {move || {
-                            let sh = sh_banner.clone();
-                            sh.folder_name.get()
-                        }}
-                    </span>
-                </span>
-                <span class="folder-banner-change">{move || t("chat_folder_change")}</span>
-            </button>
+                let text = if sh.open_note.get().is_some() {
+                    t("chat_edit_hint")
+                } else {
+                    t("chat_edit_no_note")
+                };
+                view! { <p class="composer-mode" role="status">{text}</p> }.into_any()
+            }}
             <div class="composer-box">
                 <div class="composer-field">
                     // Behind the box, in the same metrics, so the grey text wraps
@@ -1203,7 +1279,7 @@ fn composer(sh: Shell) -> AnyView {
                             // the friction of reaching for a button is not.
                             if ev.key() == "Enter" && !ev.shift_key() {
                                 ev.prevent_default();
-                                leptos::task::spawn_local(async move { sh.send().await });
+                                submit(sh);
                             }
                         }
                         placeholder=move || {
@@ -1238,11 +1314,30 @@ fn composer(sh: Shell) -> AnyView {
                             });
                         })
                     />
+                    // One click turns the box from talking to changing the open
+                    // note, and back. Pressed, it reads as the other buttons do
+                    // (`btn on`).
+                    <button
+                        class=move || {
+                            if sh.edit_note.get() { "btn on composer-edit" } else { "btn composer-edit" }
+                        }
+                        aria-pressed=move || sh.edit_note.get().to_string()
+                        data-tip=move || t("chat_edit_tip")
+                        on:click=move |_| {
+                            sh.edit_note.update(|on| *on = !*on);
+                            sh.focus_input();
+                        }
+                    >
+                        <IconPencil />
+                        <span class="btn-label">{move || t("chat_edit_toggle")}</span>
+                    </button>
                     <span class="spacer"></span>
 
                     {move || {
                         let sh = sh_send.clone();
-                        if sh.streaming.get() {
+                        // Stop belongs to an answer being written, which edit
+                        // mode is not part of.
+                        if sh.streaming.get() && !sh.edit_note.get() {
                             let sh = sh_stop.clone();
                             view! {
                                 <button
@@ -1263,15 +1358,20 @@ fn composer(sh: Shell) -> AnyView {
                             view! {
                                 <button
                                     class="btn btn-send grow"
-                                    on:click=move |_| {
-                                        let sh = sh_click.clone();
-                                        leptos::task::spawn_local(async move { sh.send().await });
-                                    }
+                                    on:click=move |_| submit(sh_click)
                                     disabled=move || {
                                         let sh = sh.clone();
                                         sh.draft.with(|d| d.trim().is_empty())
+                                            || (sh.edit_note.get()
+                                                && (sh.editing_note.get() || sh.open_note.get().is_none()))
                                     }
-                                    data-tip=move || t("chat_send_tip")
+                                    data-tip=move || {
+                                        if sh.edit_note.get() {
+                                            t("chat_edit_send_tip")
+                                        } else {
+                                            t("chat_send_tip")
+                                        }
+                                    }
                                 >
                                     <IconReturn />
                                     <span class="btn-label">"Send"</span>
