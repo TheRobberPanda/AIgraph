@@ -1195,9 +1195,21 @@ pub fn NotesList(
                         *h = None;
                     }
                 })
-                on:animationend=move |_| arrived.update(|a| {
-                    a.remove(&key);
-                })
+                on:animationend=move |e: ev::AnimationEvent| {
+                    // Only the row's own arrival animation counts. The unfolding
+                    // actions animate too, and that `animationend` bubbles up
+                    // here: writing `arrived` then rebuilds the whole rail (the
+                    // sections read it), which remounts the menu, which animates
+                    // again — a menu that flickers open forever.
+                    if e.target() != e.current_target() {
+                        return;
+                    }
+                    if arrived.with_untracked(|a| a.contains(&key)) {
+                        arrived.update(|a| {
+                            a.remove(&key);
+                        });
+                    }
+                }
                 on:contextmenu=move |e: ev::MouseEvent| {
                     e.prevent_default();
                     // Where the row is, for what its actions open beside it.
