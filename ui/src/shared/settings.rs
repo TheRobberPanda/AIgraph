@@ -87,7 +87,7 @@ pub struct Settings {
     pub map_family_repulsion: String,
     /// Whether the map's nodes can be dragged out of place.
     pub map_lock_nodes: bool,
-    /// Advanced layout order: conversations left, Make right.
+    /// Advanced layout order: conversations left, Outputs right.
     pub advanced_swap: bool,
     /// Show how long each reply took, and where the time went.
     pub show_timing: bool,
@@ -105,11 +105,12 @@ pub struct Settings {
     pub answer_styles: Vec<String>,
     /// The accent colour id. Empty means the theme's own.
     pub accent: String,
-    /// The one-click instructions on the Make tab, yours to edit.
+    /// The one-click instructions on the Outputs place's Create new page, yours to edit.
     pub presets: Vec<Preset>,
     /// Which OpenRouter provider each model goes through, by model id.
     pub router_routes: BTreeMap<String, String>,
-    /// The one-click questions on the Ask tab. `format` is ignored there.
+    /// The one-click questions the Ask tab had. The tab is a mode of the chat now and
+    /// nothing reads them, but they stay so saved settings round-trip. `format` is ignored.
     pub ask_presets: Vec<Preset>,
     /// Anything a newer backend sends that this build does not know by name,
     /// carried through so saving does not drop it.
@@ -117,7 +118,7 @@ pub struct Settings {
     pub extra: BTreeMap<String, serde_json::Value>,
 }
 
-/// A named instruction, one button on the Make tab.
+/// A named instruction, one button on the Outputs place's Create new page.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Preset {
     /// Stable across renames, so editing the label does not orphan the entry.

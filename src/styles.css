@@ -2594,12 +2594,9 @@ textarea.field:focus-visible { outline-offset: -3px; }
 }
 .bar { display: flex; align-items: center; gap: 0.4rem; padding-top: 0.1rem; }
 .bar .spacer { margin-left: auto; }
-/* Edit mode: the box changes the open note instead of talking. The switch stays
-   pressed (`.btn.on`), the box takes the accent, and the line above it says
+/* Edit and Ask: the box changes the open note, or asks the notes, instead of
+   talking. The box takes the accent (chat-modes.css), and the line above it says
    what the box will do or what it is doing. */
-.composer:has(.composer-edit.on) .composer-box {
-  border-color: color-mix(in srgb, var(--accent) 60%, var(--line));
-}
 .composer-mode {
   display: flex;
   align-items: center;
@@ -2612,9 +2609,8 @@ textarea.field:focus-visible { outline-offset: -3px; }
 .composer-mode.busy { color: var(--fg); }
 .composer-mode .spinner { flex: none; }
 /* A narrow middle column wraps the bar's buttons onto a second row rather than
-   squeezing the switch's label into two lines. */
+   squeezing the mode pill's label into two lines. */
 .composer .bar { flex-wrap: wrap; row-gap: 0.3rem; }
-.composer-edit { flex: none; white-space: nowrap; }
 
 .thinking { color: var(--muted); font-size: 0.82rem; font-style: italic; }
 .thought-size { opacity: 0.6; font-style: normal; }
@@ -4317,9 +4313,6 @@ blockquote {
 .make-head .make-presets { margin: 0; flex: 1; min-width: 0; }
 
 .make-thread { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 1.4rem; }
-/* The first asked question began right under the folder bar, too high. A little
-   headroom keeps it from crowding the controls. */
-.ask .make-thread { padding-top: 2.5rem; }
 /* The thread scrolls within the space left for it. Without this an answer
    longer than the pane overflowed its flex-sized box and painted straight
    over the composer underneath — reading it meant scrolling the whole pane
@@ -4468,26 +4461,6 @@ blockquote {
 /* Small, on the heading's baseline: these switch pages, they are not a second
    row of actions. */
 .make-views { display: inline-flex; gap: 0.15rem; margin-left: auto; }
-
-/* The Ask tab: one column, a question thread under its folder and presets. */
-.ask {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  height: 100%;
-  max-width: 52rem;
-  margin: 0 auto;
-  width: 100%;
-}
-.ask-head { display: flex; align-items: center; gap: 0.7rem; margin-bottom: 0.7rem; }
-.ask-head .pick { min-width: 12rem; }
-.ask-head .ask-preset-pick { min-width: 0; }
-.ask-preset { display: inline-flex; align-items: center; }
-.ask-preset-remove { margin-left: -0.2rem; }
-.ask-preset-list li { display: flex; align-items: center; min-width: 0; }
-.ask-preset-list .pick-option { flex: 1; }
-.ask-preset-empty { padding: 0.3rem 0.5rem; font-size: 0.78rem; }
-.ask-preset-new { color: var(--accent); }
 
 /* Speeds kept from an earlier measurement, marked as such. */
 .route-old { color: var(--muted); }
@@ -5633,39 +5606,6 @@ h3.section { display: flex; align-items: center; }
 
 /* ---- What was made, shown the way pictures are ---- */
 
-/* A grid of the documents themselves: a miniature of each, the name under it,
-   the date and kind under that — the arrangement a folder of images uses,
-   because the question it answers is the same one ("which one was it?") and
-   the answer there is the shape people already know how to read. Newest
-   first, as the list was. */
-.outputs-grid {
-  list-style: none; margin: 0; padding: 0;
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(11.5rem, 1fr));
-  gap: 0.9rem 0.7rem;
-}
-.output-tile {
-  display: flex; flex-direction: column; align-items: stretch; gap: 0.3rem;
-  width: 100%; padding: 0.4rem;
-  border: 1px solid transparent; border-radius: 10px;
-  background: transparent; color: inherit; font: inherit; text-align: left;
-  cursor: pointer;
-}
-.output-tile:hover { border-color: var(--line); background: var(--surface); }
-.output-thumb {
-  display: block; height: 9.5rem; overflow: hidden;
-  border: 1px solid var(--line); border-radius: 6px;
-  background: color-mix(in srgb, var(--bg) 60%, #000);
-  padding: 0.5rem;
-}
-.output-thumb .thumb { height: 100%; }
-.output-tile-name {
-  font-weight: 600; font-size: 0.84rem; line-height: 1.3;
-  overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-}
-.output-tile-meta { font-family: var(--mono); font-size: 0.62rem; color: var(--faint); }
-
 /* The miniature itself: the document's own opening, at the size a thumbnail
    can hold. Paper for a document, slides for a deck — the same surfaces the
    reader uses, scaled down. */
@@ -5710,23 +5650,7 @@ h3.section { display: flex; align-items: center; }
 .make-output-card .thumb-page,
 .make-output-card .thumb-slide { box-shadow: none; }
 
-/* ---- Outputs: archived, renamed, and the conversations behind them ---- */
-
-.outputs-bar { display: flex; justify-content: flex-end; margin-bottom: 0.6rem; }
-.output-tile.archived { opacity: 0.55; }
-.output-tile.archived:hover { opacity: 1; }
-.output-tile-tag {
-  align-self: flex-start;
-  padding: 0.04rem 0.42rem;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  font-family: var(--mono);
-  font-size: 0.56rem;
-  color: var(--muted);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-.output-tile-rename { width: 100%; font-weight: 600; }
+/* ---- Outputs: the conversations behind them ---- */
 
 /* A source conversation the output remembers: greyed and unclickable when it
    is gone for good, quiet until opened when it is merely archived or binned.
@@ -5965,33 +5889,6 @@ textarea.field.book-ch-plan { margin-top: 0.35rem; font-size: 0.8rem; color: var
 .source-tab-hint { font-size: 0.72rem; color: var(--muted); }
 .local-server { margin-top: 0.6rem; }
 .models-looking { display: flex; align-items: center; gap: 0.5rem; padding: 1rem 0; }
-
-/* ---- Ask, with what was asked beside it ---- */
-.ask-layout { display: flex; flex: 1; min-height: 0; height: 100%; }
-.ask-layout > .ask { flex: 1; min-width: 0; }
-.ask-rail .rail-name {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  white-space: normal;
-}
-/* The asked list scrolls rather than clipping once it outgrows its panel. */
-.ask-rail .rail-list {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-}
-/* In the middle panel the asked list is kept short — room for two or three
-   recent asks, no more — and scrolls for the rest. */
-.center-place .ask-rail {
-  flex: 0 1 auto;
-  max-height: 12rem;
-  border-top: 1px solid var(--line);
-}
-@media (max-width: 760px) {
-  .ask-rail { display: none; }
-}
 
 /* Answers asked for again: step between them, like pages. */
 .turn-variants { display: flex; align-items: center; gap: 0.15rem; margin-top: 0.3rem; }

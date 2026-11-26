@@ -82,21 +82,28 @@ words, the UI word is what the person sees and the code word is in parentheses.
 - **Edit hint / tracked change** — a proposed replacement of one exact phrase, of kind `fix`, `clear`, `tighten` or
   `polish`, to make a page fit to publish (`note_edits`, `EditHint`, `notes/edits.rs`). Once the person ticks it, it
   stands in the page as `<span class="chg-KIND" data-was="…">` until they accept or revert it. Simplify makes
-  `tighten` ones; the chat's **Edit note** switch (`note_instruct`) makes `polish` ones the person asked for in
+  `tighten` ones; the chat's **Edit** mode (`note_instruct`) makes `polish` ones the person asked for in
   words, which go in without a tick and wait the same way to be accepted or reverted.
 - **Quality / rating** — a 0..1 score and one sentence for a note (`notes.quality`,
   `quality_why`), made by `rate_note` / `rate_notes` (no screen offers them now: the backend commands and
   columns stay, the Notes list and editor no longer rate or show it); and for an idea (`ideas.quality`,
   `quality_why`), made by `rate_idea` / `rate_ideas` so the strong ones can be highlighted on the map. An
   opinion beside the note or idea, not an edit, and null until rated.
-- **Attached notes** — notes the person attached to the live chat (`set_chat_notes`). They ride on the
-  latest message under a `[notes]` block, are re-read every send, and are never stored. See
-  [[chat-pipeline]].
+- **Attached notes** — notes attached to the live chat (`set_chat_notes`): by the person, or automatically for
+  the note that is open in the editor. They ride on the latest message under a `[notes]` block, are re-read
+  every send, and are never stored. See [[chat-pipeline]].
+- **Mode** — what the chat's box does with what is sent: **Ask** (a question put to the notes, answered in a card
+  above the box), **Edit** (an instruction that changes the open note) or **Chat** (the conversation). Chosen from
+  the pill in the composer bar (`ChatMode`, `Shell::mode`). Ask and Edit are not turns. A filed conversation keeps
+  the modes it used as labels (`session_modes`). See [[note-conversations]].
 - **AI span** — `<span class="ai">` in a note body; the model's words.
 - **Editor** — the editor toolbar's button (it was "Styles") that proposes changes to a page's words and look; `EditorSheet`.
-- **Make** — writing a document from a folder's conversations. Outputs are `make_outputs`.
-  Not part of the map.
-- **Ask** — a question put to a folder; the answer is read, not filed.
+- **Make** — writing a document from a folder's conversations: the composer behind the Outputs place's
+  "Create new" book (`components/make.rs`). Outputs are `make_outputs`. Not part of the map.
+- **Outputs** — the place (it was Make) whose front page is a shelf of books, one per thing the folder has been
+  made into, with "Create new" first (`components/books.rs`). Opening a book shows that output (`OutputFile`).
+- **Ask** — a question put to a folder's conversations, from the chat's Ask mode; the answer is read in a card
+  above the box, not filed and not a turn. It was a place of its own (`Place::Ask`) until the modes.
 - **Book** — a folder's ideas set as a PDF (`book/`), or written chapter by chapter in
   the person's voice (`writer/`, "book writer, beta").
 - **Helper / Bubik** — the in-app helper character at the top left. Its talks are kept
@@ -104,9 +111,9 @@ words, the UI word is what the person sees and the code word is in parentheses.
 - **Recall** — ideas from the folder attached to a message so the model can refer to
   them (`Settings.recall`). See [[invariants]]. Attached notes are the same mechanism for pages of
   the notebook.
-- **Preset** — a named Make instruction (`Preset`, `presets`). Ask has its own presets.
+- **Preset** — a named Make instruction (`Preset`, `presets`). The setting `ask_presets` is left from the Ask place and unused.
 - **Place** — something the window can show (conversation, map, ideas, review, notes,
-  make, settings…). Four layouts show the same places (`app/places.rs`).
+  outputs, settings…). Four layouts show the same places (`app/places.rs`).
 - **Layout** — the window has three layouts (`ui/src/app.rs`). Classic is the one with a ribbon and side panels.
 - **Sheet** — a panel that opens over the window (`kit.rs`).
 - **Journal** — on-disk copy of the live conversation (`journal/`). Not the same as the

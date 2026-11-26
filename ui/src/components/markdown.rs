@@ -158,7 +158,7 @@ fn hit_of(e: &ev::MouseEvent) -> Option<web_sys::Element> {
 /// to mark a sentence that draws on an earlier idea, and the marker becomes
 /// an inline highlight. Everywhere else the model was never told to write
 /// markers, and guessing them from a title or an "earlier" phrase mangles
-/// the reply. The Ask tab answers questions, so it wants its own words left
+/// the reply. The answer card in Ask mode answers questions, so it wants its own words left
 /// alone.
 ///
 /// A highlighted sentence gets a hover card built to look like a cropped

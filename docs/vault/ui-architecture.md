@@ -9,7 +9,8 @@ The whole interface is Rust compiled to WASM with Leptos 0.8 (`csr`), drawn insi
 It was React and TypeScript until November 2026. It was ported, not redesigned, in one commit
 (`0243cc7`), under the contract in `ui/PORTING.md`. Three surfaces were redesigned after the port
 (`bc7fe0d`, `58b63db`): Review, the shared workbench for Ask and Make, and the conversation marks
-(`ConvTag`, since replaced by the mode labels, `ModeLabels`). Notes became the home screen in `03fbdf1`; the
+(`ConvTag`, since replaced by the mode labels, `ModeLabels`). Ask then stopped being a place and became a mode of the chat's box; Make became Outputs, a shelf of
+books with the Make composer behind its first book ("Chat modes" and "Outputs" below). Notes became the home screen in `03fbdf1`; the
 Conversations list was merged into the Notes list in
 `0434bc8` (`Place::Conversations` is now `Place::NoteList`, `conversations_rail.rs` is `notes_list.rs`); the model's help
 for notes (reading, styles, ratings, coined terms, chatting about notes) came after that; the list was later
@@ -70,8 +71,9 @@ Each module's doc comment says `Was \`Foo.tsx\`.` The original is in git history
   is in the shell, so moving it loses nothing. Every reactive closure clones the shell first.
 - `app/overlays.rs` — everything that opens over the window: folder picker, queue, bins, call screen,
   sheets. One `{x && <Y/>}` per thing that can be open, gathered here.
-- `app/places.rs` — the places the window can show (about ten; `Place::NoteList` has the slug `note-list`, and the old
-  `conversations` still parses). A place's icon and name are properties of
+- `app/places.rs` — the places the window can show (about nine; `Place::NoteList` has the slug `note-list`, and the old
+  `conversations` still parses; `Place::Outputs` has the slug `outputs` and the old `make` still parses; the old `ask`
+  parses as Chat, since Ask is a mode of the chat now). A place's icon and name are properties of
   the place, so the three bars cannot disagree about what it is called.
 - `app/topbar.rs` — the top bar, classic's ribbon, the status bar.
 - `app/read_button.rs` — Read, in the Notes list head. Keeps its own copy of the progress, because
@@ -88,11 +90,51 @@ Ported surfaces are listed in `ui/PORTING.md` and in [[ui-code-map]]. Reuse thes
   `FolderMark`, `BinSection`, `Tick`.
 - `components/markdown.rs` — `Markdown` (renders a model reply) and the recall hover card.
 - `components/definitions.rs` — `ModeLabels` (the ask / edit / chat pills on a conversation), `Addenda`, `NoIdeas`.
+- `components/mode_menu.rs`, `ask_card.rs`, `other_convs.rs` — the chat's box: the mode pill and menu, the answer card
+  Ask mode fills, the "Other conversations" bar. `components/books.rs` — the Outputs shelf.
 - `components/folders.rs` — folder picker and the folder-mismatch question.
 - `components/deep.rs` — a conversation file and an idea file.
 - `components/source.rs` — click-to-source: the conversation with the quote highlighted in place.
 - `components/notes.rs`, `notes_list.rs`, `note_reading.rs`, `coin_terms.rs` — the notebook; see below.
 - `components/idea_tree.rs`, `main_idea.rs` — the idea hierarchy; see "The idea hierarchy" below.
+
+## Chat modes (the composer's pill)
+
+The box does one of three things with what is sent, chosen from the pill in the composer bar (`ModeMenu`, state
+`Shell::mode: RwSignal<ChatMode>`, logic and tests in `shared/chat_mode.rs`). The default is Chat, the mode is not
+remembered across restarts, and it is kept while the person moves between conversations.
+
+| Mode | Send does | Is it a turn? |
+|---|---|---|
+| **Chat** | `Shell::send`: the conversation, exactly as before | yes |
+| **Edit** | `send_edit` in `app/chat.rs`: `components::notes::instruct_note` changes the open note as tracked changes ([[notes-subsystem]]) | no |
+| **Ask** | `send_ask`: `ask_card::ask` puts the question to the folder (`ask_load` once a folder, then `ask_send`); the answer streams on `ask:token` into the card above the box, one at a time | no |
+
+Neither Edit nor Ask is journaled, sent to the chat model or written in the transcript ([[invariants]] #1, #12). The
+window tells the backend that one happened (`record_chat_mode("ask" | "edit")`), only so the filed conversation can
+carry a label for it ([[note-conversations]]). With no model, or the model busy with another answer, Ask puts the
+reason in the card and the question back in the box. The card is kept in `Arc` signals outside the component, so
+leaving the chat for another tab does not lose an answer on its way.
+
+**The open note is the chat's context.** `Shell::follow_open_note` (installed once, in `shell.rs`) keeps what is attached
+to the chat in step with `Shell::open_note`, through the same `set_chat_notes` path a person uses by hand, so the note
+rides on the latest message only ([[chat-pipeline]], [[invariants]] #1). The rules are `shared/chat_context.rs::follow`
+(tested): the open note is attached and marked "auto" (`Shell::auto_note`; the chip says "open note"); the chat follows
+the page, so the auto note goes when another opens; a note attached by hand is never taken off; taking the auto note
+off keeps it off until a *different* note opens; past twelve notes nothing is attached. Looks are taken one at a time
+(`sync_context`) and what this window sets itself is told from what the person sets (`context_own`). Edit and Ask do
+not depend on it.
+
+Under the box, `OtherConversations` lists the other conversations had about the chat's notes (newest first, the one
+being had left out) and picks one back up.
+
+## Outputs (the shelf)
+
+`Place::Outputs` (the Simple layout's `Tab::Outputs`) draws `components/books.rs` `Outputs`, which has three rooms: the
+shelf (`BookShelf`, a grid of books, the first always the dashed "Create new"), the composer (`Make`, with a Back
+button), and one output's page (`OutputFile`, with its own Back). A right-click on a book offers Rename, Re-try (which
+opens the composer asking the same instruction again), Archive and Delete, as the tile grid it replaced did. The
+top bar's making chip opens a finished output straight onto its page (`request_open_make_output`).
 
 ## Notes (the home screen)
 
@@ -175,7 +217,7 @@ file is being swapped.
 
 Command wrappers, the types the backend sends, pure logic. Modules: `chat`, `ideas`, `settings`, `folders`,
 `forks`, `categories`, `labels`, `graph`, `views`, `compose`, `imports`, `notice`, `helper`, `talks`,
-`notes`, `hierarchy`, `recall`, `similarity`, `voice`, `i18n` (+ generated `i18n_table.rs`), `minimap`,
+`notes`, `hierarchy`, `chat_mode`, `chat_context`, `recall`, `similarity`, `voice`, `i18n` (+ generated `i18n_table.rs`), `minimap`,
 `live_read`, `document`, `escape`, `hooks`, `small`. Module list: `ui/src/shared/mod.rs`. Map of files:
 [[ui-code-map]].
 

@@ -11,7 +11,7 @@ change would break one, stop and say so; do not work around it quietly. See
 
 | # | Invariant | Enforced in | Checked by |
 |---|---|---|---|
-| 1 | **The chat is unsteered, unless the person switches something on.** The request carries only the person's own turns and fixed text: a house-voice prompt, or with the default stance only a navigation marker and a language line. No persona, no extraction instructions. Two things the person switches on may add a fixed paragraph to the system prompt and a marked block to the *latest* message, and nothing else: recall (their earlier ideas) and attached notes (pages of their own notebook). Neither is ever stored. See below. | `chat/mod.rs` (`Conversation`), `chat/style.rs` | `src-tauri/tests/chat_purity.rs` |
+| 1 | **The chat is unsteered, unless the person switches something on.** The request carries only the person's own turns and fixed text: a house-voice prompt, or with the default stance only a navigation marker and a language line. No persona, no extraction instructions. Two things may add a fixed paragraph to the system prompt and a marked block to the *latest* message, and nothing else: recall (their earlier ideas) and attached notes (pages of their own notebook, including, automatically, the note that is open in the editor). Neither is ever stored. Ask and Edit in the chat's mode pill are not turns at all. See below. | `chat/mod.rs` (`Conversation`), `chat/style.rs` | `src-tauri/tests/chat_purity.rs` |
 | 2 | **Quotes are verbatim or dropped.** A model's quote must be found in the real transcript or the idea is discarded. Never guessed. | `extract/verify.rs`; `RawIdea` has no offset fields | `verify.rs` unit tests |
 | 3 | **Model offsets are never trusted.** Positions are computed in Rust. | `extract/verify.rs`, `session/transcript.rs` | verify tests; `tests/real_session.rs` (ignored, live) |
 | 4 | **One place renders the transcript.** Text and offsets are produced together, once. Two offset frames are never mixed: turn-relative bytes on `evidence`, absolute = `turn.start + located.start` via `transcript::absolute`. | `session/transcript.rs` (`render`, `absolute`) | transcript tests |
@@ -21,7 +21,7 @@ change would break one, stop and say so; do not work around it quietly. See
 | 8 | **Nothing is lost.** Sessions archive, never discard. Ideas are archived, not deleted, when evidence goes (a main idea has none and is never archived that way, #25). Merges keep `merged_into` and `idea_merges` so they can be undone (a merge moves the folded idea's links to the survivor; undo does not move them back). Trash is recoverable, and a binned idea's links ride in its snapshot. Journals move to `filed/`, never deleted. | `session/mod.rs`, `store/schema.rs`, `journal.rs` | journal tests |
 | 9 | **Written before asked.** A sent message is on disk before the model is called; every change to the live conversation is saved atomically (temp file, flush, rename). | `journal.rs`, `commands.rs` `send_message` | journal tests |
 | 10 | **Nothing is read back on its own.** Idle archiving files a session; reading (extraction) waits for the person, except for sessions interrupted mid-extraction that are requeued. Imports and MCP-added material wait "to be read". | `lib.rs` setup, `session/mod.rs`, `mcp.rs` | manual; `commands.rs` queue code |
-| 11 | **The model never writes over the person's words unasked.** In notes, model text is `<span class="ai">` and only inserted. The one exception is the Editor, and only for a change the person ticked (or, in the chat's **Edit note** mode, asked for in words: the instruction is the ask and nothing is applied that was not in reply to it): the new words stand as a tracked change `<span class="chg-KIND" data-was="…">` that keeps the original until the person accepts it or reverts it, and the phrase it replaces must be found word for word in the page (`notes/edits.rs`). A change is never inside AI ink or another change. A conversation becomes a note once (`sync_session_notes`) and is never rewritten from the transcript. | `notes/mod.rs`, `notes/edits.rs`, `store/notes.rs` | notes tests |
+| 11 | **The model never writes over the person's words unasked.** In notes, model text is `<span class="ai">` and only inserted. The one exception is the Editor, and only for a change the person ticked (or, in the chat's **Edit** mode, asked for in words: the instruction is the ask and nothing is applied that was not in reply to it): the new words stand as a tracked change `<span class="chg-KIND" data-was="…">` that keeps the original until the person accepts it or reverts it, and the phrase it replaces must be found word for word in the page (`notes/edits.rs`). A change is never inside AI ink or another change. A conversation becomes a note once (`sync_session_notes`) and is never rewritten from the transcript. | `notes/mod.rs`, `notes/edits.rs`, `store/notes.rs` | notes tests |
 | 12 | **Generated output never joins the record.** Make outputs, Ask answers, book chapters, PDFs, slides are not ideas, quotes or map nodes. The one carve-out is #25: a main idea the model wrote joins only because the person accepted it. | `compose/mod.rs`, `export/mod.rs`, `writer/` | module docs; review |
 | 13 | **Local by default.** Embeddings never leave the machine. Extraction defaults to Ollama. Only a chosen cloud provider sends data out. | `embed/mod.rs`, `llm/ollama.rs`, `settings.rs` | review |
 | 14 | **Keys never in `settings.json`.** Desktop: OS keychain. Android: a file in the sandboxed app directory. | `secrets.rs` | review |
@@ -39,7 +39,8 @@ change would break one, stop and say so; do not work around it quietly. See
 
 ## The two exceptions to invariant 1: recall and attached notes
 
-Both are switched by the person, both ride on the latest user message only (never in the stored
+Both are the person's to switch (recall is a setting; notes are attached by hand, or automatically for the open
+note, and the chip above the box takes them off), both ride on the latest user message only (never in the stored
 turns, the journal, the transcript or the markdown copy), and both add one fixed constant to the
 system prompt. With neither on, the request is byte for byte what it was without them.
 
@@ -52,7 +53,11 @@ text (`chat::strip_markers`).
 
 **Attached notes.** (When the conversation is filed, the ids of the notes then attached are kept as
 links, `session_notes`, so the notebook can list the conversations had about a page: a pair of numbers,
-not the block. [[note-conversations]].) The person attaches up to 12 notes (`set_chat_notes`). Each send re-reads them
+not the block. [[note-conversations]].) Up to 12 notes are attached (`set_chat_notes`): by the person, and, since the
+open note became the chat's context, automatically for the note open in the editor. The automatic attachment is made
+by the window through the same `set_chat_notes` call (`ui/src/shared/chat_context.rs`, `Shell::follow_open_note`): the
+chat follows the page, a note attached by hand is never taken off by it, and taking the open note off the chip keeps
+it off until a different note opens. Nothing about it is new in the backend, so everything below holds. Each send re-reads them
 from the database and adds a `[notes]` block (title and plain text of each, ~8,000 characters in
 all, longest cut first) to the latest message, and `style::NOTES` to the system prompt. That
 constant is the one place the chat is told what it is for while notes are attached: say what the

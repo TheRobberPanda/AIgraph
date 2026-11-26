@@ -15,6 +15,7 @@ use leptos::prelude::*;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
+use crate::components::ask_card::{self, AskCard};
 use crate::components::conv_rail::ConvMiniRail;
 use crate::components::definitions::ModeLabels;
 use crate::components::folders::FolderMismatch;
@@ -24,17 +25,20 @@ use crate::components::kit::Confirm;
 use crate::components::lists::{ContextMenu, FolderMark, MenuItem};
 use crate::components::markdown::Markdown;
 use crate::components::mic::Mic;
+use crate::components::mode_menu::ModeMenu;
 use crate::components::notes::instruct_note;
 use crate::components::notes_list::ListPrimary;
+use crate::components::other_convs::OtherConversations;
 use crate::components::quick_tune::QuickTune;
 use crate::components::session_menu::{session_menu_items, SessionChange};
 use crate::format::{auto_name, copy_text, long_date, time_only};
 use crate::icons::{
-    IconBranch, IconChevron, IconClose, IconLoading, IconPencil, IconRemake, IconReturn,
-    IconSpeaker, IconStop,
+    IconBranch, IconChevron, IconClose, IconLoading, IconRemake, IconReturn, IconSpeaker, IconStop,
 };
 use crate::on_bus;
-use crate::shared::chat::Turn;
+use crate::shared::chat::{record_chat_mode, Turn};
+use crate::shared::chat_context::auto_first;
+use crate::shared::chat_mode::ChatMode;
 use crate::shared::folders::folder_color;
 use crate::shared::i18n::{t, tv};
 use crate::shared::labels::label_color;
@@ -142,7 +146,20 @@ pub(super) fn ChatPane(sh: Shell) -> impl IntoView {
 
                 <ForkMap turns=fork_turns disabled=fork_disabled on_show=fork_show />
 
+                // The answer to a question put to the notes, when the box is
+                // in Ask mode: shown here, never a turn of the conversation.
+                <AskCard folder=Signal::from(sh.folder_id) local=Signal::from(sh.local_model) />
+
                 {composer(sh_composer)}
+
+                // The other conversations had about the notes this chat is
+                // about, one click from being picked back up.
+                <OtherConversations
+                    current=mini_current
+                    reset=sh.rail_version
+                    on_open=mini_open
+                    busy=Signal::from(sh.opening_now)
+                />
             </div>
             // Talking to a folder means its conversations are right here — read
             // one whole, or pick one up and continue it where it left off.
@@ -1111,15 +1128,43 @@ pub(super) fn folder_banner(sh: &Shell) -> AnyView {
     .into_any()
 }
 
-/// What Send and Enter do. In the conversation they say the draft; in edit mode
-/// the draft is an instruction for the open note and never becomes a turn, so
-/// the conversation stays the writer's own words.
+/// What Send and Enter do. In the conversation they say the draft. In Edit the
+/// draft is an instruction for the open note, and in Ask a question for the
+/// notes; neither becomes a turn, so the conversation stays the writer's own
+/// words.
 fn submit(sh: Shell) {
-    if sh.edit_note.get_untracked() {
-        leptos::task::spawn_local(async move { send_edit(sh).await });
-    } else {
-        leptos::task::spawn_local(async move { sh.send().await });
+    match sh.mode.get_untracked() {
+        ChatMode::Chat => leptos::task::spawn_local(async move { sh.send().await }),
+        ChatMode::Edit => leptos::task::spawn_local(async move { send_edit(sh).await }),
+        ChatMode::Ask => send_ask(sh),
     }
+}
+
+/// Ask mode's send: put the draft to the notes as a question. The answer comes
+/// up in the card above the box. With no model, or the model busy with another
+/// answer, nothing is asked: the card says why and the question stays in the
+/// box.
+fn send_ask(sh: Shell) {
+    let question = sh.draft.get_untracked().trim().to_string();
+    if question.is_empty() {
+        return;
+    }
+    // An answer still being written is left alone: the question waits in the box.
+    if ask_card::is_busy() {
+        notify(t("chat_ask_busy"));
+        return;
+    }
+    let chat_busy = sh.streaming.get_untracked() || sh.answering.get_untracked().is_some();
+    let has_model = sh.provider.get_untracked().is_some();
+    if let Some(why) = ask_card::refusal(has_model, chat_busy) {
+        ask_card::refuse(question, why, sh.draft);
+        return;
+    }
+    sh.draft.set(String::new());
+    leptos::task::spawn_local(async {
+        let _ = record_chat_mode("ask").await;
+    });
+    ask_card::ask(question, sh.folder_id.get_untracked(), sh.draft);
 }
 
 /// Edit mode's send: have the model change the open note as the draft says.
@@ -1136,6 +1181,9 @@ async fn send_edit(sh: Shell) {
     };
     let _ = sh.editing_note.try_set(true);
     let _ = sh.draft.try_set(String::new());
+    leptos::task::spawn_local(async {
+        let _ = record_chat_mode("edit").await;
+    });
     match instruct_note(id, &instruction).await {
         Ok(done) => {
             let title = note_label(&done.title, "", &t("notes_untitled"));
@@ -1162,8 +1210,8 @@ async fn send_edit(sh: Shell) {
     let _ = sh.editing_note.try_set(false);
 }
 
-/// The composer: the box and the buttons, and the switch that turns the box
-/// from talking to editing the open note.
+/// The composer: the box and the buttons, and the mode pill that turns the box
+/// from talking to asking the notes or editing the open note.
 fn composer(sh: Shell) -> AnyView {
     let sh_value = sh.clone();
     let sh_key = sh.clone();
@@ -1177,13 +1225,19 @@ fn composer(sh: Shell) -> AnyView {
     let sh_mic_change = sh.clone();
 
     view! {
-        <div class="composer">
-            <ChatNotes reset=sh.rail_version />
-            // In edit mode the box changes the open note, and this row says so,
-            // or says why it cannot (no note open), or that the model is at it.
+        <div class="composer" data-mode=move || sh.mode.get().wire()>
+            <ChatNotes reset=sh.rail_version auto=sh.auto_note />
+            // In Edit the box changes the open note, and this row says so, or
+            // says why it cannot (no note open), or that the model is at it. In
+            // Ask it says the answer is shown, not said.
             {move || {
-                if !sh.edit_note.get() {
-                    return ().into_any();
+                match sh.mode.get() {
+                    ChatMode::Chat => return ().into_any(),
+                    ChatMode::Ask => {
+                        return view! { <p class="composer-mode" role="status">{t("chat_ask_hint")}</p> }
+                            .into_any();
+                    }
+                    ChatMode::Edit => {}
                 }
                 if sh.editing_note.get() {
                     return view! {
@@ -1289,30 +1343,20 @@ fn composer(sh: Shell) -> AnyView {
                             });
                         })
                     />
-                    // One click turns the box from talking to changing the open
-                    // note, and back. Pressed, it reads as the other buttons do
-                    // (`btn on`).
-                    <button
-                        class=move || {
-                            if sh.edit_note.get() { "btn on composer-edit" } else { "btn composer-edit" }
-                        }
-                        aria-pressed=move || sh.edit_note.get().to_string()
-                        data-tip=move || t("chat_edit_tip")
-                        on:click=move |_| {
-                            sh.edit_note.update(|on| *on = !*on);
-                            sh.focus_input();
-                        }
-                    >
-                        <IconPencil />
-                        <span class="btn-label">{move || t("chat_edit_toggle")}</span>
-                    </button>
+                    // What the box does with what is sent: ask the notes, change
+                    // the open note, or talk. The pill names the mode; its menu
+                    // opens above it.
+                    <ModeMenu
+                        mode=sh.mode
+                        on_chosen=Callback::new(move |()| sh.focus_input())
+                    />
                     <span class="spacer"></span>
 
                     {move || {
                         let sh = sh_send.clone();
                         // Stop belongs to an answer being written, which edit
                         // mode is not part of.
-                        if sh.streaming.get() && !sh.edit_note.get() {
+                        if sh.streaming.get() && sh.mode.get() != ChatMode::Edit {
                             let sh = sh_stop.clone();
                             view! {
                                 <button
@@ -1337,15 +1381,13 @@ fn composer(sh: Shell) -> AnyView {
                                     disabled=move || {
                                         let sh = sh.clone();
                                         sh.draft.with(|d| d.trim().is_empty())
-                                            || (sh.edit_note.get()
+                                            || (sh.mode.get() == ChatMode::Edit
                                                 && (sh.editing_note.get() || sh.open_note.get().is_none()))
                                     }
-                                    data-tip=move || {
-                                        if sh.edit_note.get() {
-                                            t("chat_edit_send_tip")
-                                        } else {
-                                            t("chat_send_tip")
-                                        }
+                                    data-tip=move || match sh.mode.get() {
+                                        ChatMode::Edit => t("chat_edit_send_tip"),
+                                        ChatMode::Ask => t("chat_ask_send_tip"),
+                                        ChatMode::Chat => t("chat_send_tip"),
                                     }
                                 >
                                     <IconReturn />
@@ -1752,8 +1794,12 @@ fn viewport_height() -> f64 {
 /// there are any, with a way to let go of them. The chat is grounded in them
 /// only while this shows: the backend lets go itself when a new conversation
 /// starts, which is what `reset` — moved by filing one — is here to catch.
+///
+/// When one of them is attached because it is open in the editor (`auto`), it is
+/// named first and the chip says so; taking the chip off detaches it, and it
+/// stays off until a different note opens (`shared::chat_context`).
 #[component]
-fn ChatNotes(reset: RwSignal<usize>) -> impl IntoView {
+fn ChatNotes(reset: RwSignal<usize>, #[prop(into)] auto: Signal<Option<i64>>) -> impl IntoView {
     let attached = RwSignal::new(Vec::<NoteSummary>::new());
     let refresh = move || {
         leptos::task::spawn_local(async move {
@@ -1779,8 +1825,10 @@ fn ChatNotes(reset: RwSignal<usize>) -> impl IntoView {
 
     view! {
         {move || {
-            let list = attached.get();
+            let open = auto.get();
+            let list = auto_first(attached.get(), |n| n.id, open);
             let first = list.first().map(|n| note_label(&n.title, &n.preview, &t("notes_untitled")))?;
+            let is_open = open.is_some_and(|a| list.first().is_some_and(|n| n.id == a));
             let more = list.len() - 1;
             let mut text = tv("notes_chat_about", &[("first", &first)]);
             if more > 0 {
@@ -1790,6 +1838,10 @@ fn ChatNotes(reset: RwSignal<usize>) -> impl IntoView {
                 <div class="nt-chat-line">
                     <div class="nt-chat-chip">
                         <span class="nt-chat-chip-text">{text}</span>
+                        {is_open
+                            .then(|| view! {
+                                <span class="nt-chat-chip-auto">{t("chat_note_auto")}</span>
+                            })}
                         <button
                             type="button"
                             class="nt-chat-chip-x"

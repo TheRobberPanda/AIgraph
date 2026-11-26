@@ -431,7 +431,12 @@ const handlers: Record<string, (a: Args) => unknown> = {
   archived_sessions: () => [session(30, "", { archived: true })],
   archived_ideas: () => [{ id: 40, title: "Old idea", claim: "A claim that stood once", tag: "work" }],
   archived_definitions: () => [],
-  make_outputs: () => [],
+  // What the folder has been made into: three books on the Outputs shelf.
+  make_outputs: () => [
+    { id: 1, folder_id: 1, title: "On rest and work", summary: "", content: "# On rest and work\n\nRest is part of the work.", format: "pdf", prompt: "Write an essay", sessions: [], archived: false, created_at: iso(6), updated_at: iso(6) },
+    { id: 2, folder_id: 1, title: "A short talk", summary: "", content: "# A short talk\n\n## Why rest\n\n- It comes first", format: "pptx", prompt: "Make a talk", sessions: [], archived: false, created_at: iso(3), updated_at: iso(3) },
+    { id: 3, folder_id: 1, title: "", summary: "", content: "Notes toward a book.", format: "markdown", prompt: "Draft something", sessions: [], archived: false, created_at: iso(1), updated_at: iso(1) },
+  ],
   definitions: () => state.definitions,
   edit_definition: (a) => {
     const d = state.definitions.find((d) => d.id === a.definitionId);
@@ -801,6 +806,20 @@ const handlers: Record<string, (a: Args) => unknown> = {
     return null;
   },
   chat_notes: () => chatNotes.flatMap((id) => notes.filter((n) => n.id === id).map(noteSummary)),
+  // The chat's Ask mode: a question put to the folder's conversations. The
+  // answer arrives a few words at a time on `ask:token`, then comes back whole.
+  ask_clear: () => null,
+  ask_send: async (a) => {
+    const answer = `Rest comes up again and again. (A made-up answer to "${String(a.question)}" from the dev mock.)`;
+    for (const word of answer.split(" ")) {
+      emit("ask:token", { text: `${word} ` });
+      await wait(60);
+    }
+    return answer;
+  },
+  // Ask and Edit are not turns; the backend only keeps a label for each, with
+  // the conversation, when it is filed.
+  record_chat_mode: () => null,
   // Conversations had about a note (it was attached to the chat when they were
   // filed). The list draws each as a child row under its note, newest first;
   // note 1 has four. `modes` is what the conversation was used for.

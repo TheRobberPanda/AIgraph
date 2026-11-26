@@ -21,21 +21,27 @@ Read the module's `//!` comment for why it is the way it is. Find a symbol with 
 
 ## App shell (`ui/src/app/`)
 
-- `app/shell.rs` — the window's state and loops. Was the top of `App.tsx`. Where-you-are helpers sit together:
+- `app/shell.rs` — the window's state and loops. Was the top of `App.tsx`. `mode` (a `ChatMode`) is what the composer
+  does; `auto_note` and `context*` are the open-note-as-context state. Where-you-are helpers sit together:
   `show_notes`, `show_chat`, `show_note(id)` (open it in the editor and bring the editor up) and
   `talk_about_notes(question)` (to the chat, the question left in the composer draft, never sent).
 - `app/chat.rs` — the conversation pane, the composer, the Notes list beside it. Was `chatPane`.
-  `ChatNotes` is the chip above the composer naming the notes the chat is grounded in (`chat_notes`).
+  `ChatNotes` is the chip above the composer naming the notes the chat is grounded in (`chat_notes`); it names the
+  note attached for the person because it is open first, with a small "open note" label (`Shell::auto_note`).
   `folder_banner` is "This note goes in …" with its Change: it no longer sits above the composer but is
-  the footer `places::note_list` hands to every Notes list. The composer's **Edit note** switch
-  (`Shell::edit_note`) turns Send and Enter (`submit`) from saying the draft to `send_edit`, which asks
-  `components::notes::instruct_note` to change the open note; see [[notes-subsystem]] "Edit mode".
+  the footer `places::note_list` hands to every Notes list. The composer's **mode pill** (`ModeMenu`,
+  `Shell::mode`) turns Send and Enter (`submit`) from saying the draft (Chat) to `send_edit`, which asks
+  `components::notes::instruct_note` to change the open note (Edit), or `send_ask`, which puts it to the notes as
+  a question (Ask); see [[notes-subsystem]] "Modes". `ChatPane` also draws the answer card (`AskCard`) above the
+  composer and the "Other conversations" bar (`OtherConversations`) below it.
 - `app/overlays.rs` — everything that opens over the window.
-- `app/places.rs` — the places (`Place`: Notes, NoteList, Chat, Make, Map, Ideas, Definitions, Ask, Archive, Trash)
+- `app/places.rs` — the places (`Place`: Notes, NoteList, Chat, Outputs, Map, Ideas, Definitions, Archive, Trash)
   and what each draws; `note_list` wires the Notes list to the shell; `chat_callback` / `note_callback` turn
   `talk_about_notes` / `show_note` into the callbacks the components take (`chat_callback` has no caller now: the
   list no longer hosts the reading panel; it is kept, `#[allow(dead_code)]`, for a host in the editor). Was the
-  `PanelKind` half of `App.tsx`.
+  There is no Ask place: the slug `ask` parses as Chat (and `Tab::from_slug("ask")` as the Chat tab), `make` as
+  Outputs, so an old layout or a saved address still opens something sensible. `Shell::follow_open_note`
+  (in `shell.rs`) keeps the chat's attached notes following the open note, by `shared/chat_context.rs`.
 - `app/topbar.rs` — top bar, ribbon, status bar.
 - `app/read_button.rs` — Read in the Notes list head; shows progress. Was `ReadButton`.
 - `app/voice.rs` — call-mode toggle and read-aloud. Was `CallToggle`.
@@ -95,14 +101,25 @@ Import:
 - `import_batches.rs` — past imports as batches. Was `ImportBatches.tsx`.
 
 Making and asking:
+- `mode_menu.rs` — `ModeMenu`: the composer's mode pill and the menu it opens above itself (Ask, Edit, Chat; number
+  keys, Up/Down + Enter, Esc through the layer stack, an outside press). The keys are taken in the capture phase.
+- `ask_card.rs` — Ask mode: the answer card above the box. Ports what the Ask place did (`ask_load` once a folder,
+  `ask_send`, `ask:token` streaming, the reasoning-refusal retry, the stall watchdog) into one card at a time kept
+  in `Arc` signals so it survives leaving the chat. The question is never a turn.
+- `other_convs.rs` — `OtherConversations`: the bar under the box, "Other conversations (N)", with an upward menu of
+  `chat_context::other_conversations`; a row picks the conversation back up.
+- `books.rs` — the Outputs place: `Outputs` (the three rooms: the shelf, the composer `Make`, one output's page
+  `OutputFile`, with Back to the shelf; right-click a book for Rename, Re-try, Archive, Delete) and `BookShelf` (the
+  grid of books, "Create new" first).
 - `notes.rs` — the editor `NoteEditor` (the Notes place; contenteditable page, selection menu, Continue, the
-  toolbar's Editor window `EditorSheet` (also the Simplify window, `simplify = true`, with `simplify_page` making one `note_simplify` call per paragraph) and the tracked-change menu `ChangeMenu`; `instruct_note` is how the chat's Edit note switch puts changes into the open note, live editor or stored body) and `Notes`, the
+  toolbar's Editor window `EditorSheet` (also the Simplify window, `simplify = true`, with `simplify_page` making one `note_simplify` call per paragraph) and the tracked-change menu `ChangeMenu`; `instruct_note` is how the chat's Edit mode puts changes into the open note, live editor or stored body) and `Notes`, the
   Simple layout's page that sets the list (passed in as children) beside it. Which note shows is `Shell::open_note`.
 - `note_reading.rs` — `NoteReading`, the "Reading" sheet: what one or several notes seem to describe, and its questions.
   Hosts say what "Add to page" and "Answer in chat" do (`on_insert`, `on_chat`).
-- `ask.rs` — ask a folder; the answer is read, not filed. Was `Ask.tsx`.
-- `make.rs` — make something out of a folder. Was `Make.tsx`.
-- `outputs.rs` — what a folder has been made into. Was `Outputs.tsx`.
+- `make.rs` — make something out of a folder: the composer behind the Outputs place's "Create new" book, with a Back
+  control to the shelf and an optional output to ask again (Re-try). Was `Make.tsx`.
+- `outputs.rs` — one output's page (`OutputFile`) and the pieces the shelf and the composer share (`DocThumb`,
+  `ExportFiles`). Was `Outputs.tsx`; its tile grid became `books.rs`.
 - `book_writer.rs` — the book writer (beta). Was `BookWriter.tsx`.
 - `prompt_helper.rs` — write a Make instruction by showing rather than describing.
 - `preset_preview.rs` — the wording before it is sent.
@@ -142,7 +159,7 @@ Settings and system:
 Data and logic, no drawing (except pure text helpers).
 
 - `mod.rs` — module list.
-- `chat.rs` — the conversation being had, providers that can answer it, filed conversations.
+- `chat.rs` — the conversation being had, providers that can answer it, filed conversations, and `record_chat_mode`.
 - `ideas.rs` — ideas, the reading that finds them, what is known about a read. Also the hierarchy fields on `Idea`
   and the wrappers for main ideas (`create_main_idea`, `link_ideas`, `unlink_ideas`, `suggest_main_ideas`,
   `rate_ideas`, `rate_idea`, `MainProposal`).
@@ -157,7 +174,10 @@ Data and logic, no drawing (except pure text helpers).
 - `categories.rs` — the category a conversation is filed under (one word saying what it is).
 - `labels.rs` — colours for labels (tag, category).
 - `settings.rs` — settings, runtime, providers, voices.
-- `compose.rs` — Make's commands, outputs, the book writer, asking a folder.
+- `chat_mode.rs` — `ChatMode` (Ask, Edit, Chat): names, tips, number keys, stepping. Tested.
+- `chat_context.rs` — the open note as the chat's context (`follow`: which ids to attach, with `Context` and `Why`) and
+  the other conversations about the chat's notes (`other_conversations`). Plain logic, tested.
+- `compose.rs` — Make's commands, outputs, the book writer, asking a folder (`ask_load`, `ask_send`, `ask_clear`).
 - `document.rs` — a made document read the way its file will be written.
 - `notes.rs` — note types and one wrapper per notes command; how the Notes list joins notes to conversations
   (`NoteRow`, `join_rows`), orders (`sort_rows`, `Metric`), searches and sections them; AI paragraph html;

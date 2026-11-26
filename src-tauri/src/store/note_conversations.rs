@@ -8,12 +8,20 @@
 //!
 //! The window uses this twice: the Notes list shows the first few conversations
 //! under a note's title, and the chat shows one small rail of them.
+//!
+//! The modes a conversation used (`session_modes`: ask, edit, chat) live here
+//! too, since they are the other thing the window says about a filed
+//! conversation. They are written once, at filing, and only ever read back as a
+//! sorted list.
 
 use rusqlite::params;
 use serde::Serialize;
 
 use super::notes::conversation_title;
 use super::{Result, Store};
+
+/// The modes a conversation can have used, in the order they are told.
+pub const MODES: [&str; 3] = ["ask", "edit", "chat"];
 
 /// One conversation that was had about a note.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -26,9 +34,59 @@ pub struct NoteConversation {
     /// How much was said: the conversation's turns, the person's and the model's.
     pub turns: i64,
     pub started_at: String,
+    /// The modes the conversation used, ask, edit, chat in that order. One filed
+    /// before modes were recorded reads as `["chat"]`.
+    pub modes: Vec<String>,
+}
+
+/// A comma-joined list of modes as the database hands it over (`GROUP_CONCAT`,
+/// in no particular order), as the sorted list the window gets. Nothing stored
+/// means chat: every filed conversation has turns, and old ones were recorded
+/// before the modes were.
+pub(super) fn modes_from_concat(joined: Option<String>) -> Vec<String> {
+    let mut modes: Vec<String> = joined
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|m| MODES.contains(m))
+        .map(str::to_string)
+        .collect();
+    modes.sort_by_key(|m| MODES.iter().position(|x| x == m));
+    modes.dedup();
+    if modes.is_empty() {
+        modes.push("chat".to_string());
+    }
+    modes
 }
 
 impl Store {
+    /// Record the modes a conversation used. Anything that is not a mode is
+    /// ignored; saying one twice changes nothing. Returns how many are new.
+    pub fn write_session_modes<S: AsRef<str>>(
+        &self,
+        session_id: i64,
+        modes: &[S],
+    ) -> Result<usize> {
+        let mut stmt = self.conn.prepare_cached(
+            "INSERT OR IGNORE INTO session_modes (session_id, mode) VALUES (?1, ?2)",
+        )?;
+        let mut made = 0;
+        for mode in modes.iter().map(AsRef::as_ref).filter(|m| MODES.contains(m)) {
+            made += stmt.execute(params![session_id, mode])?;
+        }
+        Ok(made)
+    }
+
+    /// The modes a filed conversation used: ask, edit, chat in that order, and
+    /// `["chat"]` when none was recorded.
+    pub fn session_modes(&self, session_id: i64) -> Result<Vec<String>> {
+        let joined: Option<String> = self.conn.prepare_cached(
+            "SELECT GROUP_CONCAT(mode) FROM session_modes WHERE session_id = ?1",
+        )?
+        .query_row([session_id], |r| r.get(0))?;
+        Ok(modes_from_concat(joined))
+    }
+
     /// Record that this conversation was about these notes. A note that is gone
     /// is skipped, and so is the conversation's own note. Saying it twice changes
     /// nothing. Returns how many links are new.
@@ -53,10 +111,13 @@ impl Store {
         let mut stmt = self.conn.prepare_cached(
             "SELECT l.note_id, s.id, s.title, s.started_at,
                     (SELECT COUNT(*) FROM turns t WHERE t.session_id = s.id) AS turns,
-                    (SELECT own.title FROM notes own WHERE own.source_session_id = s.id)
+                    (SELECT own.title FROM notes own WHERE own.source_session_id = s.id),
+                    m.modes
              FROM session_notes l
              JOIN sessions s ON s.id = l.session_id
              JOIN notes n ON n.id = l.note_id
+             LEFT JOIN (SELECT session_id, GROUP_CONCAT(mode) AS modes
+                        FROM session_modes GROUP BY session_id) m ON m.session_id = s.id
              WHERE s.archived = 0
              ORDER BY l.note_id, turns DESC, s.id DESC",
         )?;
@@ -71,6 +132,7 @@ impl Store {
                 title: named.unwrap_or_else(|| conversation_title(&title, &started_at)),
                 turns: r.get(4)?,
                 started_at,
+                modes: modes_from_concat(r.get(6)?),
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -198,5 +260,70 @@ mod tests {
         let rows = store.note_conversations().unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].note_id, a);
+    }
+
+    #[test]
+    fn modes_are_written_read_back_and_listed_in_the_told_order() {
+        let store = Store::open_in_memory().unwrap();
+        session(&store, 1, "talk", 2);
+        // Written out of order, with a repeat and something that is no mode.
+        assert_eq!(store.write_session_modes(1, &["chat", "ask", "ask", "sing"]).unwrap(), 2);
+        assert_eq!(store.write_session_modes(1, &["edit"]).unwrap(), 1);
+        assert_eq!(store.session_modes(1).unwrap(), vec!["ask", "edit", "chat"]);
+    }
+
+    #[test]
+    fn a_conversation_with_no_modes_recorded_reads_as_chat() {
+        let mut store = Store::open_in_memory().unwrap();
+        session(&store, 1, "old", 2);
+        assert_eq!(store.session_modes(1).unwrap(), vec!["chat"]);
+        // And so does its row in the lists.
+        let page = note(&mut store, "Page");
+        store.link_session_notes(1, &[page]).unwrap();
+        assert_eq!(store.note_conversations().unwrap()[0].modes, vec!["chat"]);
+    }
+
+    #[test]
+    fn the_modes_ride_on_the_note_conversation_and_the_session_list() {
+        let mut store = Store::open_in_memory().unwrap();
+        let page = note(&mut store, "Page");
+        session(&store, 1, "asked", 4);
+        session(&store, 2, "plain", 2);
+        store.link_session_notes(1, &[page]).unwrap();
+        store.link_session_notes(2, &[page]).unwrap();
+        store.write_session_modes(1, &["edit", "chat"]).unwrap();
+        let rows = store.note_conversations().unwrap();
+        let of = |id: i64| rows.iter().find(|c| c.session_id == id).unwrap().modes.clone();
+        assert_eq!(of(1), vec!["edit", "chat"]);
+        assert_eq!(of(2), vec!["chat"]);
+
+        let listed = store.list_sessions(10, None).unwrap();
+        let listed_modes = |id: i64| listed.iter().find(|s| s.id == id).unwrap().modes.clone();
+        assert_eq!(listed_modes(1), vec!["edit", "chat"]);
+        assert_eq!(listed_modes(2), vec!["chat"]);
+    }
+
+    #[test]
+    fn the_modes_go_with_the_conversation() {
+        let store = Store::open_in_memory().unwrap();
+        session(&store, 1, "gone", 2);
+        store.write_session_modes(1, &["ask", "chat"]).unwrap();
+        store.conn.execute("DELETE FROM sessions WHERE id = 1", []).unwrap();
+        let left: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM session_modes", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0, "the rows cascade with the conversation");
+    }
+
+    #[test]
+    fn the_table_only_takes_the_three_modes() {
+        let store = Store::open_in_memory().unwrap();
+        session(&store, 1, "talk", 2);
+        let refused = store
+            .conn
+            .execute("INSERT INTO session_modes (session_id, mode) VALUES (1, 'sing')", [])
+            .is_err();
+        assert!(refused);
     }
 }

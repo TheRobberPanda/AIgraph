@@ -1,3 +1,0 @@
-/* Ask-only rules; the shared layout is in workbench.css. */
-.ask2-folder { display: flex; align-items: center; gap: 0.6rem; min-width: 0; }
-.ask2-folder .pick { min-width: 10rem; }

@@ -3,13 +3,14 @@
 import init, { mountApp } from "./wasm/aigraph_ui";
 import "./styles.css";
 // Surface styles kept apart from the main sheet: Review, and the workbench
-// layout Ask and Make share.
+// layout Make (the Outputs place's composer) uses.
 import "./styles/review.css";
 import "./styles/workbench.css";
-import "./styles/ask.css";
 import "./styles/make.css";
 import "./styles/notes.css";
 import "./styles/conv-rail.css";
+// The chat's box: its mode pill and menu, the answer card, other conversations.
+import "./styles/chat-modes.css";
 // The idea hierarchy: main ideas, and what sparked them.
 import "./styles/hierarchy.css";
 

@@ -7,21 +7,24 @@
 //! A place's icon and name are properties of the place rather than of the
 //! button that reaches it, because three different bars reach the same set and
 //! they used to be able to disagree about what a place was called.
+//!
+//! There is no Ask place any more: asking the notes is a mode of the chat's box
+//! (`components/ask_card.rs`), and an old layout that names "ask" opens the Chat.
+//! Make became Outputs, a shelf of books whose first book makes a new one.
 
 use leptos::prelude::*;
 
-use crate::components::ask::Ask;
 use crate::components::bin::{Archive, Trash};
+use crate::components::books::Outputs;
 use crate::components::boundary::Boundary;
 use crate::components::definitions::Definitions;
 use crate::components::graph::Graph;
 use crate::components::ideas::Ideas;
-use crate::components::make::Make;
 use crate::components::notes::NoteEditor;
 use crate::components::notes_list::{ListPrimary, NotesList};
 use crate::icons::{
-    IconArchive, IconAsk, IconBook, IconChats, IconCopy, IconDefinitions, IconIdeas, IconMap,
-    IconPencil, IconTrash,
+    IconArchive, IconBook, IconChats, IconCopy, IconDefinitions, IconIdeas, IconMap, IconPencil,
+    IconTrash,
 };
 use crate::local::cb;
 use crate::shared::ideas::extraction_progress;
@@ -44,40 +47,39 @@ pub(super) enum Place {
     /// Conversations place until the two lists became one.
     NoteList,
     Chat,
-    Make,
+    /// What the folder has been made into, as a shelf of books, and the
+    /// composer that makes another. Was Make.
+    Outputs,
     Map,
     Ideas,
     Definitions,
-    Ask,
     Archive,
     Trash,
 }
 
 /// The places advanced mode can show, in toolbar order.
-pub(super) const PLACES: [Place; 8] = [
+pub(super) const PLACES: [Place; 7] = [
     Place::Notes,
     Place::NoteList,
     Place::Chat,
-    Place::Make,
+    Place::Outputs,
     Place::Map,
     Place::Ideas,
     Place::Definitions,
-    Place::Ask,
 ];
 
 /// Also placeable, but kept in their own pair in the bar.
 pub(super) const BINS: [Place; 2] = [Place::Archive, Place::Trash];
 
-/// Classic's ribbon puts Make just above Ask.
-pub(super) const RIBBON_PLACES: [Place; 8] = [
+/// Classic's ribbon puts Outputs last.
+pub(super) const RIBBON_PLACES: [Place; 7] = [
     Place::Notes,
     Place::NoteList,
     Place::Chat,
     Place::Map,
     Place::Ideas,
     Place::Definitions,
-    Place::Make,
-    Place::Ask,
+    Place::Outputs,
 ];
 
 impl Place {
@@ -88,11 +90,10 @@ impl Place {
             Place::Notes => "Notes",
             Place::NoteList => "Notes list",
             Place::Chat => "Chat",
-            Place::Make => "Make",
+            Place::Outputs => "Outputs",
             Place::Map => "Map",
             Place::Ideas => "Ideas",
             Place::Definitions => "Definitions",
-            Place::Ask => "Ask",
             Place::Archive => "Archived",
             Place::Trash => "Trash bin",
         }
@@ -104,11 +105,10 @@ impl Place {
             Place::Notes => "notes",
             Place::NoteList => "note-list",
             Place::Chat => "chat",
-            Place::Make => "make",
+            Place::Outputs => "outputs",
             Place::Map => "map",
             Place::Ideas => "ideas",
             Place::Definitions => "definitions",
-            Place::Ask => "ask",
             Place::Archive => "archive",
             Place::Trash => "trash",
         }
@@ -117,15 +117,18 @@ impl Place {
     pub(super) fn from_slug(slug: &str) -> Option<Self> {
         Some(match slug {
             "notes" => Place::Notes,
-            "chat" => Place::Chat,
-            "make" => Place::Make,
+            // Saved layouts, and replies that ask to open it, still say what
+            // Outputs was called before it became a shelf.
+            "outputs" | "make" => Place::Outputs,
+            // Asking the notes moved into the chat's box, so a layout that kept
+            // the old place opens the chat.
+            "chat" | "ask" => Place::Chat,
             // Saved layouts, and replies that ask to open it, still say what
             // the place was called before the lists became one.
             "note-list" | "conversations" => Place::NoteList,
             "map" => Place::Map,
             "ideas" => Place::Ideas,
             "definitions" => Place::Definitions,
-            "ask" => Place::Ask,
             "archive" => Place::Archive,
             "trash" => Place::Trash,
             _ => return None,
@@ -140,11 +143,10 @@ impl Place {
             Place::Notes => view! { <IconPencil /> }.into_any(),
             Place::NoteList => view! { <IconCopy /> }.into_any(),
             Place::Chat => view! { <IconChats /> }.into_any(),
-            Place::Make => view! { <IconBook /> }.into_any(),
+            Place::Outputs => view! { <IconBook /> }.into_any(),
             Place::Map => view! { <IconMap /> }.into_any(),
             Place::Ideas => view! { <IconIdeas /> }.into_any(),
             Place::Definitions => view! { <IconDefinitions /> }.into_any(),
-            Place::Ask => view! { <IconAsk /> }.into_any(),
             Place::Archive => view! { <IconArchive /> }.into_any(),
             Place::Trash => view! { <IconTrash /> }.into_any(),
         }
@@ -182,12 +184,12 @@ pub(super) fn render_place(sh: &Shell, kind: Place, compact: bool) -> AnyView {
             />
         }
         .into_any(),
-        Place::Make => {
+        Place::Outputs => {
             // `folder` is a plain value on the ported component, so the panel
             // is rebuilt when the folder moves rather than reading it again.
             let folder = sh.folder_id;
             view! {
-                {move || view! { <Make folder=Some(folder.get()) compact=compact /> }}
+                {move || view! { <Outputs folder=Some(folder.get()) compact=compact /> }}
             }
             .into_any()
         }
@@ -211,16 +213,6 @@ pub(super) fn render_place(sh: &Shell, kind: Place, compact: bool) -> AnyView {
             .into_any()
         }
         Place::Ideas => view! { <Ideas folder=sh.folder_sig current=sh.resumed_id /> }.into_any(),
-        Place::Ask => {
-            let folder = sh.folder_id;
-            let local = sh.local_model;
-            view! {
-                {move || {
-                    view! { <Ask initial_folder=folder.get() local=local.get() /> }
-                }}
-            }
-            .into_any()
-        }
         Place::Definitions => view! {
             <Definitions
                 folder=sh.folder_sig

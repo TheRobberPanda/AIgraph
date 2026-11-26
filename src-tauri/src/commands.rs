@@ -47,6 +47,15 @@ pub struct AppState {
     /// sees. In memory, like the conversation they belong to, and cleared when
     /// that conversation is filed or another one is picked up.
     chat_notes: Mutex<Vec<i64>>,
+    /// The modes of the chat (`ask`, `edit`) used in the conversation being had.
+    ///
+    /// Neither an Ask question nor an Edit instruction is a turn, so nothing in
+    /// the conversation says they happened; the window tells us
+    /// (`record_chat_mode`) and the set is kept with the conversation at filing
+    /// (`session_modes`). Like `chat_notes` it is in memory, cleared when the
+    /// conversation is filed or another is picked up, and seeded from the
+    /// stored rows when a filed one is.
+    chat_modes: Mutex<std::collections::BTreeSet<String>>,
     /// The Make tab's conversation, kept apart from the thinking one above.
     ///
     /// Two reasons they are not the same object. The context is different — a
@@ -143,6 +152,7 @@ impl AppState {
         Ok(Self {
             conversation: Mutex::new(None),
             chat_notes: Mutex::new(Vec::new()),
+            chat_modes: Mutex::new(Default::default()),
             compose: Mutex::new(None),
             ask: Mutex::new(None),
             output_threads: Mutex::new(Default::default()),
@@ -1738,6 +1748,9 @@ pub async fn continue_session(
     *state.continuing.lock().await = Some(session_id);
     // A different conversation: what was attached to the last one stays there.
     state.chat_notes.lock().await.clear();
+    // Its modes come back with it, so filing it again keeps them.
+    let used = state.store.lock().await.session_modes(session_id).unwrap_or_default();
+    *state.chat_modes.lock().await = used.into_iter().collect();
 
     // The folder follows the conversation being continued, not whatever was
     // last chosen — this is that conversation again, wherever it was filed.
@@ -1772,6 +1785,7 @@ pub async fn end_session_inner(
             // and notes attached before the first message go with the old start.
             if reason == EndReason::Done {
                 state.chat_notes.lock().await.clear();
+                state.chat_modes.lock().await.clear();
             }
             return Ok(None);
         }
@@ -1856,6 +1870,14 @@ pub async fn end_session_inner(
         }
     }
 
+    // The modes it used. A filed conversation always has turns, so chat is
+    // always one of them.
+    let mut modes: Vec<String> = state.chat_modes.lock().await.iter().cloned().collect();
+    modes.push("chat".to_string());
+    if let Err(e) = state.store.lock().await.write_session_modes(session_id, &modes) {
+        tracing::warn!(error = %e, "could not record which modes this conversation used");
+    }
+
     // A conversation's working name and category go with it to disk, so the
     // rail shows them before the digest has run.
     if let Some(s) = state.session.lock().await.as_ref() {
@@ -1887,8 +1909,9 @@ pub async fn end_session_inner(
     // Only now is it safe to let go of the conversation.
     *state.conversation.lock().await = Some(Conversation::new(&model));
     state.forks.lock().await.clear();
-    // The next conversation starts with nothing attached.
+    // The next conversation starts with nothing attached and no mode used.
     state.chat_notes.lock().await.clear();
+    state.chat_modes.lock().await.clear();
     *state.session.lock().await = None;
 
     Ok(Some(Archived { session_id, reason, turn_count }))
@@ -1909,6 +1932,103 @@ pub async fn end_session(
         }
     }
     Ok(out)
+}
+
+impl AppState {
+    /// Note that the conversation being had used a mode of the chat. Only `ask`
+    /// and `edit` are taken: chat is implied by there being turns at all.
+    async fn note_chat_mode(&self, mode: &str) -> Result<(), String> {
+        match mode {
+            "ask" | "edit" => {
+                self.chat_modes.lock().await.insert(mode.to_string());
+                Ok(())
+            }
+            other => Err(format!("\"{other}\" is not a mode that is recorded.")),
+        }
+    }
+}
+
+/// The window sends this when a question is put to the notes (`ask`) or an
+/// instruction is given for the open note (`edit`). Neither is a turn, so this
+/// is the only way the conversation learns it happened; it is kept as a label
+/// when the conversation is filed.
+#[tauri::command]
+pub async fn record_chat_mode(state: State<'_, AppState>, mode: String) -> Result<(), String> {
+    state.note_chat_mode(&mode).await
+}
+
+#[cfg(test)]
+mod chat_modes_tests {
+    use super::*;
+
+    fn state(name: &str) -> (AppState, PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("aigraph-chat-modes-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = AppState::new(&dir.join("aigraph.db"), dir.join("transcripts")).unwrap();
+        (state, dir)
+    }
+
+    async fn say_something(state: &AppState) {
+        let mut convo = Conversation::new("m");
+        convo.push_user("what are these about?");
+        convo.push_assistant("Authority, I think.");
+        *state.conversation.lock().await = Some(convo);
+    }
+
+    #[tokio::test]
+    async fn only_ask_and_edit_are_recorded() {
+        let (state, dir) = state("accepts");
+        state.note_chat_mode("ask").await.unwrap();
+        state.note_chat_mode("edit").await.unwrap();
+        state.note_chat_mode("ask").await.unwrap();
+        assert!(state.note_chat_mode("chat").await.is_err(), "chat is implied by the turns");
+        assert!(state.note_chat_mode("sing").await.is_err());
+        let held: Vec<String> = state.chat_modes.lock().await.iter().cloned().collect();
+        assert_eq!(held, vec!["ask", "edit"]);
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn filing_keeps_the_modes_used_and_chat_and_the_next_one_starts_bare() {
+        let (state, dir) = state("filed");
+        say_something(&state).await;
+        state.note_chat_mode("edit").await.unwrap();
+
+        let filed = end_session_inner(&state, EndReason::Done).await.unwrap().unwrap();
+
+        let used = state.store.lock().await.session_modes(filed.session_id).unwrap();
+        assert_eq!(used, vec!["edit", "chat"]);
+        assert!(state.chat_modes.lock().await.is_empty(), "the next conversation used none");
+
+        say_something(&state).await;
+        let next = end_session_inner(&state, EndReason::Done).await.unwrap().unwrap();
+        let used = state.store.lock().await.session_modes(next.session_id).unwrap();
+        assert_eq!(used, vec!["chat"]);
+        let listed = state.store.lock().await.list_sessions(10, None).unwrap();
+        let of = |id: i64| listed.iter().find(|s| s.id == id).unwrap().modes.clone();
+        assert_eq!(of(filed.session_id), vec!["edit", "chat"]);
+        assert_eq!(of(next.session_id), vec!["chat"]);
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn pressing_done_on_an_empty_conversation_forgets_the_modes_but_the_idle_timer_does_not() {
+        let (state, dir) = state("empty");
+        *state.conversation.lock().await = Some(Conversation::new("m"));
+        state.note_chat_mode("ask").await.unwrap();
+
+        assert!(end_session_inner(&state, EndReason::Idle).await.unwrap().is_none());
+        assert_eq!(state.chat_modes.lock().await.len(), 1, "an idle tick is not starting over");
+
+        assert!(end_session_inner(&state, EndReason::Done).await.unwrap().is_none());
+        assert!(state.chat_modes.lock().await.is_empty());
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 /// Tell the window a conversation was filed.

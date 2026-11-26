@@ -241,7 +241,7 @@ pub fn mark_read(id: i64) {
     RECENT_CHANGED.with(|b| b.emit(()));
 }
 
-// ── what the Make tab is making right now ───────────────────────────────────
+// ── what the Outputs place is making right now ───────────────────────────────────
 
 /// One line about a long make that follows the person around the app:
 /// working, finished with a way to the result, or failed with the reason.
@@ -270,7 +270,7 @@ pub fn clear_making() {
     set_making(None);
 }
 
-/// Ask the Make tab to open one output. Make may not even be mounted when the
+/// Ask the Outputs place to open one output. It may not even be mounted when the
 /// notice is pressed, so the request waits until it is.
 pub fn request_open_make_output(id: i64) {
     MAKE_OPEN_REQUEST.with(|r| *r.borrow_mut() = Some(id));

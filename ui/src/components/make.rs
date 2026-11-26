@@ -1,6 +1,9 @@
 //! Making something out of a folder, rather than reading something out of it.
 //! Was `Make.tsx`.
 //!
+//! This is the composer, the Outputs place's "Create new" book: the shelf, and
+//! the page of each output, are `components/books.rs`. Back returns to the shelf.
+//!
 //! The map and the ideas are what the app *took* from these conversations. This
 //! is the conversations themselves, handed whole to a model, so they can become
 //! something else — a book, a script, an essay, or whatever gets typed in.
@@ -21,25 +24,25 @@ use crate::components::boundary::Boundary;
 use crate::components::kit::Sheet;
 use crate::components::markdown::Markdown;
 use crate::components::mic::Mic;
-use crate::components::outputs::{DocThumb, ExportFiles, MakeOutputs, OutputFile};
+use crate::components::outputs::{DocThumb, ExportFiles, OutputFile};
 use crate::components::preset_preview::PresetPreview;
 use crate::components::prompt_helper::PromptHelper;
 use crate::icons::{IconBook, IconChevron, IconPlus, IconSend, IconStop};
 use crate::local::fresh_id;
-use crate::on_bus;
 use crate::shared::chat::{wants_reasoning, REASONING_REFUSED};
 use crate::shared::compose::{
     compose_clear, compose_load, compose_save_output, compose_select, compose_selectable, compose_send,
-    idea_threads, list_make_outputs, save_document, stop_generation, ComposeReply, ExportedFile,
+    idea_threads, save_document, stop_generation, ComposeReply, ExportedFile,
     IdeaThread, MakeOutput, Packed, Selectable, Token, COMPOSE_TOKEN,
 };
 use crate::shared::folders::{list_folders, Folder, ROOT_FOLDER};
 use crate::shared::hooks::{use_remembered_open, use_remembered_text, use_undoable};
+use crate::shared::i18n::t;
 use crate::shared::notice::enable_reasoning_for;
 use crate::shared::settings::{
     format_ext, format_label, get_settings, live_settings, save_settings, Preset, OUTPUT_FORMATS,
 };
-use crate::shared::small::{set_making, take_make_open_request, Making, MAKING_CHANGED};
+use crate::shared::small::{set_making, Making};
 use crate::tauri::{pick_save, listen_scoped};
 
 /// What each format asks the model to actually write.
@@ -97,12 +100,6 @@ struct Exchange {
     raw: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Page {
-    Compose,
-    Outputs,
-}
-
 /// Not read for ideas yet, so it has none to offer however it is picked.
 fn is_unread(c: &Selectable) -> bool {
     c.extract_state == "pending" || c.extract_state == "extracting"
@@ -119,7 +116,6 @@ struct Maker {
     error: RwSignal<Option<String>>,
     saved: RwSignal<Option<String>>,
     draft: RwSignal<String>,
-    output_count: RwSignal<usize>,
     tree: RwSignal<Vec<Selectable>>,
     picked_sessions: RwSignal<HashSet<i64>>,
     picked_ideas: RwSignal<HashSet<i64>>,
@@ -237,7 +233,6 @@ impl Maker {
                     match compose_save_output(&reply.reply, format, &text, self.folder, &sources).await {
                         Ok(output) => {
                             let made = output.id;
-                            let _ = self.output_count.try_update(|n| *n += 1);
                             let _ = self.thread.try_update(|t| {
                                 if let Some(last) = t.last_mut() {
                                     last.output = Some(output);
@@ -316,21 +311,22 @@ pub fn Make(
     /// shows them.
     #[prop(optional)]
     compact: bool,
+    /// Where Back goes: the shelf the composer was opened from.
+    #[prop(optional)]
+    on_back: Option<Callback<()>>,
+    /// An output to make again: its instruction is asked as soon as the
+    /// composer opens, and filed as a new output rather than over the old one.
+    #[prop(optional)]
+    start: Option<MakeOutput>,
 ) -> impl IntoView {
     let packed = RwSignal::new(None::<Packed>);
     let presets = RwSignal::new(Vec::<Preset>::new());
     let folders = RwSignal::new(Vec::<Folder>::new());
     let thread = RwSignal::new(Vec::<Exchange>::new());
-    // Which page of the tab is on: asking, or what has been made.
-    let page = RwSignal::new(Page::Compose);
     // The chat column is the book writer instead. The picker stays beside it.
     let book_mode = RwSignal::new(false);
     // Lines of thought the folder keeps coming back to, offered for a book.
     let threads = RwSignal::new(Vec::<IdeaThread>::new());
-    // A document is open over the archive, so the page tabs step out of its way.
-    let output_open = RwSignal::new(false);
-    // An output the nav bar asked this tab to open.
-    let requested_output = RwSignal::new(None::<i64>);
     let draft = use_remembered_text(Signal::derive(move || {
         format!("draft.make.{}", folder.map_or_else(|| "all".to_string(), |f| f.to_string()))
     }));
@@ -343,8 +339,6 @@ pub fn Make(
     let saved = RwSignal::new(None::<String>);
     // An output opened from an archive card, over this tab.
     let opening = RwSignal::new(None::<MakeOutput>);
-    // How much this folder has been made into — the number on the tab.
-    let output_count = RwSignal::new(0usize);
     // What there is to choose from, and what is ticked.
     let tree = RwSignal::new(Vec::<Selectable>::new());
     let picked_sessions = RwSignal::new(HashSet::<i64>::new());
@@ -390,7 +384,6 @@ pub fn Make(
         error,
         saved,
         draft,
-        output_count,
         tree,
         picked_sessions,
         picked_ideas,
@@ -408,18 +401,6 @@ pub fn Make(
             let _ = mic_timeout.try_set(s.mic_timeout_seconds);
         }
     });
-
-    // The bar can ask for an output to be opened — the result of a make that
-    // finished while the person was looking at something else. The request is
-    // taken now if it is already waiting, and on every change after that.
-    let take_request = move || {
-        if let Some(id) = take_make_open_request() {
-            let _ = page.try_set(Page::Outputs);
-            let _ = requested_output.try_set(Some(id));
-        }
-    };
-    take_request();
-    on_bus!(MAKING_CHANGED, move |_: Option<Making>| take_request());
 
     // The instructions are settings, so they follow edits made in the other tab
     // without needing this one reopened.
@@ -458,14 +439,6 @@ pub fn Make(
             Err(_) => {
                 let _ = tree.try_set(Vec::new());
             }
-        }
-    });
-    leptos::task::spawn_local(async move {
-        match list_make_outputs(folder).await {
-            Ok(os) => {
-                let _ = output_count.try_set(os.iter().filter(|o| !o.archived).count());
-            }
-            Err(_) => {}
         }
     });
     leptos::task::spawn_local(async move {
@@ -695,75 +668,35 @@ pub fn Make(
     // had every tick taken away.
     let ask_disabled = move || busy.get() || packed.with(Option::is_none) || nothing.get();
 
-    // Make / Outputs, one switch with two faces: a segmented control in the head.
-    let make_views = move || {
-        view! {
-            <span class="wb-seg" role="group" aria-label="Make or Outputs">
+    // Back to the shelf the composer was opened from, when there is one.
+    let back_button = move || {
+        on_back.map(|back| {
+            view! {
                 <button
-                    class=move || if page.get() == Page::Compose { "wb-seg-btn on" } else { "wb-seg-btn" }
-                    aria-pressed=move || (page.get() == Page::Compose).to_string()
-                    on:click=move |_| page.set(Page::Compose)
+                    type="button"
+                    class="btn make-back"
+                    data-tip=move || t("outputs_back_tip")
+                    on:click=move |_| back.run(())
                 >
-                    "Make"
+                    {move || t("outputs_back")}
                 </button>
-                <button
-                    class=move || if page.get() == Page::Outputs { "wb-seg-btn on" } else { "wb-seg-btn" }
-                    aria-pressed=move || (page.get() == Page::Outputs).to_string()
-                    data-tip="Everything this folder has been made into"
-                    on:click=move |_| page.set(Page::Outputs)
-                >
-                    {move || {
-                        let n = output_count.get();
-                        if n > 0 { format!("Outputs · {n}") } else { "Outputs".to_string() }
-                    }}
-                </button>
-            </span>
-        }
+            }
+        })
     };
 
-    let archive_page = move || {
-        view! {
-            <div class="wb-grid wb-single">
-                <section class="wb-main">
-                    // The tabs belong to the archive, not the document: opening one
-                    // takes the page over, and a Make/Outputs switch floating above a
-                    // document being read is two things where there is one.
-                    {move || {
-                        (!output_open.get())
-                            .then(|| {
-                                view! {
-                                    <header class="wb-head">
-                                        <div class="wb-scope">{make_views()}</div>
-                                    </header>
-                                }
-                            })
-                    }}
-                    <div class="mk2-outputs-body">
-                        <MakeOutputs
-                            folder=folder
-                            compact=compact
-                            on_open_change=Callback::new(move |open: bool| output_open.set(open))
-                            open_id=Signal::derive(move || requested_output.get())
-                            on_open_consumed=Callback::new(move |()| requested_output.set(None))
-                            show_archived=false
-                            on_counts=Callback::new(move |(_, current): (i64, i64)| output_count.set(current as usize))
-                            on_retry=Callback::new(move |o: MakeOutput| {
-                                // Ask the same instruction again, from the Make page, so
-                                // the result is a fresh output rather than an overwrite.
-                                page.set(Page::Compose);
-                                let prompt = o.prompt.clone();
-                                let format = o.format.clone();
-                                let title = o.title.clone();
-                                leptos::task::spawn_local(async move {
-                                    maker.ask(&prompt, &format, Some(&title)).await;
-                                });
-                            })
-                        />
-                    </div>
-                </section>
-            </div>
+    // An output being made again asks as soon as the folder is loaded: the
+    // backend answers nothing before then.
+    let pending_start = StoredValue::new(start);
+    Effect::new(move |_| {
+        if packed.with(Option::is_none) {
+            return;
         }
-    };
+        if let Some(o) = pending_start.try_update_value(Option::take).flatten() {
+            leptos::task::spawn_local(async move {
+                maker.ask(&o.prompt, &o.format, Some(&o.title)).await;
+            });
+        }
+    });
 
     // The saved instructions, one chip each. Choosing one opens the preview to
     // argue over before anything is sent.
@@ -1584,7 +1517,7 @@ pub fn Make(
                 <section class="wb-main">
                     <header class="wb-head">
                         <div class="wb-scope">
-                            {make_views()} <span class="row-meta">{move || here.get()}</span>
+                            {back_button()} <span class="row-meta">{move || here.get()}</span>
                         </div>
                         <div class="wb-head-end">
                             {book_toggle()} {move || tree.with(|t| !t.is_empty()).then(side_button)}
@@ -1682,13 +1615,7 @@ pub fn Make(
 
     view! {
         <div class=if compact { "wb-shell wb-compact" } else { "wb-shell" }>
-            {move || {
-                if page.get() == Page::Outputs {
-                    archive_page().into_any()
-                } else {
-                    chat_page().into_any()
-                }
-            }}
+            {chat_page()}
 
             {move || {
                 previewing
@@ -1724,15 +1651,7 @@ pub fn Make(
                                 <OutputFile
                                     output=held.get_value()
                                     compact=compact
-                                    on_close=Callback::new(move |()| {
-                                        opening.set(None);
-                                        leptos::task::spawn_local(async move {
-                                            if let Ok(os) = list_make_outputs(folder).await {
-                                                let _ = output_count
-                                                    .try_set(os.iter().filter(|o| !o.archived).count());
-                                            }
-                                        });
-                                    })
+                                    on_close=Callback::new(move |()| opening.set(None))
                                 />
                             </Sheet>
                         }

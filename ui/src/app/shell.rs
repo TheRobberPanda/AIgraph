@@ -39,6 +39,8 @@ use crate::shared::chat::{
     save_draft, send_message, startup, startup_crash, timing_line, wants_reasoning, Selected,
     SessionSummary, StartupCrash, Turn, REASONING_REFUSED,
 };
+use crate::shared::chat_context::{follow, Context, Why};
+use crate::shared::chat_mode::ChatMode;
 use crate::shared::compose::stop_generation;
 use crate::shared::folders::{
     current_folder, foreign_recall_folders, list_folders, set_current_folder, ForeignReference,
@@ -54,6 +56,7 @@ use crate::shared::ideas::{
     EXTRACTION_PROGRESS,
 };
 use crate::shared::imports::{import_conversation, is_import_conversation};
+use crate::shared::notes::{chat_notes, set_chat_notes, CHAT_NOTES_CHANGED};
 use crate::shared::notice::{
     enable_reasoning_for, notify, warn, CONTENT_REFUSED, REASONING_TURNED_ON,
 };
@@ -96,19 +99,18 @@ pub(super) enum Tab {
     Map,
     Ideas,
     Definitions,
-    Ask,
-    Make,
+    /// What the folder has been made into, and the way to make more. Was Make.
+    Outputs,
     Settings,
 }
 
-pub(super) const TABS: [Tab; 8] = [
+pub(super) const TABS: [Tab; 7] = [
     Tab::Notes,
     Tab::Chat,
     Tab::Map,
     Tab::Ideas,
     Tab::Definitions,
-    Tab::Ask,
-    Tab::Make,
+    Tab::Outputs,
     Tab::Settings,
 ];
 
@@ -127,14 +129,20 @@ impl Tab {
             Tab::Map => "map",
             Tab::Ideas => "ideas",
             Tab::Definitions => "definitions",
-            Tab::Ask => "ask",
-            Tab::Make => "make",
+            Tab::Outputs => "outputs",
             Tab::Settings => "settings",
         }
     }
 
     pub(super) fn from_slug(slug: &str) -> Option<Self> {
-        TABS.into_iter().find(|tab| tab.slug() == slug)
+        match slug {
+            // An address, a saved link or one of Bubik's actions may still name
+            // what these were called: Make is Outputs now, and asking the notes
+            // moved into the chat's box.
+            "make" => Some(Tab::Outputs),
+            "ask" => Some(Tab::Chat),
+            _ => TABS.into_iter().find(|tab| tab.slug() == slug),
+        }
     }
 
     /// What this place is called, in the app's own language.
@@ -232,7 +240,7 @@ pub(super) struct Sides {
 
 impl Default for Sides {
     fn default() -> Self {
-        Self { left: Place::Make, right: Place::NoteList }
+        Self { left: Place::Outputs, right: Place::NoteList }
     }
 }
 
@@ -356,8 +364,8 @@ fn tab_from_hash() -> Tab {
         "idea" => Tab::Ideas,
         // Conversations folded into Think — old links land there.
         "conversation" | "said" => Tab::Chat,
-        // The book moved into Make.
-        "book" => Tab::Make,
+        // The book moved into Make, which is Outputs now.
+        "book" => Tab::Outputs,
         // The window opens on the notes: nothing in the address says otherwise.
         other => Tab::from_slug(other).unwrap_or(Tab::Notes),
     }
@@ -452,11 +460,15 @@ pub(super) struct Shell {
     pub rail_version: RwSignal<usize>,
     pub rail_open: RwSignal<bool>,
     pub wait_tick: RwSignal<usize>,
-    /// The composer's edit mode: what is sent changes the open note instead of
-    /// being said in the conversation. Never remembered; every start is chat.
-    pub edit_note: RwSignal<bool>,
+    /// What the composer's box does with what is sent: ask the notes, change the
+    /// open note, or say it in the conversation. Kept while the person moves
+    /// between conversations; never remembered, so every start is a chat.
+    pub mode: RwSignal<ChatMode>,
     /// The model is changing the note; another instruction waits.
     pub editing_note: RwSignal<bool>,
+    /// The note attached to the chat for the person because it is open, if there
+    /// is one: the chip above the box marks it. See `shared::chat_context`.
+    pub auto_note: RwSignal<Option<i64>>,
 
     // ── where you are ───────────────────────────────────────────────────────
     pub view: RwSignal<Tab>,
@@ -491,7 +503,7 @@ pub(super) struct Shell {
     pub wire_flash: RwSignal<bool>,
     pub show_wire: RwSignal<bool>,
 
-    /// What the Make tab is making, so its progress follows you around.
+    /// What the Outputs place is making, so its progress follows you around.
     pub making: RwSignal<Option<Making>>,
 
     // ── sheets and overlays ─────────────────────────────────────────────────
@@ -550,6 +562,14 @@ pub(super) struct Shell {
     pub draft_loaded: StoredValue<bool>,
     pub credits_read: StoredValue<f64>,
     pub opening_ref: StoredValue<bool>,
+    /// What the open-note-as-context logic remembers between two looks.
+    pub context: StoredValue<Context>,
+    /// Set while this window is changing what is attached, so the event that
+    /// raises is not taken for the person's own doing.
+    pub context_own: StoredValue<bool>,
+    /// Looks waiting their turn, and whether one is under way.
+    pub context_queue: StoredValue<Vec<Why>>,
+    pub context_busy: StoredValue<bool>,
 
     pub input: NodeRef<html::Textarea>,
     pub end: NodeRef<html::Div>,
@@ -629,8 +649,9 @@ impl Shell {
             rail_version: RwSignal::new(0),
             rail_open: RwSignal::new(true),
             wait_tick: RwSignal::new(0),
-            edit_note: RwSignal::new(false),
+            mode: RwSignal::new(ChatMode::default()),
             editing_note: RwSignal::new(false),
+            auto_note: RwSignal::new(None),
 
             view: RwSignal::new(tab_from_hash()),
             deep,
@@ -716,6 +737,10 @@ impl Shell {
             draft_loaded: StoredValue::new(false),
             credits_read: StoredValue::new(0.0),
             opening_ref: StoredValue::new(false),
+            context: StoredValue::new(Context::default()),
+            context_own: StoredValue::new(false),
+            context_queue: StoredValue::new(Vec::new()),
+            context_busy: StoredValue::new(false),
 
             input: NodeRef::new(),
             end: NodeRef::new(),
@@ -756,6 +781,7 @@ impl Shell {
         self.follow_messages();
         self.follow_helper();
         self.follow_document();
+        self.follow_open_note();
         self.read_credits();
         let sh = self.clone();
         leptos::task::spawn_local(async move {
@@ -1060,7 +1086,7 @@ impl Shell {
         // Sessions can also end without the user doing anything.
         let talking = self.talking;
         on_bus!(SPEAKING, move |on: bool| talking.set(on));
-        // What the Make tab is making, wherever you are.
+        // What the Outputs place is making, wherever you are.
         let making = self.making;
         on_bus!(MAKING_CHANGED, move |m: Option<Making>| making.set(m));
         // The Review badge follows the engine without the sheet being open.
@@ -1127,6 +1153,87 @@ impl Shell {
             let sh = sh.clone();
             leptos::task::spawn_local(async move { sh.helper_ui(d).await });
         });
+    }
+
+    /// The open note is the chat's context: what is attached to the chat follows
+    /// the page. The rules are `shared::chat_context`; this is what makes the
+    /// three things that can change the answer look again, and one at a time.
+    fn follow_open_note(self) {
+        // The page changed, or closed.
+        let sh = self.clone();
+        Effect::new(move |_| {
+            let _ = sh.open_note.get();
+            let sh = sh.clone();
+            leptos::task::spawn_local(async move { sh.sync_context(Why::Opened).await });
+        });
+        // A conversation was filed, which starts the next with nothing attached.
+        let sh = self.clone();
+        Effect::new(move |_| {
+            let _ = sh.rail_version.get();
+            let sh = sh.clone();
+            leptos::task::spawn_local(async move { sh.sync_context(Why::Filed).await });
+        });
+        // Something else changed what is attached: the chip's cross, or a
+        // reading's "Answer in chat". What this window did itself is not that.
+        let sh = self.clone();
+        on_bus!(CHAT_NOTES_CHANGED, move |()| {
+            if sh.context_own.get_value() {
+                return;
+            }
+            let sh = sh.clone();
+            leptos::task::spawn_local(async move { sh.sync_context(Why::Foreign).await });
+        });
+    }
+
+    /// Look at what is attached to the chat and bring it in line with the open
+    /// note. Looks are taken in turn: two at once would each read what the
+    /// backend held before the other had changed it.
+    pub(super) async fn sync_context(self, why: Why) {
+        self.context_queue.update_value(|q| {
+            if q.last() != Some(&why) {
+                q.push(why);
+            }
+        });
+        if self.context_busy.get_value() {
+            return;
+        }
+        self.context_busy.set_value(true);
+        loop {
+            let next = self.context_queue.try_update_value(|q| {
+                (!q.is_empty()).then(|| q.remove(0))
+            });
+            let Some(Some(why)) = next else { break };
+            self.clone().look_at_context(why).await;
+        }
+        self.context_busy.set_value(false);
+    }
+
+    async fn look_at_context(self, why: Why) {
+        let Ok(list) = chat_notes().await else { return };
+        let attached: Vec<i64> = list.into_iter().map(|n| n.id).collect();
+        let plan = follow(self.context.get_value(), why, self.open_note.get_untracked(), &attached);
+        self.context.set_value(plan.context);
+        self.auto_note.set(plan.context.auto);
+        match plan.attach {
+            Some(ids) => {
+                self.context_own.set_value(true);
+                let done = set_chat_notes(&ids).await;
+                self.context_own.set_value(false);
+                if done.is_err() {
+                    // Nothing was attached, so nothing is ours.
+                    self.context.update_value(|c| c.auto = None);
+                    self.auto_note.set(None);
+                }
+            }
+            // The backend lost its notes with the conversation that held them;
+            // the chip is told, since nothing else will.
+            None if why == Why::Filed => {
+                self.context_own.set_value(true);
+                CHAT_NOTES_CHANGED.with(|b| b.emit(()));
+                self.context_own.set_value(false);
+            }
+            None => {}
+        }
     }
 
     /// The window's own edges: no native context menu, the address bar in
@@ -2003,6 +2110,10 @@ impl Shell {
                 self.center_place.set(None);
                 self.expanded.set(None);
                 self.view.set(Tab::Chat);
+                // The backend let go of what was attached to the last chat; the
+                // open note, if there is one, is this chat's context again.
+                let sh = self.clone();
+                leptos::task::spawn_local(async move { sh.sync_context(Why::Filed).await });
                 // The rail knows the title and category; the chat does not, and
                 // there is no command for one conversation, so it is picked out
                 // of the list.
@@ -3085,8 +3196,10 @@ impl Shell {
 
     /// What the box says when nothing has been typed.
     pub(super) fn placeholder(&self) -> String {
-        if self.edit_note.get() {
-            return t("chat_edit_placeholder");
+        match self.mode.get() {
+            ChatMode::Edit => return t("chat_edit_placeholder"),
+            ChatMode::Ask => return t("chat_ask_placeholder"),
+            ChatMode::Chat => {}
         }
         if self.provider.get().is_some() {
             return t("chat_placeholder_ready");
@@ -3104,9 +3217,10 @@ impl Shell {
     pub(super) fn ghost(&self) -> String {
         let draft = self.draft.get();
         let suggestion = self.suggestion.get();
-        // Edit mode is not the conversation, so there is no guess at its next words.
+        // Ask and Edit are not the conversation, so there is no guess at their
+        // next words.
         if self.streaming.get()
-            || self.edit_note.get()
+            || self.mode.get() != ChatMode::Chat
             || suggestion.is_empty()
             || !suggestion.to_lowercase().starts_with(&draft.to_lowercase())
             || draft.len() >= suggestion.len()

@@ -428,6 +428,19 @@ CREATE TABLE IF NOT EXISTS session_notes (
 
 CREATE INDEX IF NOT EXISTS idx_session_notes_note ON session_notes(note_id);
 
+-- Which modes of the chat a conversation used: `ask` (questions put to the notes,
+-- answered beside the chat and never turns), `edit` (instructions to change the
+-- open note, likewise never turns) and `chat` (turns were said). Written at
+-- filing from what the window recorded (`record_chat_mode`); `chat` is added
+-- there because a filed conversation always has turns. A conversation with no
+-- rows here (every one filed before this existed) reads as `chat` alone. Not
+-- synced; the rows go with the conversation.
+CREATE TABLE IF NOT EXISTS session_modes (
+    session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    mode       TEXT NOT NULL CHECK (mode IN ('ask','edit','chat')),
+    PRIMARY KEY (session_id, mode)
+);
+
 -- Deleted on purpose, destroyed by accident. Every delete of a conversation,
 -- an idea, an output or a note moves its rows here whole, in one JSON snapshot,
 -- until it is restored or the bin is emptied. No foreign keys: a bin entry

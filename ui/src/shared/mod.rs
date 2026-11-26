@@ -3,6 +3,8 @@
 
 pub mod categories;
 pub mod chat;
+pub mod chat_context;
+pub mod chat_mode;
 pub mod compose;
 pub mod document;
 pub mod escape;

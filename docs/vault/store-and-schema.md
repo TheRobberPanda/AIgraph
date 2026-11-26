@@ -97,6 +97,11 @@ Outputs and notes:
 - `session_notes`: `session_id`, `note_id` (primary key both, both `ON DELETE CASCADE`): which notes a
   conversation was about, written at filing from the notes attached to the chat. A link, never the
   notes' text. Not synced. See [[note-conversations]].
+- `session_modes`: `session_id` (cascade), `mode` (`CHECK` in `ask`, `edit`, `chat`), primary key both: which modes of the
+  chat a conversation used. Written at filing from what the window reported (`record_chat_mode`) plus `chat`; a
+  conversation with no rows (every one filed before this) reads as `["chat"]`. Not synced. A conversation restored from
+  the bin has lost its rows and so reads as `["chat"]`. Read by `Store::session_modes` and, in bulk, by a left join in
+  `note_conversations` and `list_sessions`. See [[note-conversations]].
 - `trash`: the bin. Restorable until purged (`restore_trash_item`, `purge_trash_item`). `kind` is one of
   `session`, `idea`, `make_output`, `note`; a conversation's notes ride inside its own snapshot rather
   than as entries of their own. A note's snapshot is `SELECT * FROM notes`, so a column added later

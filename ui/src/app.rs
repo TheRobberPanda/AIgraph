@@ -18,13 +18,12 @@ mod voice;
 
 use leptos::prelude::*;
 
-use crate::components::ask::Ask;
+use crate::components::books::Outputs;
 use crate::components::boundary::Boundary;
 use crate::components::definitions::Definitions;
 use crate::components::graph::Graph;
 use crate::components::ideas::Ideas;
 use crate::components::lists::FolderMark;
-use crate::components::make::Make;
 use crate::components::notes::Notes;
 use crate::components::notes_list::ListPrimary;
 use crate::components::settings::Settings;
@@ -81,7 +80,7 @@ fn pane(sh: Shell) -> AnyView {
             let shows_scope = sh_scope.layout.get() == Layout::Simple
                 && matches!(
                     sh_scope.view.get(),
-                    Tab::Notes | Tab::Map | Tab::Ideas | Tab::Definitions | Tab::Make
+                    Tab::Notes | Tab::Map | Tab::Ideas | Tab::Definitions | Tab::Outputs
                 );
             if !shows_scope {
                 return ().into_any();
@@ -145,20 +144,13 @@ fn page(sh: Shell) -> AnyView {
             </Boundary>
         }
         .into_any(),
-        // Its own folder picker, on the page: a question is often about
-        // somewhere other than the folder being worked in.
-        Tab::Ask if sh.layout.get() == Layout::Simple => view! {
-            <Boundary what="Ask">
-                <Ask initial_folder=sh.folder_id.get() local=sh.local_model.get() />
-            </Boundary>
-        }
-        .into_any(),
         // The other direction: not what was taken out of the folder, but what
-        // the folder can be turned into. Simple mode gives it the whole page;
-        // advanced keeps it as the workspace's left panel.
-        Tab::Make if sh.layout.get() == Layout::Simple => view! {
-            <Boundary what="Make">
-                <Make folder=Some(sh.folder_id.get()) />
+        // the folder can be turned into, kept as a shelf of books with one that
+        // makes another. Simple mode gives it the whole page; advanced keeps it
+        // as the workspace's left panel.
+        Tab::Outputs if sh.layout.get() == Layout::Simple => view! {
+            <Boundary what="Outputs">
+                <Outputs folder=Some(sh.folder_id.get()) />
             </Boundary>
         }
         .into_any(),
@@ -199,7 +191,7 @@ fn workspace(sh: Shell) -> AnyView {
             }
         }>
             // Advanced mode's left panel: what the folder is being turned into,
-            // growing beside the thinking. Simple mode reaches Make as its own
+            // growing beside the thinking. Simple mode reaches Outputs as its own
             // tab, so this panel does not exist there.
             {move || {
                 if sh_left.layout.get() == Layout::Simple {

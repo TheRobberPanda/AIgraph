@@ -102,7 +102,8 @@ build:ui` compiles `ui/` into `src/wasm/` (git-ignored); `build` runs it first,
 - `ui/src/icons.rs`    — GENERATED from `Icons.tsx`; do not hand-edit.
 - `ui/src/shared/`     — was `src/lib/`, all of it: `chat`, `ideas`, `settings`
   (+ `live_settings`), `folders`, `forks`, `categories`, `labels`, `graph`,
-  `views` (+ review), `compose` (+ outputs, book, ask), `imports`, `notice`
+  `views` (+ review), `compose` (+ outputs, book, ask), `chat_mode` (Ask / Edit / Chat), `chat_context` (the open note as
+  the chat's context; other conversations), `imports`, `notice`
   (+ intake), `helper` (Bubik; prompt text in `shared/prompts/*.txt`), `talks`,
   `notes` (types, command wrappers, list label/filter, AI paragraph html), `recall`, `similarity` (+ repeats), `voice`, `i18n` (+ generated
   `i18n_table.rs`), `minimap`, `live_read`, `document`, `escape`, `hooks`,
@@ -113,7 +114,9 @@ build:ui` compiles `ui/` into `src/wasm/` (git-ignored); `build` runs it first,
   files), `definitions`, `folders`, `queue`, `review`, `wire_log`, `credits`,
   `graph` (hand-rolled force simulation — no d3), `fork_map` / `fork_minimap`,
   `notes_list` (the Notes list place: the old conversations rail, merged with the notes; the conversations had about a note are child rows under it), `ideas`, `notes` (the Notes editor place, the home screen: a
-  contenteditable page, selection menu, Continue button), `ask`, `make`, `outputs`, `book_writer`,
+  contenteditable page, selection menu, Continue button), `mode_menu` (the composer's mode pill), `ask_card` (Ask mode's
+  answer card), `other_convs` ("Other conversations" under the chat), `books` (the Outputs place: a shelf of books),
+  `make` (its composer), `outputs` (one output's page), `book_writer`,
   `settings`, `models`, `engine`, `runtime`, `route_picker`, `helper`, `mic`,
   `call`, `speak_into`, `vitals`, `quick_tune`, `preset_preview`,
   `prompt_helper`, `file_panel`, `boundary`, `crash_notice`, `first_run`,

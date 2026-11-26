@@ -115,7 +115,7 @@ impl Category {
             Category::Voice => "Replies read aloud, and speech typed for you.",
             Category::Engine => "What runs a model on this computer.",
             Category::Make => {
-                "Buttons on the Make page. Each sends its instruction to the model with the current folder."
+                "Buttons on the Create new page of Outputs. Each sends its instruction to the model with the current folder."
             }
             Category::Categories => {
                 "What your talks are filed under. The model only files a talk under one of these."
@@ -671,7 +671,7 @@ pub fn Settings() -> impl IntoView {
                         <Section>"Conversations rail"</Section>
                         // Nothing to choose in Simple, which has no side panels.
                         <Show when=move || layout.get() != "simple">
-                            <SetRow name="Side" desc="Which side the rail sits on in the Tryptich layout. Make takes the other.">
+                            <SetRow name="Side" desc="Which side the rail sits on in the Tryptich layout. Outputs takes the other.">
                                 <Seg
                                     value=Signal::derive(move || advanced_swap.get().to_string())
                                     options=Signal::derive(|| {

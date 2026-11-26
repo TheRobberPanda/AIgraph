@@ -66,7 +66,7 @@ to look. Argument names are in the Rust signature in `commands.rs`.
   `openrouter_measure`, `key_status`, `set_anthropic_key`, `clear_anthropic_key`,
   `set_openrouter_key`, `clear_openrouter_key`, `diagnostics`, `wire_log`, `close_app`,
   `startup_crash`, `recovered_session`.
-- **Chat and conversations:** `send_message`, `transcript`, `stop_generation`, `end_session`,
+- **Chat and conversations:** `send_message`, `transcript`, `stop_generation`, `end_session`, `record_chat_mode`,
   `session_idle`, `list_sessions`, `session_turns`, `conversation_view`, `source_view`,
   `delete_session`, `delete_turn`, `rewind_conversation`, `continue_session`, `set_session_archived`,
   `rename_session`, `move_session`, `mark_session_opened`, `set_session_category`, `pending_sessions`,
@@ -90,7 +90,8 @@ to look. Argument names are in the Rust signature in `commands.rs`.
 - **Reading the notebook (the model reads notes, the person decides):** `note_probe`, `note_styles`,
   `note_edits`, `note_simplify`, `note_instruct`, `note_edit_other`, `rate_note`, `rate_notes`, `coin_terms`, `accept_term`. **Chat grounded in notes:** `set_chat_notes`,
   `chat_notes` ([[chat-pipeline]]), and `note_conversations` ([[note-conversations]]). Argument and return shapes below.
-- **Make, Ask, book, helper:** `compose_load`, `compose_selectable`, `compose_select`, `compose_clear`,
+- **Make, Ask, book, helper:** (the `ask_*` commands now serve the chat's Ask mode, `ui/src/components/ask_card.rs`; the
+  Ask place is gone) `compose_load`, `compose_selectable`, `compose_select`, `compose_clear`,
   `compose_send`, `compose_save_output`, `compose_revise_output`, `ask_load`, `ask_clear`, `ask_send`,
   `make_outputs`, `make_output`, `update_make_output`, `delete_make_output`,
   `set_make_output_archived`, `clear_output_thread`, `export_composed`, `export_book`, `book_project`,
@@ -125,7 +126,11 @@ be shown.
 | `accept_term` | `term`, `definition`, `note_ids: Vec<i64>`, `quote: Option<String>` (the UI passes the proposal's first quote) | `()`; error on an empty name or meaning, or a name already in use | `ideas:changed` |
 | `set_chat_notes` | `note_ids: Vec<i64>` (empty detaches; more than 12 is an error; unknown ids ignored) | `()` | none |
 | `chat_notes` | none | `Vec<NoteSummary>` of what is attached now, in order | none |
-| `note_conversations` | none | `Vec<NoteConversation { note_id, session_id, title, turns, started_at }>`: every conversation that was had about a note (it was attached when the conversation was filed), grouped by note, longest first; a note's own conversation is not among them; conversations set aside are left out | none |
+| `note_conversations` | none | `Vec<NoteConversation { note_id, session_id, title, turns, started_at, modes }>`: every conversation that was had about a note (it was attached when the conversation was filed), grouped by note, longest first; a note's own conversation is not among them; conversations set aside are left out. `modes` is the modes the conversation used, sorted ask, edit, chat (`["chat"]` for one filed before modes were kept) | none |
+| `record_chat_mode` | `mode: String` (`"ask"` or `"edit"`; `"chat"` and anything else is an error: chat is implied by there being turns) | `()` | none. Remembered in `AppState.chat_modes` until the conversation is filed (`end_session_inner` writes `session_modes`), cleared when it is filed or another is picked up, seeded from the stored rows when a filed one is (`continue_session`) |
+
+`list_sessions` and `archived_sessions` return `SessionSummary`, which gained `modes: Vec<String>` (the same list as
+`NoteConversation.modes`, read in the one list query by a left join, never per row).
 
 `NoteSummary` gained `quality_why: String` (empty until rated). `Definition`, returned by
 `definitions` and `archived_definitions`, gained `origin: String` (`"said"` or `"coined"`) and

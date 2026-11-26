@@ -131,6 +131,9 @@ pub struct SessionSummary {
     /// Characters said across every turn, so "short" can mean little was
     /// said rather than few turns: one pasted essay is one turn.
     pub text_chars: i64,
+    /// The modes of the chat this conversation used: ask, edit, chat, in that
+    /// order. `["chat"]` for every conversation filed before modes were kept.
+    pub modes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -338,6 +341,9 @@ pub struct ConversationView {
     /// told is going to grow, and the screen can show whatever is in here
     /// without another round trip through the schema.
     pub ai_profile: std::collections::BTreeMap<String, String>,
+    /// What the conversation was used for: a subset of ask, edit, chat, so the
+    /// header can carry the same labels as its row.
+    pub modes: Vec<String>,
 }
 
 /// A relation between two ideas where one side came from this conversation:
@@ -946,8 +952,11 @@ impl Store {
                               ORDER BY t.ord LIMIT 1), ''),
                     s.title, s.archived, s.folder_id, s.digested_turns,
                     (SELECT COALESCE(SUM(LENGTH(t.text)), 0) FROM turns t WHERE t.session_id = s.id),
-                    s.category, s.subtags, s.uid, s.last_opened_at, s.reread_queued
+                    s.category, s.subtags, s.uid, s.last_opened_at, s.reread_queued,
+                    m.modes
              FROM sessions s
+             LEFT JOIN (SELECT session_id, GROUP_CONCAT(mode) AS modes
+                        FROM session_modes GROUP BY session_id) m ON m.session_id = s.id
              WHERE (?2 IS NULL OR s.folder_id = ?2)
              ORDER BY s.started_at DESC
              LIMIT ?1",
@@ -979,6 +988,7 @@ impl Store {
                 uid: r.get(16)?,
                 last_opened_at: r.get(17)?,
                 reread_queued: r.get::<_, i64>(18)? != 0,
+                modes: note_conversations::modes_from_concat(r.get(19)?),
             })
         })?;
 
@@ -1725,6 +1735,7 @@ impl Store {
             contradictions,
             walkbacks,
             ai_profile,
+            modes: self.session_modes(session_id)?,
         })
     }
 

@@ -40,11 +40,27 @@ from the bin is not about its notes any more (its links went with the delete).
   `state.chat_notes`, after the session id is known and before the attached notes are cleared. Every
   filing goes through it: Make note, New, picking another conversation, the idle timer.
 - Read by `Store::note_conversations` (`store/note_conversations.rs`): `NoteConversation { note_id,
-  session_id, title, turns, started_at }`, longest first within a note, the newer of two equals first,
+  session_id, title, turns, started_at, modes }`, longest first within a note, the newer of two equals first,
   conversations set aside left out. `title` is the name of the note that conversation became (it may have
   been renamed), else the conversation's title, else "Conversation of YYYY-MM-DD".
 - Command `note_conversations` (no arguments; returns every link, which is few). Listed in
   [[tauri-contract]].
+
+## The modes a conversation used
+
+The chat's box has three modes (Ask, Edit, Chat; [[ui-architecture]] "Chat modes"). Ask and Edit are not turns, so
+nothing in the transcript says they happened; a conversation carries **labels** for the modes used in it instead.
+
+- Table `session_modes (session_id, mode)`, `mode` one of `ask`, `edit`, `chat`, in `SCHEMA`. Not synced.
+- The window calls `record_chat_mode("ask" | "edit")` when a question is put to the notes or an instruction is given
+  for the open note (`ui/src/shared/chat.rs`). The command adds to `AppState.chat_modes` (a set), next to
+  `chat_notes`. `"chat"` is not accepted: it is implied.
+- `end_session_inner` writes `session_modes` from that set plus `chat` (a filed conversation always has turns) right
+  after `link_session_notes`, then clears the set; the empty-conversation `Done` clears it too, and `continue_session`
+  seeds it from the stored rows so filing the conversation again keeps them.
+- Read as `modes: Vec<String>` on `NoteConversation` and on `SessionSummary` (`list_sessions`), sorted ask, edit, chat;
+  `["chat"]` when no row exists. The list query joins one grouped subquery, so the cost is once, not per row.
+- Showing the labels is the Notes list's and the rail's job, not this note's.
 
 ## UI
 
@@ -94,10 +110,11 @@ already the person's own act (attaching a note), not guessed from the text.
 
 ## Tests
 
-`store/note_conversations.rs` (6), `commands.rs` `chat_notes_tests::filing_records_which_notes_it_was_about_and_none_of_what_they_said`,
-`ui/src/shared/note_convs.rs` (6, the mode-label ordering and newest-first among them), `ui/src/components/notes_list.rs`
-(`lines_of`, saved sort rules, the filter's rule logic) and `ui/src/components/lists.rs` (the windowed list's
-row arithmetic).
+`store/note_conversations.rs` (11, five of them for the modes), `commands.rs`
+`chat_notes_tests::filing_records_which_notes_it_was_about_and_none_of_what_they_said` and `chat_modes_tests` (3),
+`ui/src/shared/note_convs.rs` (6, the mode-label ordering and newest-first among them), `ui/src/shared/chat_mode.rs` (5),
+`ui/src/shared/chat_context.rs` (12), `ui/src/components/notes_list.rs` (`lines_of`, saved sort rules, the filter's rule logic)
+and `ui/src/components/lists.rs` (the windowed list's row arithmetic).
 
 ## Read next
 

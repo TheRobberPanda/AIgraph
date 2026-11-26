@@ -326,6 +326,14 @@ pub async fn end_session(reason: &str) -> R<Option<Archived>> {
     invoke("end_session", json!({ "reason": reason })).await
 }
 
+/// Tell the backend the conversation being had used a mode of the chat that is
+/// not a turn: `"ask"` (a question put to the notes) or `"edit"` (an
+/// instruction for the open note). It is kept as a label when the conversation
+/// is filed. Neither is ever said in the conversation; this is the only trace.
+pub async fn record_chat_mode(mode: &str) -> R<()> {
+    invoke("record_chat_mode", json!({ "mode": mode })).await
+}
+
 /// Conversations in one folder, or every folder when `None`.
 pub async fn list_sessions(folder: Option<i64>) -> R<Vec<SessionSummary>> {
     invoke("list_sessions", json!({ "folder": folder })).await

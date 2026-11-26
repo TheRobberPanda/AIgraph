@@ -270,7 +270,7 @@ pub(super) fn Topbar(sh: Shell) -> impl IntoView {
     }
 }
 
-/// The chip that says what the Make tab is making, wherever you are.
+/// The chip that says what the Outputs place is making, wherever you are.
 fn making_chip(sh: Shell) -> AnyView {
     let Some(making) = sh.making.get() else { return ().into_any() };
     let status = making.status;
@@ -283,7 +283,7 @@ fn making_chip(sh: Shell) -> AnyView {
     let tip = match status {
         "failed" => making.error.clone().unwrap_or_else(|| "It failed".into()),
         "done" => "Open what was made".to_string(),
-        _ => "Making something in the Make tab".to_string(),
+        _ => "Making something in Outputs".to_string(),
     };
     let label = match status {
         "working" => format!("Making {}…", making.name),
@@ -299,9 +299,9 @@ fn making_chip(sh: Shell) -> AnyView {
                 let sh = sh.clone();
                 sh.deep.set(None);
                 if sh.layout.get_untracked() == Layout::Simple {
-                    sh.view.set(Tab::Make);
+                    sh.view.set(Tab::Outputs);
                 } else {
-                    sh.open_place(Place::Make);
+                    sh.open_place(Place::Outputs);
                 }
                 if status == "done" {
                     if let Some(id) = output {
@@ -328,11 +328,10 @@ fn tab_for_place(kind: Place) -> Tab {
     match kind {
         Place::Notes | Place::NoteList => Tab::Notes,
         Place::Archive | Place::Trash | Place::Chat => Tab::Chat,
-        Place::Make => Tab::Make,
+        Place::Outputs => Tab::Outputs,
         Place::Map => Tab::Map,
         Place::Ideas => Tab::Ideas,
         Place::Definitions => Tab::Definitions,
-        Place::Ask => Tab::Ask,
     }
 }
 
@@ -459,8 +458,7 @@ fn setup_button(sh: Shell, tab: Tab) -> AnyView {
 /// reading its label.
 fn tab_icon(tab: Tab) -> AnyView {
     use crate::icons::{
-        IconAsk, IconBook, IconDefinitions, IconIdeas, IconMap, IconPencil, IconSettings,
-        IconThink,
+        IconBook, IconDefinitions, IconIdeas, IconMap, IconPencil, IconSettings, IconThink,
     };
     match tab {
         Tab::Notes => view! { <IconPencil attr:class="nav-icon" /> }.into_any(),
@@ -468,8 +466,7 @@ fn tab_icon(tab: Tab) -> AnyView {
         Tab::Map => view! { <IconMap attr:class="nav-icon" /> }.into_any(),
         Tab::Ideas => view! { <IconIdeas attr:class="nav-icon" /> }.into_any(),
         Tab::Definitions => view! { <IconDefinitions attr:class="nav-icon" /> }.into_any(),
-        Tab::Ask => view! { <IconAsk attr:class="nav-icon" /> }.into_any(),
-        Tab::Make => view! { <IconBook attr:class="nav-icon" /> }.into_any(),
+        Tab::Outputs => view! { <IconBook attr:class="nav-icon" /> }.into_any(),
         Tab::Settings => view! { <IconSettings attr:class="nav-icon" /> }.into_any(),
     }
 }

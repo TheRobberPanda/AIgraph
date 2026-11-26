@@ -105,6 +105,7 @@ pub fn run() {
             commands::transcript,
             commands::active_provider,
             commands::end_session,
+            commands::record_chat_mode,
             commands::session_idle,
             commands::list_sessions,
             commands::session_turns,

@@ -33,3 +33,94 @@
   font: inherit; text-align: left; cursor: pointer;
 }
 .wb-side .mk2-picker-btn:disabled { cursor: default; }
+
+/* ---- Outputs: the shelf of books ----
+   One book per output, as covers on a shelf that fills the width. The first is
+   always the empty one, dashed, that makes a new book. Classes are `shelf-*`
+   because `.book-*` belongs to the book writer. */
+.make-back { flex: none; white-space: nowrap; }
+.shelf-page { gap: 1rem; }
+.shelf {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 1.3rem 1.1rem;
+}
+.shelf > li { min-width: 0; }
+.shelf-book {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.shelf-cover {
+  position: relative;
+  aspect-ratio: 3 / 4;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 0.35rem;
+  padding: 0.85rem 0.75rem 0.75rem 1.5rem;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 4px 10px 10px 4px;
+  background: color-mix(in srgb, var(--accent) var(--tone, 10%), var(--surface-lift));
+  color: var(--fg);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+  transition: transform 0.12s ease, border-color 0.12s ease;
+}
+.shelf-book:hover .shelf-cover,
+.shelf-book:focus-visible .shelf-cover { border-color: var(--accent); transform: translateY(-2px); }
+.shelf-spine {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0.85rem;
+  background: color-mix(in srgb, #000 30%, transparent);
+  border-right: 1px solid color-mix(in srgb, #000 25%, transparent);
+}
+.shelf-name {
+  font-size: 0.92rem;
+  font-weight: 600;
+  line-height: 1.25;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+}
+.shelf-meta { font-family: var(--mono); font-size: 0.62rem; color: var(--muted); }
+.shelf-rename { width: 100%; font-weight: 600; }
+
+/* The empty book: no title on the cover, one under it. */
+.shelf-book-new .shelf-cover {
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  background: transparent;
+  border: 2px dashed var(--line);
+  box-shadow: none;
+}
+.shelf-book-new .shelf-spine {
+  background: color-mix(in srgb, var(--muted) 14%, transparent);
+  border-right: 1px dashed var(--line);
+}
+.shelf-plus { font-size: 48px; line-height: 1; font-weight: 300; color: var(--muted); transition: color 0.12s ease; }
+.shelf-book-new:hover .shelf-cover,
+.shelf-book-new:focus-visible .shelf-cover { border-color: var(--accent); }
+.shelf-book-new:hover .shelf-plus,
+.shelf-book-new:focus-visible .shelf-plus { color: var(--accent); }
+.shelf-caption { text-align: center; font-size: 0.86rem; font-weight: 600; }
+
+@media (prefers-reduced-motion: reduce) {
+  .shelf-cover, .shelf-plus { transition: none; }
+}

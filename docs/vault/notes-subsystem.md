@@ -174,17 +174,26 @@ changes (teal), so the body grammar, `sanitise`, the stylesheet and Apply, Accep
 all the Editor's own. Closing the window stops the calls still to be made. If some calls fail the others are
 kept and the last error is shown; if all fail the window closes with the error.
 
-## Edit mode (the chat's toggle)
+## Modes (the chat's pill): Edit, Ask and Chat
 
-The composer has an **Edit note** switch (`Shell::edit_note`, never remembered). While it is on, Send and Enter
-do not say anything in the conversation: `submit` in `app/chat.rs` sends the draft to `send_edit`, which calls
-`components::notes::instruct_note(open_note, instruction)`. The instruction is **never a turn**: it is not
-journaled, not sent to the chat model and not in the transcript, so [[invariants]] #1 is untouched. The model
-is asked once with the whole page (`note_instruct`); its changes go into the page as ordinary tracked changes
-of kind `polish` (violet), checked word for word like every other ([[invariants]] #11, #24), and a notice says
-how many.
+The composer's **mode pill** (`ModeMenu`, `Shell::mode: ChatMode`, never remembered; default Chat) picks what Send and
+Enter do. **Chat** is the conversation. **Ask** puts the draft to the folder's conversations as a question and shows the
+answer in a card above the box (`components/ask_card.rs`; the wrappers are `ask_load` / `ask_send`, the stream
+`ask:token`); it is not a turn and writes nothing to a note. **Edit**, below, changes the open note. The chat also
+uses the open note as context (it is attached for the person, `shared/chat_context.rs`); Edit and Ask do not depend on
+that. Both Edit and Ask tell the backend they happened (`record_chat_mode`) so the filed conversation can carry the
+label ([[note-conversations]]).
 
-- **Which page:** `Shell::open_note`. With none open the switch still toggles but Send is disabled and the line
+### Edit
+
+In Edit, Send and Enter do not say anything in the conversation: `submit` in `app/chat.rs` sends the draft to
+`send_edit`, which calls `components::notes::instruct_note(open_note, instruction)`. The instruction is **never a
+turn**: it is not journaled, not sent to the chat model and not in the transcript, so [[invariants]] #1 is
+untouched. The model is asked once with the whole page (`note_instruct`); its changes go into the page as ordinary
+tracked changes of kind `polish` (violet), checked word for word like every other ([[invariants]] #11, #24), and a
+notice says how many.
+
+- **Which page:** `Shell::open_note`. With none open the mode can still be chosen but Send is disabled and the line
   above the box says to open one.
 - **Where the words go:** if the note is on screen, into its live editor (`LIVE`, a thread-local set by
   `Editor` and cleared on cleanup by turn, so a page closing after its replacement opened does not clear the

@@ -79,7 +79,7 @@ Trash
 
 Going places
 - {"do":"open_folder","folder_id":number}  (makes it the current folder)
-- {"do":"open_tab","tab":"chat|map|ideas|definitions|ask|make|settings"}
+- {"do":"open_tab","tab":"chat|map|ideas|definitions|outputs|settings"}
 - {"do":"open_conversation","session_id":number} / {"do":"open_idea","idea_id":number}
 - {"do":"open_archive"} / {"do":"open_trash"} / {"do":"open_folders"}
 - {"do":"import_files"} / {"do":"import_folder"} / {"do":"export_all"}  (open a file dialog)
