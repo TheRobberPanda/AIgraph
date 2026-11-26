@@ -434,10 +434,6 @@ pub fn NotesList(
     /// Which folder's notes these are; unset is every folder.
     #[prop(optional)]
     folder: MaybeProp<i64>,
-    /// Sits in the head beside the folder's name — the Read button, told how
-    /// many here are waiting.
-    #[prop(optional, into)]
-    action: Option<Callback<usize, AnyView>>,
     /// Changes when a conversation has been filed, so the list is read again.
     #[prop(optional)]
     version: Signal<usize>,
@@ -825,9 +821,6 @@ pub fn NotesList(
     });
     let archived_count = Memo::new(move |_| {
         rows.with(|all| all.as_ref().map_or(0, |r| r.iter().filter(|r| r.archived()).count()))
-    });
-    let unread_count = Memo::new(move |_| {
-        rows.with(|all| all.as_ref().map_or(0, |r| r.iter().filter(|r| r.unread()).count()))
     });
     // Conversations that are likely the same thinking said twice, so the rail
     // can point from one to the other.
@@ -1772,7 +1765,6 @@ pub fn NotesList(
     view! {
         <aside class="rail">
             <div class="rail-head">
-                {move || action.map(|render| render.run(unread_count.get()))}
                 <button
                     class="icon-btn rail-new"
                     data-tip=move || t("notes_new")

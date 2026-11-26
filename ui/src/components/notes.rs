@@ -62,12 +62,14 @@ use crate::shared::escape::use_escape_layer;
 use crate::shared::i18n::{t, tv};
 use crate::shared::notes::{
     add_note_version, ai_html, canonical_html, clip, create_note, edit_rows, get_note, join_blocks,
-    list_note_comments, list_note_versions, list_notes, mark_fresh, note_ai, note_edit_other,
-    note_instruct, note_suggest_prompts, paste_html, save_note, take_fresh, utf16_span, AiAction,
-    EditKind, EditRow, NoteChange, NoteComment, NoteSummary, PageBlock, NOTE_CHANGED, WAS_ATTR,
+    list_note_comments, list_note_versions, list_notes, mark_fresh, note_ai, note_auto_title,
+    note_edit_other, note_instruct, note_suggest_prompts, paste_html, save_note, take_fresh,
+    utf16_span, AiAction, EditKind, EditRow, NoteChange, NoteComment, NoteSummary, PageBlock,
+    NOTE_CHANGED, WAS_ATTR,
 };
 use crate::shared::notice::{notify, warn};
 use crate::shared::polish::{self, BlockInfo, PID_ATTR};
+use crate::shared::settings::{live_settings, setting};
 
 use comments::{CommentLayer, Spot};
 use editor_menu::EditorMenu;
@@ -75,6 +77,8 @@ use history::HistoryButton;
 
 /// How long after the last keystroke the note is written.
 const AUTOSAVE_MS: i32 = 800;
+/// How long the writer must leave a note alone before the model names it.
+const TITLE_QUIET_MS: i32 = 60_000;
 /// What an empty page holds, so there is a paragraph to put a caret in.
 const EMPTY_PAGE: &str = "<p><br></p>";
 /// The paragraph that is left for the writer after what the model wrote. It
@@ -324,6 +328,9 @@ struct Ed {
     /// The writer's own words from before the model's went over them: for each
     /// paragraph (by id) the latest `original`, as the inside of the block.
     originals: StoredValue<HashMap<String, String>>,
+    /// Bumped by every edit, so that the minute's wait before the note is named
+    /// (`schedule_title`) knows whether anything happened since it began.
+    title_turn: StoredValue<u32>,
 }
 
 impl Ed {
@@ -364,6 +371,55 @@ impl Ed {
                 self.flush().await;
             }
         });
+        self.schedule_title();
+    }
+
+    /// Wait for a minute of quiet, then ask the model to name the note. Every
+    /// call (an edit, or the note being opened) supersedes the one before it, and
+    /// a page that has gone takes its counter with it, so nothing is asked after
+    /// the writer has moved on. Only the backend knows whether the note is
+    /// unnamed, has enough words of the writer's own and has changed since it was
+    /// last named, so a note that needs nothing costs one cheap command.
+    fn schedule_title(self) {
+        let Some(turn) = self.title_turn.try_update_value(|n| {
+            *n += 1;
+            *n
+        }) else {
+            return;
+        };
+        leptos::task::spawn_local(async move {
+            sleep(TITLE_QUIET_MS).await;
+            if self.title_turn.try_get_value() == Some(turn) {
+                self.name_note().await;
+            }
+        });
+    }
+
+    /// Ask for a title. Silent on every failure: a note that stays unnamed is not
+    /// worth a notice, and the next minute of quiet asks again.
+    async fn name_note(self) {
+        let on = live_settings().with_untracked(|s| s.as_ref().map_or(true, |s| s.auto_title));
+        let typing_title = document()
+            .active_element()
+            .is_some_and(|a| a.class_list().contains("nt-title"));
+        if !on
+            || typing_title
+            || !self.ready.try_get_untracked().unwrap_or(false)
+            || self.blank.try_get_untracked().unwrap_or(true)
+        {
+            return;
+        }
+        let Some(before) = self.title.try_get_untracked() else { return };
+        // What is on the page is what is named, so anything not yet written goes
+        // first.
+        self.flush().await;
+        if let Ok(Some(named)) = note_auto_title(self.id).await {
+            // A title typed while the model was thinking stands; the store has
+            // already refused to write over it, and the field is left alone.
+            if self.title.try_get_untracked().as_deref() == Some(before.as_str()) {
+                let _ = self.title.try_set(named);
+            }
+        }
     }
 
     /// Write what is pending, if anything is.
@@ -551,6 +607,7 @@ fn Editor(
     fresh: bool,
 ) -> impl IntoView {
     let title_ref = NodeRef::<html::Input>::new();
+    let auto_title = setting(|s| s.auto_title);
     let from_chat = RwSignal::new(false);
     let load_error = RwSignal::new(None::<String>);
     let menu = RwSignal::new(None::<Captured>);
@@ -583,6 +640,7 @@ fn Editor(
         open_notes: RwSignal::new(HashSet::new()),
         spots: RwSignal::new(Vec::new()),
         originals: StoredValue::new(HashMap::new()),
+        title_turn: StoredValue::new(0),
     };
     let doc = ed.doc;
     let page = ed.page;
@@ -642,6 +700,9 @@ fn Editor(
                 // Enter in the page starts a `<p>`, not the browser's `<div>`.
                 command("defaultParagraphSeparator", Some("p"));
                 let _ = ed.ready.try_set(true);
+                // A note looked at for a minute that has words and no name of the
+                // writer's is named then, if nothing is typed in the meantime.
+                ed.schedule_title();
                 // What was kept of the writer's paragraphs, and what the editor
                 // said about them. The page does not wait for either.
                 leptos::task::spawn_local(async move {
@@ -868,7 +929,15 @@ fn Editor(
                     class="nt-title"
                     type="text"
                     node_ref=title_ref
-                    placeholder=move || t("notes_untitled")
+                    placeholder=move || {
+                        // The faint text says the model will name it, but only
+                        // while it is allowed to.
+                        if auto_title.get().unwrap_or(true) {
+                            t("notes_untitled_auto")
+                        } else {
+                            t("notes_untitled")
+                        }
+                    }
                     aria-label=move || t("notes_untitled")
                     disabled=move || !ed.ready.get()
                     prop:value=move || ed.title.get()

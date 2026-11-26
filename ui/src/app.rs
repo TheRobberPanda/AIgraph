@@ -21,7 +21,6 @@ use leptos::prelude::*;
 use crate::components::books::Outputs;
 use crate::components::boundary::Boundary;
 use crate::components::definitions::Definitions;
-use crate::components::graph::Graph;
 use crate::components::ideas::Ideas;
 use crate::components::lists::FolderMark;
 use crate::components::notes::Notes;
@@ -30,7 +29,7 @@ use crate::components::settings::Settings;
 use crate::icons::IconClose;
 use crate::shared::folders::folder_color;
 
-use self::places::{note_callback, note_list, render_place, side_panel, Place};
+use self::places::{note_callback, note_list, render_place, side_panel, MapPlace, Place};
 use self::shell::{Layout, Shell, Side, Tab};
 use self::topbar::{Ribbon, StatusBar, Topbar};
 
@@ -212,11 +211,10 @@ fn workspace(sh: Shell) -> AnyView {
                 if sh_map.layout.get() != Layout::Simple {
                     return ().into_any();
                 }
-                let folder = sh_map.folder_id.get();
                 view! {
                     <section class="ws-panel ws-map">
                         <div class="ws-body">
-                            <Graph folder=Some(folder) />
+                            <MapPlace sh=sh_map.clone() />
                         </div>
                     </section>
                 }

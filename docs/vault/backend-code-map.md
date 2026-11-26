@@ -89,8 +89,8 @@ Sizes (lines, approximate): `commands.rs` ~7,600 · `store/mod.rs` ~7,200 · `ch
 
 - `src/notes/mod.rs` — note body grammar, sanitiser, plain and markdown views, AI prompts and reply
   cleaning. See [[notes-subsystem]].
-- `src/notes/reading.rs`, `styles.rs`, `edits.rs`, `rating.rs`, `terms.rs` — what the model is asked about notes
-  (what they point at, a look for a page, a rating, coined terms), each with its reply parser and
+- `src/notes/reading.rs`, `styles.rs`, `edits.rs`, `rating.rs`, `terms.rs`, `title.rs` — what the model is asked about notes
+  (what they point at, a look for a page, a rating, coined terms, a title for an unnamed note), each with its reply parser and
   checks; `text.rs` is what they share. Commands in `commands.rs`, section "Notes". The commands
   for main ideas (`create_main_idea`, `link_ideas`, `unlink_ideas`, `suggest_main_ideas`,
   `rate_ideas`, `rate_idea`) are in the section "Idea hierarchy", after "Notes".

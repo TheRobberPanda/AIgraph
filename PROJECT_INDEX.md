@@ -56,11 +56,14 @@ Modules are the pipeline stages; each holds an invariant. Order matters.
                    accept or revert (`edits.rs` = its prompt and checker; the chat's Edit
                    note still uses it). `polish.rs` = the Editor menu's one-paragraph
                    request and the checks on a rewrite. `versions.rs` = which paragraphs a
-                   save changed while they held model text (the history's `edited` rows). `mod.rs` =
+                   save changed while they held model text (the history's `edited` rows).
+                   `title.rs` = the prompt and reply cleaning for naming an unnamed note
+                   (`note_auto_title`). `mod.rs` =
                    sanitiser, paragraph ids, plain/markdown renderers, prompts and reply cleaning
                    for `note_ai` / `note_suggest_prompts`. Rows (and a paragraph's
                    versions and comments), and the one-off
-                   conversation -> note sync, are in `store/notes.rs`. A markdown
+                   conversation -> note sync, are in `store/notes.rs`, which also
+                   deletes empty notes at exit and start-up (`purge_empty_notes`). A markdown
                    mirror is written to `<app data>/notes/<id>.md` (AI spans as
                    `<ai>…</ai>`). The Tauri commands sit at the end of `commands.rs`.
 - `secrets.rs`   — API keys in the system keychain.

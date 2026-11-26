@@ -12,7 +12,7 @@
 //! model has found so far beside it, as it writes.
 //!
 //! Nothing here is deleted. A conversation put aside moves to the Archived
-//! window, reached from beside the Read button.
+//! window.
 
 use std::collections::HashMap;
 
@@ -404,7 +404,7 @@ pub fn Queue(
                     </Show>
                     // Top right, where the eye ends up after reading down
                     // the header. While a read runs, this is where it is
-                    // stopped. The Read button in the rail brings you here
+                    // stopped. The Map ideas button above the map brings you here
                     // rather than stopping on the spot: the thing you press
                     // to start should not also be the thing that throws away
                     // two minutes of a model's work in one slip.

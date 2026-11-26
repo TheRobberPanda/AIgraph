@@ -3446,13 +3446,24 @@ blockquote {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.rail-head .digest-btn {
+.rail-head .digest-btn,
+.map-strip .digest-btn {
   width: 7.5rem;
   padding: 0.2rem 0.55rem;
   border-radius: 999px;
   font-size: 0.72rem;
   color: var(--accent);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+/* The Map place: a slim strip for Map ideas above the canvas, which takes the
+   rest of the height. */
+.map-place { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+.map-strip {
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 0.35rem 0.7rem;
+  border-bottom: 1px solid var(--line);
 }
 
 /* A model that cannot stop reasoning: yellow, and the hover says why. */

@@ -99,6 +99,9 @@ pub struct Settings {
     pub helper_asks_first: bool,
     /// The digest reads the talks with Bubik too. Off.
     pub digest_talks: bool,
+    /// The model names an unnamed note once its writer has stopped for a minute.
+    /// On. The backend's default; this one only exists to be read and saved back.
+    pub auto_title: bool,
     /// How many conversations the rail's "Recently opened" section holds.
     pub rail_recent_count: f64,
     /// Extra ways of answering, on top of how it responds.

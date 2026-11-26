@@ -125,7 +125,7 @@ Prompts are the product's quality. Treat each change as a behaviour change.
   test must still pass ([[invariants]] #1). `NOTES` and `RECALL` are fixed paragraphs that ride with
   a switch the person turns on; anything else added to the request is a new exception to write up.
 - Notes and presets: `notes/mod.rs` (`system`, `request`), and for the notebook's readings
-  `notes/reading.rs`, `styles.rs`, `edits.rs`, `rating.rs`, `terms.rs` (each has the prompt and the parser for
+  `notes/reading.rs`, `styles.rs`, `edits.rs`, `rating.rs`, `terms.rs`, `title.rs` (each has the prompt and the parser for
   its reply: change both together, and a phrase or quote must stay verbatim-checked),
   `shared/prompts/*.txt`
   (`self.txt`, `docs.txt`, `actions.txt`, `chat_suggest.txt`; grep the name to see which surface reads each).

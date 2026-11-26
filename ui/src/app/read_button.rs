@@ -1,10 +1,13 @@
-//! Read, in the conversations rail's head, where the folder's name is.
+//! Map ideas, in a slim strip above the map (`places::MapStrip`), where what it
+//! makes shows up.
 //!
-//! It reads the conversations listed right under it, so it sits with them
-//! rather than in the top bar a screen away. Running, it shows how far the
-//! queue has got and takes you to the waiting page, which is where a read is
-//! now stopped — a stop is a decision, and it was on the same button as the one
-//! you press to start, one slip away from throwing away a read in flight.
+//! It was Read, in the Notes list's head, and it is the same button: pressing it
+//! takes you to the waiting page, where a read is agreed to before a model
+//! spends minutes on it. It maps the ideas of what is waiting onto the map.
+//! Running, it shows how far the queue has got and takes you to the waiting
+//! page, which is where a read is now stopped — a stop is a decision, and it was
+//! on the same button as the one you press to start, one slip away from throwing
+//! away a read in flight.
 //!
 //! It keeps its own copy of the progress, because that is the part that moves
 //! twice a second: held in the app's own state, every tick of a byte counter
@@ -13,6 +16,7 @@
 
 use leptos::prelude::*;
 
+use crate::shared::i18n::{t, tv};
 use crate::shared::ideas::{
     extraction_progress, on_ideas_changed, pace, ExtractionProgress, EXTRACTION_PROGRESS,
 };
@@ -111,8 +115,8 @@ pub(super) fn ReadButton(
     });
 
     let label = Memo::new(move |_| {
-        let Some(p) = prog.get() else { return "reading".to_string() };
-        let Some(r) = p.running.as_ref() else { return "reading".to_string() };
+        let Some(p) = prog.get() else { return t("map_ideas_running") };
+        let Some(r) = p.running.as_ref() else { return t("map_ideas_running") };
         let mut out = String::new();
         if r.total > 1 {
             out.push_str(&format!("{} of {} — ", r.index, r.total));
@@ -128,11 +132,11 @@ pub(super) fn ReadButton(
 
     let tip = Memo::new(move |_| {
         if live.get() {
-            "See what is being read — and stop it there".to_string()
+            t("map_ideas_tip_live")
         } else if folder_unread == 0 && pending > 0 {
-            format!("Nothing waiting here — {pending} waiting in other folders")
+            tv("map_ideas_tip_other", &[("n", &pending)])
         } else {
-            "Read the conversations waiting here for ideas".to_string()
+            t("map_ideas_tip")
         }
     });
 
@@ -150,11 +154,15 @@ pub(super) fn ReadButton(
                 // a number beside this folder's name reads as this folder's
                 // backlog.
                 <span class="digest-label">{
-                    if folder_unread > 0 { format!("Read ({folder_unread})") } else { "Read".to_string() }
+                    if folder_unread > 0 {
+                        tv("map_ideas_n", &[("n", &folder_unread)])
+                    } else {
+                        t("map_ideas")
+                    }
                 }</span>
             }>
                 <span class="digest-label">{move || label.get()}</span>
-                <span class="digest-hover">"Open"</span>
+                <span class="digest-hover">{t("map_ideas_open")}</span>
                 {move || pct.get().map(|p| view! {
                     <span class="digest-fill" style=format!("width: {p}%") />
                 })}

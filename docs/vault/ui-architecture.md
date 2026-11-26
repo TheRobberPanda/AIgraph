@@ -76,8 +76,10 @@ Each module's doc comment says `Was \`Foo.tsx\`.` The original is in git history
   parses as Chat, since Ask is a mode of the chat now). A place's icon and name are properties of
   the place, so the three bars cannot disagree about what it is called.
 - `app/topbar.rs` — the top bar, classic's ribbon, the status bar.
-- `app/read_button.rs` — Read, in the Notes list head. Keeps its own copy of the progress, because
-  that moves twice a second; held in shell state it redrew the whole window on every tick.
+- `app/read_button.rs` — Map ideas (it was Read, in the Notes list head), in a slim strip above the map
+  (`places::MapPlace` / `MapStrip`, drawn wherever the Map is: the Simple layout's page and every panel). Keeps its
+  own copy of the progress, because that moves twice a second; held in shell state it redrew the whole window on
+  every tick.
 - `app/voice.rs` — call mode toggle and the read-aloud button.
 
 ## Components

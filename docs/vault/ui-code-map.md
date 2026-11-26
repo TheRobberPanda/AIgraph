@@ -36,14 +36,18 @@ Read the module's `//!` comment for why it is the way it is. Find a symbol with 
   composer and the "Other conversations" bar (`OtherConversations`) below it.
 - `app/overlays.rs` — everything that opens over the window.
 - `app/places.rs` — the places (`Place`: Notes, NoteList, Chat, Outputs, Map, Ideas, Definitions, Archive, Trash)
-  and what each draws; `note_list` wires the Notes list to the shell; `chat_callback` / `note_callback` turn
+  and what each draws (the Map is `MapPlace`: the Map ideas strip, `MapStrip`, above the map); `note_list` wires the Notes
+  list to the shell; `chat_callback` / `note_callback` turn
   `talk_about_notes` / `show_note` into the callbacks the components take (`chat_callback` has no caller now: the
   list no longer hosts the reading panel; it is kept, `#[allow(dead_code)]`, for a host in the editor). Was the
   There is no Ask place: the slug `ask` parses as Chat (and `Tab::from_slug("ask")` as the Chat tab), `make` as
   Outputs, so an old layout or a saved address still opens something sensible. `Shell::follow_open_note`
   (in `shell.rs`) keeps the chat's attached notes following the open note, by `shared/chat_context.rs`.
 - `app/topbar.rs` — top bar, ribbon, status bar.
-- `app/read_button.rs` — Read in the Notes list head; shows progress. Was `ReadButton`.
+- `app/read_button.rs` — Map ideas (was Read, in the Notes list head): the button in the Map place's strip; shows
+  progress, a click opens the waiting page, "Map ideas (3)" counts the folder's waiting conversations. Drawn by
+  `places::MapStrip` inside `places::MapPlace`, which wraps the map (`Graph`) for every layout (`app.rs` Simple
+  page and `render_place`). Was `ReadButton`.
 - `app/voice.rs` — call-mode toggle and read-aloud. Was `CallToggle`.
 
 ## Components (`ui/src/components/`)
@@ -59,8 +63,8 @@ Conversation and reading:
   `RailMenu`: Rename first, Open the transcript (greyed, with a reason, for a note with no conversation), Set aside
   (hint "Archive"), Move to folder, Delete, repeat actions). The conversations had about a note are child rows under
   it (`Line::Conv`, `conv_row`, `conv_menu_items`); see [[note-conversations]]. No category, rating, reading-state or
-  "what is all this about?" UI is here any more (the `action` prop, which hosts the Read button, and `unread_count` are
-  kept). Was `conversations_rail.rs`, itself `ConversationsRail.tsx`. Each note row shows two lines of its note under
+  "what is all this about?" UI is here any more, and the Read button is gone from the head (it is Map ideas, in the
+  Map place). Was `conversations_rail.rs`, itself `ConversationsRail.tsx`. Each note row shows two lines of its note under
   the name (`rail-preview`, text from `shared::notes::row_preview`: `NoteSummary.preview` less what the name already
   said) and one subtext line (`rail-sub`, parts from `row_subtext_parts`: the date, then its word count, or for a
   conversation row the ideas found). The preview span is always drawn, empty or not, at a fixed height: the
@@ -113,7 +117,9 @@ Making and asking:
   grid of books, "Create new" first).
 - `notes.rs` — the editor `NoteEditor` (the Notes place; contenteditable page, selection menu, Continue,
   **Merge changes** in the head, the right-click menu on yellow words (`AiMenu`: Accept changes, Revert
-  to my version), paragraph ids in the live page (`ensure_pids`, `block_by_pid`), and the tracked-change menu
+  to my version), paragraph ids in the live page (`ensure_pids`, `block_by_pid`), the model naming an unnamed note a
+  minute after the last edit or after opening it (`Ed::schedule_title` / `name_note`, `TITLE_QUIET_MS`, the title
+  field's placeholder follows `auto_title`; [[notes-subsystem]] "Automatic titles"), and the tracked-change menu
   `ChangeMenu` for pages that still hold one; `instruct_note` is how the chat's Edit mode puts yellow changes
   into the open note, live editor or stored body, via `apply_instructed`) and `Notes`, the
   Simple layout's page that sets the list (passed in as children) beside it. Which note shows is `Shell::open_note`.
@@ -204,7 +210,8 @@ Data and logic, no drawing (except pure text helpers).
   types, wrappers and pure logic: `Probe`, `TermProposal` → `note_titles`, `set_chat_notes` / `chat_notes`.
   `is_strong`, `quality_score` and `quality_tip` stay for the ideas' ratings (a note's rating has no UI: no
   `Metric::Quality`, no `rate_notes` wrapper). The Editor menu's commands are here too (`note_polish`, `add_note_version`, `list_note_versions`, `add_note_comment`,
-  `list_note_comments`, `delete_note_comment`, with `Polished`, `NoteVersion`, `NoteComment`), and for the chat's Edit
+  `list_note_comments`, `delete_note_comment`, with `Polished`, `NoteVersion`, `NoteComment`), `note_auto_title`,
+  `unread_count` (the Map ideas button's number), and for the chat's Edit
   mode `note_instruct`, `EditHint`, `EditRow`, `edit_rows`, `PageBlock`. The wrappers for `note_edits`,
   `note_simplify` and `note_styles` and the style rows (`StyleHint`, `StyleRole`, `StyleRow`, `style_rows`) are gone.
 - `helper.rs` — Bubik's data layer: what he knows, what an action does, how a reply is read. Prompt text in

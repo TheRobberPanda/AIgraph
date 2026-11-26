@@ -273,6 +273,7 @@ pub fn run() {
             commands::save_note,
             commands::archive_note,
             commands::rename_note,
+            commands::note_auto_title,
             commands::move_note,
             commands::delete_note,
             commands::sync_session_notes,
@@ -398,6 +399,19 @@ pub fn run() {
                 use tauri::Manager;
                 if let Ok(dir) = app.path().app_data_dir() {
                     journal::mark_stopped(&dir);
+                }
+                // Notes nothing was written in go with the window, an open one
+                // included. This is the last event, after a refused exit would
+                // have stopped it, so no note is taken from under a window that
+                // stays. The store is waited for two seconds at most: closing
+                // must not hang on this, and the next start does it again.
+                if let Some(state) = app.try_state::<commands::AppState>() {
+                    let removed = tauri::async_runtime::block_on(
+                        state.purge_empty_notes_on_exit(std::time::Duration::from_secs(2)),
+                    );
+                    if removed > 0 {
+                        tracing::info!(count = removed, "removed empty notes on exit");
+                    }
                 }
                 return;
             }

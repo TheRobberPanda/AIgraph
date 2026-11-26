@@ -31,7 +31,8 @@
 //! [`reading`] (what the notes seem to be about), [`styles`] (a look for a
 //! page), [`edits`] (changes to a page's words, to make it fit to publish),
 //! [`polish`] (one paragraph rewritten or commented on, for the Editor menu),
-//! [`rating`] (how good a note is) and [`terms`] (names for recurring ideas).
+//! [`rating`] (how good a note is), [`terms`] (names for recurring ideas) and
+//! [`title`] (a name for a note that has none).
 //! [`text`] is what they share. None of them stores anything or writes into a
 //! note; a reply is only ever shown for the person to accept, or checked and
 //! handed to the page, which keeps the original before it writes. [`versions`] is
@@ -45,6 +46,7 @@ pub mod reading;
 pub mod styles;
 pub mod terms;
 pub mod text;
+pub mod title;
 pub mod versions;
 
 use std::path::Path;
@@ -879,6 +881,34 @@ pub fn to_plain(body: &str) -> String {
         .map(|b| {
             let mut s = String::new();
             plain_nodes(&b.nodes, &mut s);
+            s.trim().to_string()
+        })
+        .filter(|s| !s.is_empty())
+        .collect();
+    blocks.join("\n\n")
+}
+
+/// [`plain_nodes`] without the model's words: what the writer wrote.
+fn plain_nodes_mine(nodes: &[Node], out: &mut String) {
+    for node in nodes {
+        match node {
+            Node::Text(s) => out.push_str(&decode(s)),
+            Node::Br => out.push('\n'),
+            Node::Mark(Mark::Ai, _) => {}
+            Node::Mark(_, children) => plain_nodes_mine(children, out),
+        }
+    }
+}
+
+/// [`to_plain`] with the yellow ink taken out: only the writer's own words.
+/// What a title is made from, so the model names the note after what the person
+/// thought and not after what it said back.
+pub fn to_plain_mine(body: &str) -> String {
+    let blocks: Vec<String> = parse(body)
+        .iter()
+        .map(|b| {
+            let mut s = String::new();
+            plain_nodes_mine(&b.nodes, &mut s);
             s.trim().to_string()
         })
         .filter(|s| !s.is_empty())
@@ -1721,6 +1751,17 @@ mod tests {
         assert_eq!(to_plain(body), "Title\n\none\ntwo & three\n\nq <x>");
         assert_eq!(to_plain(""), "");
         assert_eq!(to_plain("<p>a&nbsp;b &amp;lt;</p>"), "a b &lt;");
+    }
+
+    #[test]
+    fn the_writers_own_words_leave_out_the_models_yellow_ink() {
+        let body = "<p>mine <span class=\"ai\">the model's</span> again</p>\
+                    <p><span class=\"ai\">all the model's</span></p>\
+                    <p>a <em>kept <span class=\"ai\">nested</span></em> one</p>";
+        assert_eq!(to_plain_mine(body), "mine  again\n\na kept  one");
+        assert_eq!(to_plain(body), "mine the model's again\n\nall the model's\n\na kept nested one");
+        assert_eq!(to_plain_mine("<p><span class=\"ai\">only the model</span></p>"), "");
+        assert_eq!(to_plain_mine(""), "");
     }
 
     #[test]

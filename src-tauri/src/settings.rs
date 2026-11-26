@@ -191,6 +191,10 @@ pub struct Settings {
     /// Whether the digest also reads the talks with Bubik. Off: they are
     /// off the leash, not work, so they stay out unless asked in.
     pub digest_talks: bool,
+    /// Whether the model gives an unnamed note a title once its writer has
+    /// stopped for a minute, and keeps it up as the note grows
+    /// (`note_auto_title`). On. A title the writer typed is never touched.
+    pub auto_title: bool,
     /// How many conversations the rail's "Recently opened" section holds.
     /// 0 keeps the section out entirely. 8 by default.
     #[serde(default = "default_rail_recent")]
@@ -787,6 +791,7 @@ impl Default for Settings {
             helper: true,
             helper_asks_first: true,
             digest_talks: false,
+            auto_title: true,
             rail_recent_count: default_rail_recent(),
             current_folder: crate::store::ROOT_FOLDER,
             accent: String::new(),
@@ -958,6 +963,19 @@ mod tests {
         let dir = tmpdir("crash-notice");
         std::fs::write(Settings::path(&dir), r#"{"idle_minutes": 7}"#).unwrap();
         assert!(Settings::load(&dir).show_crash_notice);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Naming notes is on for a new install and for a settings file written
+    /// before the switch existed, and a file that turned it off stays off.
+    #[test]
+    fn automatic_titles_start_on_and_a_file_can_turn_them_off() {
+        assert!(Settings::default().auto_title);
+        let dir = tmpdir("auto-title");
+        std::fs::write(Settings::path(&dir), r#"{"idle_minutes": 7}"#).unwrap();
+        assert!(Settings::load(&dir).auto_title);
+        std::fs::write(Settings::path(&dir), r#"{"auto_title": false}"#).unwrap();
+        assert!(!Settings::load(&dir).auto_title);
         std::fs::remove_dir_all(&dir).ok();
     }
 

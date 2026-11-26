@@ -405,6 +405,13 @@ CREATE TABLE IF NOT EXISTS notes (
     -- The note's `updated_at` as it stood when the rating was made. A later
     -- `updated_at` means the note was edited since, and wants rating again.
     quality_rated_at  TEXT,
+    -- 1 when the title is the model's (`note_auto_title`, or a conversation made
+    -- into a note) or the writer has cleared it: such a note is "unnamed" and the
+    -- model may name it again. A title the writer typed is 0 and never touched.
+    title_auto        INTEGER NOT NULL DEFAULT 0,
+    -- A hash of the writer's words as they were when the model last titled this
+    -- note, so the same words are never titled twice. Null until titled.
+    titled_hash       INTEGER,
     -- Put out of the way without being thrown away.
     archived          INTEGER NOT NULL DEFAULT 0,
     created_at        TEXT NOT NULL,
@@ -1059,6 +1066,14 @@ pub fn migrate(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
     if !note_cols.is_empty() && !note_cols.iter().any(|c| c == "quality_rated_at") {
         conn.execute_batch("ALTER TABLE notes ADD COLUMN quality_rated_at TEXT;")?;
     }
+    // Whose title a note wears, and what the model last titled it from. Notes
+    // that exist already keep 0: whatever is there may have been typed.
+    if !note_cols.is_empty() && !note_cols.iter().any(|c| c == "title_auto") {
+        conn.execute_batch("ALTER TABLE notes ADD COLUMN title_auto INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    if !note_cols.is_empty() && !note_cols.iter().any(|c| c == "titled_hash") {
+        conn.execute_batch("ALTER TABLE notes ADD COLUMN titled_hash INTEGER;")?;
+    }
 
     // Every folder merge, kept for good, so one can be taken apart again
     // however long ago it was: which conversations and outputs came across.
@@ -1465,6 +1480,34 @@ mod sync_tests {
             let n: i64 = conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap();
             assert_eq!(n, 0, "{table} follows its note");
         }
+    }
+
+    #[test]
+    fn a_database_from_before_automatic_titles_gains_the_columns_and_every_title_stays_the_writers() {
+        let conn = db();
+        assert!(columns(&conn, "notes").contains(&"title_auto".to_string()));
+        assert!(columns(&conn, "notes").contains(&"titled_hash".to_string()));
+        conn.execute("INSERT INTO folders (id, name, created_at) VALUES (1, 'Root', 't')", []).ok();
+        conn.execute(
+            "INSERT INTO notes (title, body, created_at, updated_at) VALUES ('typed', '<p>x</p>', 't', 't')",
+            [],
+        )
+        .unwrap();
+        conn.execute_batch(
+            "ALTER TABLE notes DROP COLUMN title_auto; ALTER TABLE notes DROP COLUMN titled_hash;",
+        )
+        .unwrap();
+        assert!(!columns(&conn, "notes").contains(&"title_auto".to_string()));
+
+        migrate(&conn).unwrap();
+        migrate(&conn).unwrap();
+
+        let (title, auto, hash): (String, i64, Option<i64>) = conn
+            .query_row("SELECT title, title_auto, titled_hash FROM notes", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!((title.as_str(), auto, hash), ("typed", 0, None), "nothing already there is the model's");
     }
 
     #[test]

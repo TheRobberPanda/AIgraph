@@ -92,6 +92,14 @@ const EDITED_KEEP: i64 = 50;
 /// (`notes::polish::MAX_COMMENT_CHARS`); this is only a bound.
 const MAX_COMMENT_CHARS: usize = 1_000;
 
+/// What `title_candidate` found worth naming: the writer's words, and the number
+/// they are remembered by so that the same words are never named twice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TitleCandidate {
+    pub words: String,
+    pub hash: i64,
+}
+
 /// A note read for a model: its plain text, and the `updated_at` that text was
 /// current at, so a rating made from it can say what it was made from.
 #[derive(Debug, Clone)]
@@ -497,10 +505,10 @@ impl Store {
             )));
         }
         let title = clean_title(title);
-        let (old_title, old_body): (String, String) = self
+        let (old_title, old_body, old_auto): (String, String, i64) = self
             .conn
-            .query_row("SELECT title, body FROM notes WHERE id = ?1", [id], |r| {
-                Ok((r.get(0)?, r.get(1)?))
+            .query_row("SELECT title, body, title_auto FROM notes WHERE id = ?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })
             .optional()?
             .ok_or_else(|| missing(id))?;
@@ -509,12 +517,21 @@ impl Store {
         // a save that changed nothing still changes nothing.
         let body = notes::assign_pids_from(body, &old_body, notes::new_pid);
         if old_title != title || old_body != body {
+            // The editor sends the title with every save. One that differs from
+            // the stored one is the writer's doing (typed, or cleared: a note
+            // with no title is the model's to name again, even from the words it
+            // named it from); one that is the same leaves whose title it is as
+            // it was.
+            let cleared = old_title != title && title.trim().is_empty();
+            let auto = if old_title != title { i64::from(cleared) } else { old_auto };
             // One transaction, so that a paragraph's new stage and the page that
             // holds it are written together or not at all.
             let tx = self.conn.transaction()?;
             tx.execute(
-                "UPDATE notes SET title = ?2, body = ?3, updated_at = ?4 WHERE id = ?1",
-                params![id, title, body, Utc::now().to_rfc3339()],
+                "UPDATE notes SET title = ?2, body = ?3, updated_at = ?4, title_auto = ?5,
+                                  titled_hash = CASE WHEN ?6 THEN NULL ELSE titled_hash END
+                 WHERE id = ?1",
+                params![id, title, body, Utc::now().to_rfc3339(), auto, cleared],
             )?;
             if old_body != body {
                 let edited = notes::versions::edited_paragraphs(&old_body, &body);
@@ -542,9 +559,14 @@ impl Store {
         notes_dir: Option<&Path>,
     ) -> Result<NoteSummary> {
         let title = clean_title(title.trim());
+        // The writer's own name, unless they cleared it: then it is the model's
+        // to give again, even from the words it named the note from before.
+        let cleared = title.is_empty();
         let changed = self.conn.execute(
-            "UPDATE notes SET title = ?2, updated_at = ?3 WHERE id = ?1",
-            params![id, title, Utc::now().to_rfc3339()],
+            "UPDATE notes SET title = ?2, updated_at = ?3, title_auto = ?4,
+                              titled_hash = CASE WHEN ?4 THEN NULL ELSE titled_hash END
+             WHERE id = ?1",
+            params![id, title, Utc::now().to_rfc3339(), i64::from(cleared)],
         )?;
         if changed == 0 {
             return Err(missing(id));
@@ -755,6 +777,109 @@ impl Store {
         Ok(())
     }
 
+    /// Delete every note that nothing was ever put into, for good, and say how
+    /// many went. Run when the app closes and once when it starts.
+    ///
+    /// A note is empty when its title is blank, its body has no words in it (the
+    /// model's or the writer's), no conversation was had about it or made it, and
+    /// it has no versions or comments. A title with no body is not empty: the
+    /// title is something. Folder and archive state do not matter. There is no
+    /// bin entry, because there is nothing to bring back, and the markdown copies
+    /// go with the rows. One transaction.
+    pub fn purge_empty_notes(&mut self, notes_dir: Option<&Path>) -> Result<usize> {
+        let empty: Vec<i64> = {
+            let mut stmt = self.conn.prepare_cached(
+                "SELECT n.id, n.title, n.body FROM notes n
+                 WHERE n.source_session_id IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM session_notes s WHERE s.note_id = n.id)
+                   AND NOT EXISTS (SELECT 1 FROM note_comments c WHERE c.note_id = n.id)
+                   AND NOT EXISTS (SELECT 1 FROM note_versions v WHERE v.note_id = n.id)",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+            })?;
+            let mut ids = Vec::new();
+            for row in rows {
+                let (id, title, body) = row?;
+                if title.trim().is_empty() && notes::to_plain(&body).trim().is_empty() {
+                    ids.push(id);
+                }
+            }
+            ids
+        };
+        if empty.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.conn.transaction()?;
+        for id in &empty {
+            tx.execute("DELETE FROM notes WHERE id = ?1", [id])?;
+        }
+        tx.commit()?;
+        if let Some(dir) = notes_dir {
+            for id in &empty {
+                notes::remove_mirror(dir, *id);
+            }
+        }
+        Ok(empty.len())
+    }
+
+    /// What the model needs to name a note, or `None` when it should not be asked:
+    /// the note has a name of the writer's (a title they typed), fewer than
+    /// [`notes::title::MIN_WORDS`] words of their own, or the same words as when
+    /// it was last named. Only the writer's words count; the model's yellow ink is
+    /// left out.
+    pub fn title_candidate(&self, id: i64) -> Result<Option<TitleCandidate>> {
+        let (title, auto, body, titled): (String, i64, String, Option<i64>) = self
+            .conn
+            .query_row(
+                "SELECT title, title_auto, body, titled_hash FROM notes WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?
+            .ok_or_else(|| missing(id))?;
+        if !title.trim().is_empty() && auto == 0 {
+            return Ok(None);
+        }
+        let words = notes::to_plain_mine(&body);
+        Ok(notes::title::worth_titling(&words, titled).map(|hash| TitleCandidate { words, hash }))
+    }
+
+    /// Give a note the title the model made for it, if it is still unnamed: one
+    /// the writer has named since the request went out is left as they named it,
+    /// and so is a note already titled from these same words. `hash` is that of
+    /// the words the title was made from. Says whether the title was written.
+    ///
+    /// Not an edit of the note, so it does not move in the list. The markdown copy
+    /// is rewritten, since the title is its first line.
+    pub fn set_auto_title(
+        &mut self,
+        id: i64,
+        title: &str,
+        hash: i64,
+        notes_dir: Option<&Path>,
+    ) -> Result<bool> {
+        let title = clean_title(title.trim());
+        if title.is_empty() {
+            return Ok(false);
+        }
+        let changed = self.conn.execute(
+            "UPDATE notes SET title = ?2, title_auto = 1, titled_hash = ?3
+             WHERE id = ?1 AND (trim(title) = '' OR title_auto = 1)
+               AND titled_hash IS NOT ?3",
+            params![id, title, hash],
+        )?;
+        if changed == 0 {
+            return Ok(false);
+        }
+        if let Some(dir) = notes_dir {
+            let body: String =
+                self.conn.query_row("SELECT body FROM notes WHERE id = ?1", [id], |r| r.get(0))?;
+            notes::write_mirror(dir, id, &title, &body);
+        }
+        Ok(true)
+    }
+
     /// Give every finished conversation that has none a note of its own, and say
     /// how many were made.
     ///
@@ -820,10 +945,13 @@ impl Store {
             let now = Utc::now().to_rfc3339();
             let started = if s.started_at.trim().is_empty() { now.clone() } else { s.started_at };
             let ended = s.ended_at.filter(|e| !e.trim().is_empty()).unwrap_or(now);
+            // `title_auto`: the title came from the conversation's own, which the
+            // model wrote, so the note counts as unnamed until the writer names it.
             let inserted = tx.execute(
                 "INSERT OR IGNORE INTO notes
-                   (folder_id, title, body, source_session_id, archived, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                   (folder_id, title, body, source_session_id, archived, created_at, updated_at,
+                    title_auto)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)",
                 params![s.folder, title, body, s.id, s.archived as i64, started, ended],
             )?;
             if inserted > 0 {
@@ -2523,5 +2651,243 @@ mod tests {
         // A change moves it, as it always did.
         save_second(&mut store, id, "<p>Theirs.</p>");
         assert_ne!(store.get_note(id).unwrap().updated_at, OLD);
+    }
+
+    // ── empty notes ─────────────────────────────────────────────────────────
+
+    fn note_count(store: &Store) -> i64 {
+        store.conn.query_row("SELECT COUNT(*) FROM notes", [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn a_note_with_nothing_in_it_is_deleted_for_good_and_its_copy_goes_with_it() {
+        let dir = temp("notes-purge");
+        let mut store = Store::open_in_memory().unwrap();
+        let bare = store.create_note(None).unwrap().id;
+        let blank = plain_note(&mut store, "  \t ", "<p><br></p><p>&nbsp;</p>");
+        // Folder and archive state do not matter.
+        let folder = store.create_folder("Elsewhere").unwrap();
+        let aside = store.create_note(Some(folder)).unwrap().id;
+        store.archive_note(aside, true).unwrap();
+        for id in [bare, blank, aside] {
+            notes::write_mirror(&dir, id, "", "");
+            assert!(dir.join(format!("{id}.md")).exists());
+        }
+        let kept = plain_note(&mut store, "Kept", "<p>words</p>");
+        notes::write_mirror(&dir, kept, "Kept", "<p>words</p>");
+
+        assert_eq!(store.purge_empty_notes(Some(&dir)).unwrap(), 3);
+        assert_eq!(note_count(&store), 1);
+        assert_eq!(store.get_note(kept).unwrap().title, "Kept");
+        for id in [bare, blank, aside] {
+            assert!(!dir.join(format!("{id}.md")).exists(), "copy of {id} removed");
+        }
+        assert!(dir.join(format!("{kept}.md")).exists());
+        let in_the_bin: i64 =
+            store.conn.query_row("SELECT COUNT(*) FROM trash", [], |r| r.get(0)).unwrap();
+        assert_eq!(in_the_bin, 0, "there is nothing to restore, so no bin entry");
+
+        assert_eq!(store.purge_empty_notes(Some(&dir)).unwrap(), 0, "a second run has nothing to do");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_title_or_any_words_keep_a_note() {
+        let mut store = Store::open_in_memory().unwrap();
+        let titled = plain_note(&mut store, "Only a title", "");
+        let worded = plain_note(&mut store, "", "<p>one word</p>");
+        // The model's words are words.
+        let inked = plain_note(&mut store, "", "<p><span class=\"ai\">model</span></p>");
+        assert_eq!(store.purge_empty_notes(None).unwrap(), 0);
+        for id in [titled, worded, inked] {
+            assert!(store.get_note(id).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_conversation_a_version_or_a_comment_keep_an_empty_note() {
+        let mut store = Store::open_in_memory().unwrap();
+        // The note a conversation became.
+        let made = conversation_note(&mut store, 1, "");
+        store
+            .conn
+            .execute("UPDATE notes SET title = '', body = '' WHERE id = ?1", [made])
+            .unwrap();
+        // A conversation was had about this one.
+        let talked = store.create_note(None).unwrap().id;
+        file(
+            &store,
+            2,
+            "About it",
+            "2024-01-01T00:00:00+00:00",
+            Some("2024-01-01T01:00:00+00:00"),
+            &[("user", "hi")],
+        );
+        store
+            .conn
+            .execute("INSERT INTO session_notes (session_id, note_id) VALUES (2, ?1)", [talked])
+            .unwrap();
+        let versioned = store.create_note(None).unwrap().id;
+        store.add_note_version(versioned, "abc123", "original", "x").unwrap();
+        let commented = store.create_note(None).unwrap().id;
+        store.add_note_comment(commented, "abc123", "Unclear.").unwrap();
+        let bare = store.create_note(None).unwrap().id;
+
+        assert_eq!(store.purge_empty_notes(None).unwrap(), 1);
+        for id in [made, talked, versioned, commented] {
+            assert!(store.get_note(id).is_ok(), "{id} kept");
+        }
+        assert!(store.get_note(bare).is_err());
+    }
+
+    // ── titles ──────────────────────────────────────────────────────────────
+
+    const SEVEN: &str = "<p>one two three four five six seven</p>";
+
+    fn auto_of(store: &Store, id: i64) -> (i64, Option<i64>) {
+        store
+            .conn
+            .query_row("SELECT title_auto, titled_hash FROM notes WHERE id = ?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn a_title_the_writer_typed_is_theirs_and_is_never_offered_for_naming() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = plain_note(&mut store, "Mine", SEVEN);
+        assert_eq!(auto_of(&store, id).0, 0);
+        assert_eq!(store.title_candidate(id).unwrap(), None);
+        assert!(!store.set_auto_title(id, "Not mine", 7, None).unwrap());
+        assert_eq!(store.get_note(id).unwrap().title, "Mine");
+        // A save that sends the same title back says nothing new about whose it is.
+        store.save_note(id, "Mine", "<p>one two three four five six seven eight</p>", None).unwrap();
+        assert_eq!(auto_of(&store, id).0, 0);
+        assert!(store.title_candidate(99_999).is_err());
+    }
+
+    #[test]
+    fn the_models_title_is_marked_so_and_remembers_the_words_it_came_from() {
+        let dir = temp("notes-autotitle");
+        let mut store = Store::open_in_memory().unwrap();
+        let id = plain_note(&mut store, "", SEVEN);
+        set_updated(&store, id, OLD);
+        let job = store.title_candidate(id).unwrap().expect("unnamed and long enough");
+        assert_eq!(job.words, "one two three four five six seven");
+
+        assert!(store.set_auto_title(id, "  Counting to seven ", job.hash, Some(&dir)).unwrap());
+        let n = store.get_note(id).unwrap();
+        assert_eq!(n.title, "Counting to seven");
+        assert_eq!(n.updated_at, OLD, "a name is not an edit, so the note stays where it was");
+        assert_eq!(auto_of(&store, id), (1, Some(job.hash)));
+        let md = std::fs::read_to_string(dir.join(format!("{id}.md"))).unwrap();
+        assert!(md.starts_with("# Counting to seven\n"));
+        std::fs::remove_dir_all(&dir).ok();
+
+        // Still the model's, so still unnamed: but never the same words twice.
+        assert_eq!(store.title_candidate(id).unwrap(), None);
+        // Grown, it is offered again, and the new title replaces the old.
+        store
+            .save_note(
+                id,
+                "Counting to seven",
+                "<p>one two three four five six seven eight nine</p>",
+                None,
+            )
+            .unwrap();
+        assert_eq!(auto_of(&store, id).0, 1, "saving the title back unchanged does not make it theirs");
+        let again = store.title_candidate(id).unwrap().expect("the words changed");
+        assert_ne!(again.hash, job.hash);
+        assert!(store.set_auto_title(id, "Counting to nine", again.hash, None).unwrap());
+        assert_eq!(store.get_note(id).unwrap().title, "Counting to nine");
+    }
+
+    #[test]
+    fn a_title_that_arrives_after_the_writer_named_the_note_is_dropped() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = plain_note(&mut store, "", SEVEN);
+        let job = store.title_candidate(id).unwrap().unwrap();
+        // The model was thinking; the writer typed a title meanwhile.
+        store.save_note(id, "Typed", SEVEN, None).unwrap();
+        assert!(!store.set_auto_title(id, "Too late", job.hash, None).unwrap());
+        assert_eq!(store.get_note(id).unwrap().title, "Typed");
+        assert_eq!(auto_of(&store, id), (0, None));
+        // The same through the list's rename.
+        let other = plain_note(&mut store, "", SEVEN);
+        let job = store.title_candidate(other).unwrap().unwrap();
+        store.rename_note(other, "Renamed", None).unwrap();
+        assert!(!store.set_auto_title(other, "Too late", job.hash, None).unwrap());
+        assert_eq!(store.get_note(other).unwrap().title, "Renamed");
+    }
+
+    #[test]
+    fn two_answers_for_the_same_words_write_one_title() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = plain_note(&mut store, "", SEVEN);
+        let job = store.title_candidate(id).unwrap().unwrap();
+        assert!(store.set_auto_title(id, "First", job.hash, None).unwrap());
+        assert!(!store.set_auto_title(id, "Second", job.hash, None).unwrap());
+        assert_eq!(store.get_note(id).unwrap().title, "First");
+        assert!(!store.set_auto_title(id, "  ", job.hash + 1, None).unwrap(), "a blank is no title");
+    }
+
+    #[test]
+    fn a_note_with_fewer_than_six_words_of_the_writers_own_is_not_offered() {
+        let mut store = Store::open_in_memory().unwrap();
+        let few = plain_note(&mut store, "", "<p>one two three four five</p>");
+        assert_eq!(store.title_candidate(few).unwrap(), None);
+        // The model's ink does not count towards the six, and is not shown to it.
+        let inked = plain_note(
+            &mut store,
+            "",
+            "<p>one two three <span class=\"ai\">four five six seven eight nine</span></p>",
+        );
+        assert_eq!(store.title_candidate(inked).unwrap(), None);
+        let mixed = plain_note(
+            &mut store,
+            "",
+            "<p>one two three four five six <span class=\"ai\">and the model said more</span></p>",
+        );
+        assert_eq!(
+            store.title_candidate(mixed).unwrap().unwrap().words,
+            "one two three four five six"
+        );
+        let bare = store.create_note(None).unwrap().id;
+        assert_eq!(store.title_candidate(bare).unwrap(), None);
+    }
+
+    #[test]
+    fn clearing_the_title_makes_the_note_unnamed_again_even_for_the_same_words() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = plain_note(&mut store, "", SEVEN);
+        let job = store.title_candidate(id).unwrap().unwrap();
+        store.set_auto_title(id, "Counting", job.hash, None).unwrap();
+        assert_eq!(store.title_candidate(id).unwrap(), None);
+
+        // From the title field.
+        store.save_note(id, "My own", SEVEN, None).unwrap();
+        assert_eq!(auto_of(&store, id).0, 0);
+        assert_eq!(store.title_candidate(id).unwrap(), None);
+        store.save_note(id, "", SEVEN, None).unwrap();
+        assert_eq!(auto_of(&store, id), (1, None));
+        assert_eq!(store.title_candidate(id).unwrap().unwrap().hash, job.hash);
+
+        // From the list.
+        store.set_auto_title(id, "Counting", job.hash, None).unwrap();
+        store.rename_note(id, "Named", None).unwrap();
+        assert_eq!(auto_of(&store, id), (0, Some(job.hash)));
+        store.rename_note(id, "   ", None).unwrap();
+        assert_eq!(auto_of(&store, id), (1, None));
+        assert!(store.title_candidate(id).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_conversation_made_into_a_note_is_unnamed_and_the_writers_notes_are_not() {
+        let mut store = Store::open_in_memory().unwrap();
+        let talk = conversation_note(&mut store, 1, "Talk");
+        let mine = plain_note(&mut store, "Mine", "<p>x</p>");
+        assert_eq!(auto_of(&store, talk), (1, None), "its title came from the model");
+        assert_eq!(auto_of(&store, mine), (0, None));
     }
 }

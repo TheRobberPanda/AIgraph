@@ -49,6 +49,9 @@ Fields by area (grep the field name in `settings.rs` for the type and default):
   see the field doc).
 - **Chat:** `recall` (default `true`; see [[invariants]]), `reasoning`, `reasoning_auto`, `chat_stance`,
   `answer_styles`, `helper`, `helper_asks_first`, `digest_talks`.
+- **Notes:** `auto_title` (default `true`; the model names an unnamed note after a minute of quiet,
+  `note_auto_title`; turned on and off by "Name notes automatically" in Settings, Conversation, Notes; the
+  empty title's placeholder follows it). See [[notes-subsystem]] "Automatic titles".
 - **Presets:** `presets` (Make instructions, `Preset` with `format`), `ask_presets`.
 - **Voice:** `call_mode`, `voice`, `voice_id`, `call_silence_seconds`, `mic_timeout_seconds`.
 - **Map:** `map_spread`, `map_family_repulsion`, `map_lock_nodes`, `advanced_swap`, `learning_mode`,

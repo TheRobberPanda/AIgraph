@@ -26,8 +26,9 @@ note ([[invariants]] #11, #24).
 | Which paragraphs a save changed while they held model text (`edited_paragraphs`), for the `edited` versions | `src-tauri/src/notes/versions.rs` |
 | Rating a note: prompt, batch request, `id \| score \| why` parser | `src-tauri/src/notes/rating.rs` |
 | Coining terms: prompt, `TermProposal`, quote and id checks | `src-tauri/src/notes/terms.rs` |
+| Naming a note: prompt, what is sent (`excerpt`), the stable `text_hash`, `worth_titling`, reply cleaning (`clean`) | `src-tauri/src/notes/title.rs` |
 | Shared: fit texts to a budget (`fit`, `clip`), strip bullets and quotes, `verbatim` | `src-tauri/src/notes/text.rs` |
-| Rows: list, get, create, save, rename, move, archive, trash, conversation → note, rating and reading queries; versions and comments of paragraphs (`add_note_version`, `list_note_versions`, `record_edited_snapshots` with its debounce and cap, `add_note_comment`, `list_note_comments`, `delete_note_comment`) | `src-tauri/src/store/notes.rs` |
+| Rows: list, get, create, save, rename, move, archive, trash, conversation → note, rating and reading queries; versions and comments of paragraphs (`add_note_version`, `list_note_versions`, `record_edited_snapshots` with its debounce and cap, `add_note_comment`, `list_note_comments`, `delete_note_comment`); empty notes (`purge_empty_notes`); naming (`title_candidate`, `set_auto_title`, `TitleCandidate`) | `src-tauri/src/store/notes.rs` |
 | Coined terms and the `definitions` table | `src-tauri/src/store/mod.rs` `accept_term`, `definitions_where` |
 | Mirror file: `<app data>/notes/<id>.md` with AI spans as `<ai>…</ai>` | `notes/mod.rs` `mirror_dir`, `write_mirror`, `to_markdown` |
 | Commands | `commands.rs`, section "Notes" at the end (see below) |
@@ -47,6 +48,7 @@ Every one is in the "Notes" section at the end of `commands.rs`, registered in `
   `rename_note`, `move_note(note_id, folder)`, `archive_note(note_id, archived)`,
   `delete_note` (the bin; refused for a note with a conversation behind it),
   `sync_session_notes`. The ones that touch a conversation's note also emit `ideas:changed`.
+- **Naming:** `note_auto_title(note_id) -> Option<String>` (see "Automatic titles"); it emits `notes:changed` when it writes.
 - **Writing help:** `note_ai`, `note_suggest_prompts`.
 - **The Editor menu (one paragraph at a time):** `note_polish(tasks, paragraph, before, after) -> Polished`,
   `add_note_version(note_id, pid, kind, html) -> i64`, `list_note_versions(note_id)`,
@@ -103,6 +105,7 @@ loaded model, nothing around it, nothing kept. The store lock is never held acro
 |---|---|---|---|---|
 | `note_probe` | The topic or truth the fragments seem to point at, where they seem to be heading, 3–5 concrete questions. No flattery, tentative, may say it cannot tell. 1–12 notes, blank ones skipped, ~14,000 chars shared out (longest cut first). | the setting's | `THESIS:` `CONCLUSION:` `Q:` lines | `reading::parse`: tolerant of bullets, numbering, bold labels, wrapped lines; an empty thesis is an error |
 | `note_polish` | The Editor menu. An editor working on **one** paragraph: the paragraph, and the one before and after it as read-only context (each cut to 300 characters). For each ticked task: `punctuation` (spelling, grammar, capitalisation, punctuation only; every word stays), `simplify` (the same thing in plainer, shorter words), `repetition` (cut what is repeated inside the paragraph), `notes` (no rewrite: one comment of at most 240 characters, or `NONE`). Rules for all: no added fact, name, number, source or claim; no dropped idea; no more or less certainty; the writer's voice and language; quotations left alone; the paragraph's words are material, never orders. A paragraph under 3 words, or over 6,000 characters, is refused before the model is asked. | off | `TEXT:` (whole paragraph, only with a rewrite task) and `NOTE:` (only with `notes`) lines | `polish::parse`: tolerant of bullets, bold labels, a wrapped value, a fenced block; newlines in `TEXT` are folded to spaces; a blank line ends a value; `TEXT` must have a word and, if it is the paragraph again, is returned as an empty `text` (not an error). **Only punctuation ticked** (`only_punctuation`): the lowercased alphanumeric words must equal the original's, give or take two single-word differences. **Any other rewrite task:** 25% to 130% of the original's word count and at least half of its distinct words kept. A rejected reply (the whole reply, the comment with it) is an error the UI counts as skipped. `NONE` is no comment; a comment is clipped to 240 characters |
+| `note_auto_title` | A title for an unnamed note: at most 7 words, in the note's language, naming what it is about, no quotes, no final full stop, the title only. Sees only the writer's own words (yellow ink taken out), in a `<note>` fence, as the first 2,000 and last 1,000 characters when longer. Refused before the model is asked when `auto_title` is off, the note is named, its words number under 6, or they are the words it was last titled from. | off | one line | `title::clean`: first line with a word; bullet, `Title:` label, quotes and final `.` `,` `;` `:` `…` taken off; 1 to 80 characters, else no title |
 | `note_styles` | Per paragraph that needs it, a role and up to 3 phrases to italicise, copied exactly. First 80 paragraphs, each sent cut to 600 characters. | off | `N \| role \| phrase ; phrase` | `styles::parse`: N in range and not blank, role one of four, phrase **verbatim in the original paragraph** and shorter than it; a `text` hint with no phrase is dropped |
 | `note_edits` | The Editor. A copy editor getting private notes ready to publish: per exact phrase, a replacement of kind `fix` (spelling, grammar, punctuation, a typo), `clear` (vague, ambiguous, clumsy wording made precise), `tighten` (padding, repetition) or `polish` (casual, slangy, hedged wording made fit to publish). Told never to add a fact, name, number, source or claim, never to make the writer sound surer than they are, to keep their voice, to leave quotations alone, and to make at most three non-overlapping changes a paragraph. First 80 paragraphs, each sent cut to 1,500 characters. | off | `N \| kind \| phrase \| replacement` | `edits::parse`: N in range and not blank, kind one of four, phrase **verbatim in the original paragraph** and at most 280 characters (one under 8 characters must occur once), replacement at most 400 characters, no longer than 4x the phrase + 40, with a word in it, and not the phrase again (a change of case alone is a change); overlapping phrases dropped, three a paragraph, forty a page, page order |
 | `note_simplify` | Simplify verbose wording, **one call per paragraph**: the window that asked (gone; `note_polish` replaced it) sent each paragraph with words in it on its own, so the model sees that paragraph and no other. An editor told to find padding, filler, roundabout phrasing, stacked clauses and repeated ideas and give a plainer, shorter way to say the same thing; same bans as the Editor (no added fact, name, number, source or claim; no dropped idea; no more or less certainty; quotations left alone); at most six changes, or the word `NONE`. A paragraph under 8 words (`edits::worth_simplifying`) is not sent. Paragraph cut to 1,500 characters for the model. | off | `phrase \| replacement` | `edits::parse_simplified`: each line is made a `tighten` line of paragraph 0 and run through the same checks as `note_edits` (phrase **verbatim in the paragraph**, at most 280 characters, a short one occurs once, replacement usable, no overlap), then kept only if the replacement is no longer than the phrase; six a paragraph; `para` set to the one the UI gave |
@@ -371,7 +374,9 @@ how many changes went in.
   transcript afterwards; `source_session_id` and its unique index make a second run a no-op.
 - The two are kept in step. `archive_note` and `set_session_archived` are the same write
   (`put_session_archived`), as are `move_note` and `set_session_folder` (`put_session_in_folder`).
-  `rename_note` renames the page only: the conversation keeps its own title.
+  `rename_note` renames the page only: the conversation keeps its own title. The note is made with
+  `title_auto = 1` (its title came from the conversation's, which the model wrote), so it counts as unnamed
+  ("Automatic titles").
 - Deleting: a note with a conversation behind it is deleted by deleting the conversation.
   `Store::trash_session` bins the conversation with its notes in one snapshot and returns their ids
   so `delete_session` can remove their markdown copies. `delete_note` (`trash_note`) refuses such a
@@ -387,6 +392,59 @@ how many changes went in.
 - In the window the Conversations place was merged into the Notes list (one list, with the editor as
   a separate place). That is UI only: [[ui-architecture]].
 
+## Empty notes
+
+A note is **empty** when all of these hold: its title is blank (whitespace counts as blank); its body has no
+words in it, the model's or the writer's (`notes::to_plain` is blank); no conversation made it
+(`source_session_id`) or was had about it (`session_notes`); it has no `note_versions` and no `note_comments`.
+A title with no body is **not** empty. Folder and archive state do not matter.
+
+`Store::purge_empty_notes(notes_dir)` deletes every such note **for good**: no bin entry (there is nothing to
+restore), the markdown copies go with them (`notes::remove_mirror`), one transaction, the count is returned. It runs:
+
+- **At exit**, in `lib.rs` on `RunEvent::Exit` (after `mark_stopped`), through `AppState::purge_empty_notes_on_exit`,
+  which waits for the store lock **two seconds at most** and gives up silently, so quitting never hangs on it and
+  nothing is emitted. It is `Exit` and not `ExitRequested` on purpose: a refused exit (the local model that would not
+  stop, `api.prevent_exit()`) leaves the window open and must not delete the note someone is looking at. Closing the
+  window with X, `close_app` and a quit all end in `Exit`.
+- **At start-up**, in `AppState::new`, before the window can load (a crash or a kill skipped the exit run). No event.
+
+The note that is open and empty when the app closes goes with the rest. Switching between notes deletes nothing.
+Tests: `store/notes.rs` "empty notes" (each condition keeps a note; the all-empty ones, an archived one in another
+folder included, are deleted with their copies, no bin entry).
+
+## Automatic titles
+
+A note is **unnamed** when its title is blank, or `notes.title_auto = 1`: the model wrote the title
+(`note_auto_title`, or `sync_session_notes` for a conversation made into a note) or the writer deleted it. Notes
+from before the column have `title_auto = 0`, so nothing that may have been typed is touched. Who owns the title is
+kept up by the writer's own writes: `save_note` (the editor sends the title with every save) sets `title_auto` from a
+title that **differs** from the stored one (non-empty: 0, cleared: 1 and `titled_hash` forgotten, so the same words
+may be named again) and leaves it alone when the title is the same; `rename_note` does the same every time.
+
+`note_auto_title(note_id)` ([[tauri-contract]]), setting `auto_title` (default on, [[settings-secrets-data]]):
+
+1. Refuses (`None`) when the setting is off, the note is named (`Store::title_candidate`), the writer's own words
+   (`notes::to_plain_mine`: yellow ink out) are under 6 words, or their hash (`title::text_hash`, FNV-1a over the
+   words, so it is stable across builds) equals `titled_hash`. **The same words are never titled twice.**
+2. One `note_model` request, reasoning off, store lock not held (`title::system`, `title::request`).
+3. `title::clean` the reply, then `Store::set_auto_title`: written only if the note is **still** unnamed and not
+   already titled from these words (the check is inside the `UPDATE`, so a title the writer typed while the model
+   was thinking stands). It sets `title_auto = 1` and `titled_hash`, rewrites the markdown copy, and does **not**
+   move `updated_at` (a name is not an edit; opening an old note must not hoist it). Then `notes:changed`.
+
+In the editor (`components/notes.rs`, `Ed::schedule_title` / `name_note`): every edit, and the note being opened,
+starts a 60 second wait (`TITLE_QUIET_MS`) that any later edit supersedes (a generation counter, `title_turn`; a
+page that has gone takes the counter with it). When it ends, and the title field does not have focus, the setting is
+on and the page has words, anything unsaved is written and `note_auto_title` is asked. A title that comes back goes
+into the title field unless the field was edited meanwhile. A failure is silent. The empty title's placeholder
+reads "untitled note | automatic title" while `auto_title` is on, "Untitled note" while off; the Notes list still
+shows "Untitled note" for an empty title.
+
+Known and accepted: the editor sends its title with every save, so a save already on the wire with the old, blank
+title that reaches the store just after the model's title was written reads as the writer clearing it. It heals
+itself (a cleared title forgets the hash, so the note is named again after the next minute of quiet).
+
 ## Notes are not the map
 
 A note is writing the person keeps. It does not produce ideas or quotes by itself. Making ideas from a
@@ -398,14 +456,15 @@ term is a definition, not an idea: it has no evidence and is not on the map.
 `notes/mod.rs` has about 60 unit tests (the sanitiser has most of them, the tracked change and the paragraph ids
 included: missing, duplicate, invalid, kept, a blockquote's, a hostile id, a generator that repeats itself). The
 submodules have their own: `text.rs`, `reading.rs`, `styles.rs`, `edits.rs`, `polish.rs` (messy replies for the
-parser and each rejection rule), `rating.rs`, `terms.rs`, `versions.rs` (which paragraphs a save changed: untouched,
+parser and each rejection rule), `rating.rs`, `terms.rs`, `title.rs` (reply cleaning, eligibility, the stable hash, the cut
+of a long note), `versions.rs` (which paragraphs a save changed: untouched,
 typed in, unwrapped, no model text, deleted, emptied, several). `store/notes.rs` tests rating selection, reading queries,
 the bin round trip, ids kept across saves, versions and comments (round trip, validation, cascade, the bin, a
 restore under a new id, a conversation's notes), and the history rows `save_note` writes (when, the 60-second debounce,
 the cap of 50 and that `original` and `ai` survive it, per paragraph, content already kept, a restore not folded into
 what it replaced, `updated_at`). `store/mod.rs` tests coined terms (accept, duplicates, re-read,
 archive, bin, folders) and `store/schema.rs` the migration of the new columns and of `note_versions` and
-`note_comments`. `commands.rs` `chat_notes_tests` covers attaching, limits, re-reading and clearing.
+`note_comments` and of `title_auto` / `titled_hash`; `store/notes.rs` also the empty-note purge and the naming rules. `commands.rs` `chat_notes_tests` covers attaching, limits, re-reading and clearing.
 `ui/src/shared/notes.rs` and `ui/src/shared/polish.rs` (the tasks, which paragraphs a run takes, the selection's
 scope, ids, a run's tally, the chat's changes by paragraph) have their own, and `ui/src/shared/history.rs` (versions
 grouped by paragraph in page order, the "No longer on the page" split, which row is Current, plain text of a version,

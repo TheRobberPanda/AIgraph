@@ -48,7 +48,7 @@ Grep for the name before relying on it; some names are passed through variables.
 | `session:annotation` | annotation for a session | `commands.rs` |
 | `settings:changed` | the settings | `commands.rs` |
 | `model:changed` | selected kind, label, model | `commands.rs` |
-| `notes:changed` | none | emitted by every command that changes a note or the note list: `create_note`, `save_note`, `rename_note`, `move_note`, `archive_note`, `delete_note`, `delete_session` (when it binned notes), `restore_trash_item`, `move_session`, `set_session_archived` (a conversation and its note move together), `sync_notes`, `rate_note`, `rate_notes` (once, at the end, only if any were rated). UI constant `NOTES_CHANGED` in `ui/src/shared/notes.rs` |
+| `notes:changed` | none | emitted by every command that changes a note or the note list: `create_note`, `save_note`, `rename_note`, `move_note`, `archive_note`, `delete_note`, `note_auto_title` (only when it wrote a title), `delete_session` (when it binned notes), `restore_trash_item`, `move_session`, `set_session_archived` (a conversation and its note move together), `sync_notes`, `rate_note`, `rate_notes` (once, at the end, only if any were rated). UI constant `NOTES_CHANGED` in `ui/src/shared/notes.rs` |
 | `speech:download`, `speech:ready` | download progress; model ready | `commands.rs` |
 | `dictation:phrase`, `dictation:speaking`, `dictation:error` | dictation state | UI: grep `dictation:phrase` |
 | `intake:progress` | import progress | UI: grep `intake:progress` |
@@ -87,6 +87,8 @@ to look. Argument names are in the Rust signature in `commands.rs`.
   `delete_category`, `reset_default_categories`, `suggest_category_meta`, `rename_tag`.
 - **Notes:** `list_notes`, `get_note`, `create_note`, `save_note`, `rename_note`, `move_note`,
   `archive_note`, `delete_note`, `sync_session_notes`, `note_ai`, `note_suggest_prompts` ([[notes-subsystem]]).
+  **Naming a note:** `note_auto_title(noteId) -> string | null` (null: not asked, nothing usable; emits `notes:changed`
+  when it writes a title; wrapper `note_auto_title` in `ui/src/shared/notes.rs`).
   **The Editor menu:** `note_polish`, `add_note_version`, `list_note_versions`, `add_note_comment`,
   `list_note_comments`, `delete_note_comment`.
 - **Reading the notebook (the model reads notes, the person decides):** `note_probe`, `note_styles`,

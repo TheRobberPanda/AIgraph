@@ -42,7 +42,7 @@ exist precisely so that nothing is lost.
 Columns added by `migrate` after the first release, each probed with `pragma_table_info` and added
 with `ALTER TABLE … ADD COLUMN` (and also in `SCHEMA` for new databases, where the table lives
 there): `sessions.category`, `subtags`, `category_locked`; `definitions.edited`, `binned_at`, `origin`
-(`'said'`), `note_ids` (`''`), `folder_id`; `notes.quality_rated_at`. `ideas.kind` (`'extracted'`), `made_by` (`'model'`), `folder_id`, `quality`, `quality_why` (`''`),
+(`'said'`), `note_ids` (`''`), `folder_id`; `notes.quality_rated_at`, `notes.title_auto` (`0`), `notes.titled_hash` (null). `ideas.kind` (`'extracted'`), `made_by` (`'model'`), `folder_id`, `quality`, `quality_why` (`''`),
 `quality_rated_at`, and the table `idea_links` with its index (see Idea hierarchy below). `notes` is created by `SCHEMA`
 only, so `migrate` adds its column only when the table is there. The `trash` table's `CHECK` on
 `kind` is widened to take `'note'` by rebuilding it from its own SQL, keeping its rows. `user_version`
@@ -95,7 +95,12 @@ Outputs and notes:
 - `notes`: the notebook. `id`, `folder_id`, `title`, `body` (sanitised HTML subset, every block with a `data-pid`), `source_session_id`
   (unique, cleared when the conversation is binned), `quality` (0..1, null until rated), `quality_why`,
   `quality_rated_at` (the note's `updated_at` when the rating was made: later `updated_at` means
-  edited since), `archived`. See [[notes-subsystem]].
+  edited since), `title_auto` (1 when the title is the model's, or the writer cleared it: the note is
+  "unnamed" and may be named again; 0 for a title the writer typed and for every note from before the
+  column), `titled_hash` (FNV-1a of the writer's words when the model last titled the note, so the same
+  words are never titled twice; null until then), `archived`. A note with no title, no words, no
+  conversation, versions or comments is deleted for good at exit and start-up (`purge_empty_notes`). See
+  [[notes-subsystem]] "Empty notes" and "Automatic titles".
 - `session_notes`: `session_id`, `note_id` (primary key both, both `ON DELETE CASCADE`): which notes a
   conversation was about, written at filing from the notes attached to the chat. A link, never the
   notes' text. Not synced. See [[note-conversations]].

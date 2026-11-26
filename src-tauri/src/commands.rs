@@ -149,6 +149,14 @@ impl AppState {
         if let Err(e) = store.repair_leaked_titles() {
             tracing::warn!(error = %e, "could not repair conversation titles");
         }
+        // Notes nothing was put into are removed when the app closes; one that
+        // was open when it was killed or crashed is caught here, before the
+        // window can show it.
+        match store.purge_empty_notes(Some(&crate::notes::mirror_dir(&md_dir))) {
+            Ok(n) if n > 0 => tracing::info!(count = n, "removed empty notes left from last time"),
+            Ok(_) => {}
+            Err(e) => tracing::warn!(error = %e, "could not remove empty notes"),
+        }
         Ok(Self {
             conversation: Mutex::new(None),
             chat_notes: Mutex::new(Vec::new()),
@@ -195,6 +203,23 @@ impl AppState {
     /// again instead of being skipped forever.
     pub async fn requeue_interrupted(&self) -> Result<usize, String> {
         self.store.lock().await.reset_stale_extractions().map_err(|e| e.to_string())
+    }
+
+    /// Delete the notes nothing was put into (`Store::purge_empty_notes`), as the
+    /// app closes. Waits at most `wait` for the store, and gives up silently when
+    /// it cannot have it (something is mid-write): closing must never hang on a
+    /// note nobody wrote, and the start-up pass catches what this one misses.
+    pub async fn purge_empty_notes_on_exit(&self, wait: std::time::Duration) -> usize {
+        let Ok(mut store) = tokio::time::timeout(wait, self.store.lock()).await else {
+            return 0;
+        };
+        match store.purge_empty_notes(Some(&notes_dir(self))) {
+            Ok(n) => n,
+            Err(e) => {
+                tracing::warn!(error = %e, "could not remove empty notes on exit");
+                0
+            }
+        }
     }
 
     /// Remember that the last run closed without shutting down, and where the
@@ -7553,6 +7578,41 @@ pub async fn rename_note(
         .map_err(|e| e.to_string())?;
     let _ = app.emit("notes:changed", ());
     Ok(summary)
+}
+
+/// Have the model name an unnamed note. Returns the title it wrote, or `None`
+/// when it was not asked or had nothing to say: the setting (`auto_title`) is
+/// off, the note is named (the writer typed its title), the writer's own words
+/// are fewer than six or are the ones it was last named from, or the reply could
+/// not be read as a title. One request with reasoning off; the store is not held
+/// while the model reads, and the write checks the note is still unnamed, so a
+/// title typed in the meantime stands. Announces `notes:changed` when it writes.
+#[tauri::command]
+pub async fn note_auto_title(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    note_id: i64,
+) -> Result<Option<String>, String> {
+    use crate::notes::title;
+    if !state.settings.lock().await.auto_title {
+        return Ok(None);
+    }
+    let candidate = state.store.lock().await.title_candidate(note_id).map_err(|e| e.to_string())?;
+    let Some(job) = candidate else { return Ok(None) };
+    let reply = note_model(&state, title::system(), title::request(&job.words), Some(false)).await?;
+    let Some(named) = title::clean(&reply) else { return Ok(None) };
+    let dir = notes_dir(&state);
+    let written = state
+        .store
+        .lock()
+        .await
+        .set_auto_title(note_id, &named, job.hash, Some(&dir))
+        .map_err(|e| e.to_string())?;
+    if !written {
+        return Ok(None);
+    }
+    let _ = app.emit("notes:changed", ());
+    Ok(Some(named))
 }
 
 /// File a note in another folder. One that began as a conversation takes the

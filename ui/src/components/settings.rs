@@ -20,6 +20,7 @@ use crate::icons::IconTrash;
 use crate::on_bus;
 use crate::shared::categories::{take_category_manager_request, OPEN_CATEGORY_MANAGER};
 use crate::shared::hooks::use_no_wheel;
+use crate::shared::i18n::t;
 use crate::shared::imports::{learn_document, remember_import};
 use crate::shared::settings::{
     apply_accent, apply_theme, apply_ui_scale, embedded_status, get_settings, install_voice,
@@ -109,7 +110,9 @@ impl Category {
 
     fn blurb(self) -> &'static str {
         match self {
-            Category::Conversation => "How the model answers, and when a conversation ends.",
+            Category::Conversation => {
+                "How the model answers, when a conversation ends, and how notes are named."
+            }
             Category::Appearance => "Colours and size.",
             Category::Layout => "The conversations rail and the map.",
             Category::Voice => "Replies read aloud, and speech typed for you.",
@@ -428,6 +431,7 @@ pub fn Settings() -> impl IntoView {
         Signal::derive(move || s.with(|st| st.as_ref().map_or(true, |x| x.helper_asks_first)));
     let crash_notice =
         Signal::derive(move || s.with(|st| st.as_ref().map_or(true, |x| x.show_crash_notice)));
+    let auto_title = Signal::derive(move || s.with(|st| st.as_ref().map_or(true, |x| x.auto_title)));
 
     view! {
         <Show when=move || s.with(Option::is_some) fallback=|| view! { <div class="pane-inner"></div> }>
@@ -577,6 +581,14 @@ pub fn Settings() -> impl IntoView {
                                 />
                             </SetRow>
                         </Show>
+
+                        <Section>"Notes"</Section>
+                        <SwitchRow
+                            name=t("settings_auto_title")
+                            desc=t("settings_auto_title_desc")
+                            on=auto_title
+                            on_change=Callback::new(move |v| update(s, error, |st| st.auto_title = v))
+                        />
                     </Show>
 
                     <Show when=move || category.get() == Category::Appearance>

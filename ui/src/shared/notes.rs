@@ -153,6 +153,15 @@ pub async fn rename_note(note_id: i64, title: &str) -> R<NoteSummary> {
     done
 }
 
+/// Have the model name a note that has no name of the writer's. `None` when it
+/// was not asked (the setting is off, the note is named, too few words, the same
+/// words as last time) or had nothing usable to say. The note is already
+/// retitled in the store when a title comes back; the list hears of it through
+/// `notes:changed`, and the open editor is told by its caller.
+pub async fn note_auto_title(note_id: i64) -> R<Option<String>> {
+    invoke("note_auto_title", json!({ "noteId": note_id })).await
+}
+
 /// File a note in another folder. A note with a live conversation behind it
 /// takes the conversation along.
 pub async fn move_note(note_id: i64, folder: i64) -> R<()> {
@@ -574,6 +583,12 @@ pub fn is_unread(s: &SessionSummary) -> bool {
     !s.reread_queued && !s.archived && (s.extract_state == "pending" || s.extract_state == "extracting")
 }
 
+/// How many of a folder's conversations are waiting to be read: the number the
+/// Map ideas button carries.
+pub fn unread_count(sessions: &[SessionSummary]) -> usize {
+    sessions.iter().filter(|s| is_unread(s)).count()
+}
+
 /// One row of the Notes list. A note that came from a conversation carries the
 /// conversation too ("a chat row"); one the writer made has none. A
 /// conversation that has no note yet is a row of its own, so nothing is ever
@@ -625,10 +640,6 @@ impl NoteRow {
     /// ideas", tied with conversations that yielded nothing.
     pub fn ideas(&self) -> i64 {
         self.session.as_ref().map_or(0, |s| s.idea_count)
-    }
-
-    pub fn unread(&self) -> bool {
-        self.session.as_ref().is_some_and(is_unread)
     }
 
     /// The date a row is aged by: when its conversation began, as the rail
@@ -1306,6 +1317,23 @@ mod tests {
         let mut queued = waiting("pending", 2, 0);
         queued.reread_queued = true;
         assert!(!is_unread(&queued));
+    }
+
+    #[test]
+    fn only_conversations_waiting_to_be_read_are_counted() {
+        let with = |state: &str, archived: bool| SessionSummary {
+            extract_state: state.into(),
+            archived,
+            ..Default::default()
+        };
+        let list = [
+            with("pending", false),
+            with("extracting", false),
+            with("done", false),
+            with("pending", true),
+        ];
+        assert_eq!(unread_count(&list), 2);
+        assert_eq!(unread_count(&[]), 0);
     }
 
     #[test]

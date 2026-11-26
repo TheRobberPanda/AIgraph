@@ -27,7 +27,10 @@ use crate::icons::{
     IconTrash,
 };
 use crate::local::cb;
-use crate::shared::ideas::extraction_progress;
+use crate::on_bus;
+use crate::shared::chat::{list_sessions, SESSIONS_CHANGED};
+use crate::shared::ideas::{extraction_progress, on_ideas_changed};
+use crate::shared::notes::unread_count;
 
 use super::read_button::ReadButton;
 use super::shell::{Deep, Shell, Side};
@@ -195,7 +198,7 @@ pub(super) fn render_place(sh: &Shell, kind: Place, compact: bool) -> AnyView {
         }
         Place::NoteList => note_list(&sh, ListPrimary::OpenNote),
         Place::Map => {
-            let folder = sh.folder_id;
+            let shell = sh.clone();
             let open_file = cb(move |(what, id): (String, i64)| {
                 sh.deep.set(Some(if what == "idea" {
                     Deep::Idea(id)
@@ -203,14 +206,7 @@ pub(super) fn render_place(sh: &Shell, kind: Place, compact: bool) -> AnyView {
                     Deep::Conversation { id, flash: None, quote: None }
                 }));
             });
-            view! {
-                {move || {
-                    view! {
-                        <Graph folder=Some(folder.get()) on_open_file=open_file />
-                    }
-                }}
-            }
-            .into_any()
+            view! { <MapPlace sh=shell on_open_file=open_file /> }.into_any()
         }
         Place::Ideas => view! { <Ideas folder=sh.folder_sig current=sh.resumed_id /> }.into_any(),
         Place::Definitions => view! {
@@ -257,7 +253,6 @@ pub(super) fn note_list(sh: &Shell, primary: ListPrimary) -> AnyView {
         <NotesList
             folder=maybe_prop(sh.folder_sig)
             footer=footer
-            action=sh.read_action()
             version=Signal::from(sh.rail_version)
             on_continue=cb(move |id: i64| {
                 let sh = sh.clone();
@@ -339,35 +334,71 @@ pub(super) fn side_panel(sh: &Shell, side: Side) -> AnyView {
     view! { {head} {body} {drop_zone} }.into_any()
 }
 
-/// The Read button the rail's head carries, told how many here are waiting.
+/// The Map place: a slim strip with the Map ideas button above the map itself.
+///
+/// One component for every layout that shows the map, so the button is there
+/// wherever the map is: the Simple layout's page and the advanced layouts'
+/// panels both draw this. `on_open_file` is the map's own (see `Graph`).
+#[component]
+pub(super) fn MapPlace(
+    sh: Shell,
+    #[prop(optional, into)] on_open_file: Option<Callback<(String, i64)>>,
+) -> impl IntoView {
+    let folder = sh.folder_id;
+    view! {
+        <div class="map-place">
+            <MapStrip sh=sh />
+            // `folder` is a plain value on the map, so it is rebuilt when the
+            // folder moves rather than reading it again.
+            {move || match on_open_file {
+                Some(open) => view! { <Graph folder=Some(folder.get()) on_open_file=open /> }.into_any(),
+                None => view! { <Graph folder=Some(folder.get()) /> }.into_any(),
+            }}
+        </div>
+    }
+}
+
+/// The Map ideas button, told how many conversations here are waiting.
 ///
 /// The button is rebuilt inside a reactive closure: its props are plain values
 /// — the ported component asks to be re-made rather than told — so the queue's
-/// own count has to be read where the answer is drawn.
-pub(super) fn read_action(sh: &Shell) -> Callback<usize, AnyView> {
+/// own count has to be read where the answer is drawn. The count for this
+/// folder is read from its conversations, again whenever the folder, the
+/// conversations or the queue change.
+#[component]
+fn MapStrip(sh: Shell) -> impl IntoView {
     let pending = sh.pending_read;
     let busy = sh.digest_busy;
     let running = sh.digest_running;
     let on_open = sh.open_queue;
-    Callback::new(move |unread: usize| {
-        view! {
+    let folder = sh.folder_id;
+    let filed = sh.rail_version;
+    let waiting = RwSignal::new(0usize);
+    let recount = move || {
+        let which = folder.get_untracked();
+        leptos::task::spawn_local(async move {
+            if let Ok(list) = list_sessions(Some(which)).await {
+                let _ = waiting.try_set(unread_count(&list));
+            }
+        });
+    };
+    Effect::new(move |_| {
+        let _ = (folder.get(), filed.get(), pending.get());
+        recount();
+    });
+    on_bus!(SESSIONS_CHANGED, move |()| recount());
+    on_ideas_changed(recount);
+    view! {
+        <div class="map-strip">
             {move || view! {
                 <ReadButton
-                    folder_unread=unread
+                    folder_unread=waiting.get()
                     pending=pending.get()
                     busy=busy.get()
                     running=running.get()
                     on_open=on_open
                 />
             }}
-        }
-        .into_any()
-    })
-}
-
-impl Shell {
-    /// The rail's action, built where the rail needs it.
-    pub(super) fn read_action(&self) -> Callback<usize, AnyView> {
-        read_action(self)
+        </div>
     }
 }

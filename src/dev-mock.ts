@@ -386,6 +386,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
     helper: true,
     helper_asks_first: true,
     digest_talks: false,
+    auto_title: true,
     rail_recent_count: 5,
     answer_styles: [],
     accent: "",
@@ -631,6 +632,18 @@ const handlers: Record<string, (a: Args) => unknown> = {
     n.title = String(a.title ?? "");
     emit("notes:changed");
     return noteSummary(n);
+  },
+  // The model names an unnamed note after the writer has paused. Canned: the first
+  // few words, once there are six of them, and never over a title that is there.
+  note_auto_title: async (a) => {
+    const n = findNote(a.noteId);
+    if (n.title.trim() !== "") return null;
+    const words = n.body.replace(/<[^>]*>/g, " ").split(/\s+/).filter(Boolean);
+    if (words.length < 6) return null;
+    await wait(400);
+    n.title = words.slice(0, 5).join(" ");
+    emit("notes:changed");
+    return n.title;
   },
   // A note takes its conversation along.
   move_note: (a) => {

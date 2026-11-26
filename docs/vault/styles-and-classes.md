@@ -21,6 +21,10 @@ Rust breaks the look silently ([[invariants]] #17).
 | `src/styles/hierarchy.css` | The idea hierarchy: the Ideas tab's Hierarchy view, the windows that make a main idea, a main idea's file, the map's Separate mode | `hy-` prefix. Imported by `src/main.ts` after `notes.css`; see the table below |
 | `src/styles/notes.css` | The notebook (home screen): the editor, the list's notes marks, the windows the model's help opens | `nt-` prefix. Imported by `src/main.ts` after `styles.css`, so it can override a `rail-` rule; not listed in `AGENTS.md` ([[drift-log]]) |
 
+**The Map place** (`styles.css`, beside `.digest-btn`): `map-place` (the column the strip and the map share, `flex: 1`)
+and `map-strip` (the slim strip above the canvas that holds the Map ideas button, `.digest-btn`; it takes the pill
+look `.rail-head .digest-btn` had). Markup: `ui/src/app/places.rs` `MapPlace` / `MapStrip`.
+
 Dead rules from before the redesign remain in `styles.css` (`.make-*`). They are safe to delete
 once a Grep over `ui/src` shows no use. The old Ask place's rules (`ask.css`, `.ask-*`) and the outputs
 tile grid (`.outputs-grid`, `.output-tile*`) went with the Ask place and the shelf of books.

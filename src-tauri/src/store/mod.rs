@@ -6,7 +6,7 @@ mod hierarchy;
 mod note_conversations;
 mod notes;
 pub use note_conversations::NoteConversation;
-pub use notes::{Note, NoteComment, NoteSummary, NoteVersion};
+pub use notes::{Note, NoteComment, NoteSummary, NoteVersion, TitleCandidate};
 
 use std::path::{Path, PathBuf};
 
