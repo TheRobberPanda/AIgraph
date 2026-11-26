@@ -1,6 +1,6 @@
 //! What the person has said their words mean, and small marks used wherever
-//! ideas and conversations are listed. Was `Definitions.tsx`, `Addenda.tsx`,
-//! `ImportNote.tsx`, `NoIdeas.tsx`.
+//! ideas and conversations are listed (the mode labels). Was `Definitions.tsx`,
+//! `Addenda.tsx`, `ImportNote.tsx`, `NoIdeas.tsx`.
 
 use std::collections::HashSet;
 
@@ -13,13 +13,11 @@ use crate::components::coin_terms::CoinTerms;
 use crate::components::kit::{ArmedButton, Confirm, Sheet};
 use crate::components::markdown::near_end;
 use crate::format::long_date;
-use crate::icons::{
-    IconArchive, IconClose, IconDefinitions, IconDownload, IconPencil, IconShort, IconStomach,
-    IconTrash,
-};
+use crate::icons::{IconArchive, IconClose, IconDefinitions, IconPencil, IconTrash};
 use crate::shared::chat::{delete_session, set_session_archived, SessionSummary};
 use crate::shared::i18n::{t, tv};
 use crate::shared::ideas::{on_ideas_changed, Addendum};
+use crate::shared::note_convs::mode_labels;
 use crate::shared::small::{
     edit_definition, list_definitions, remove_definition, set_definition_archived, Definition,
 };
@@ -59,43 +57,29 @@ pub fn Addenda(addenda: Vec<Addendum>) -> impl IntoView {
         .collect::<Vec<_>>()
 }
 
-/// Says a conversation was imported — brought in, not lived — wherever it is
-/// listed.
+/// What a conversation was used for, as one small pill per mode: ask, edit,
+/// chat, always in that order, whatever order `modes` arrives in. Words the
+/// app does not know are not drawn, and with no modes nothing is. `compact`
+/// is for a row that is short of room.
+///
+/// Replaces the old conversation marks (Imported, Short, No model), which were
+/// worked out in the window from the conversation's size and model.
 #[component]
-pub fn ImportNote(#[prop(optional)] compact: bool) -> impl IntoView {
-    view! { <ConvTag kind=ConvTagKind::Import compact=compact /> }
-}
-
-/// The three marks a conversation can carry.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ConvTagKind {
-    Import,
-    Short,
-    NoModel,
-}
-
-/// One small mark on a conversation: one look, told apart by icon and colour.
-/// The word rides beside the icon unless the mark is compact, in which case
-/// the tooltip carries it.
-#[component]
-pub fn ConvTag(kind: ConvTagKind, #[prop(optional)] compact: bool) -> impl IntoView {
-    let (class, label, word) = match kind {
-        ConvTagKind::Import => ("import", "Imported", "Imported"),
-        ConvTagKind::Short => ("short", "Short conversation", "Short"),
-        ConvTagKind::NoModel => ("nomodel", "Made without a model", "No model"),
-    };
-    let icon = match kind {
-        ConvTagKind::Import => view! { <IconDownload /> }.into_any(),
-        ConvTagKind::Short => view! { <IconShort /> }.into_any(),
-        ConvTagKind::NoModel => view! { <IconStomach /> }.into_any(),
-    };
-    let full = format!("import-note conv-tag {class}{}", if compact { " compact" } else { "" });
-    view! {
-        <span class=full data-tip=compact.then_some(label) aria-label=label>
-            {icon}
-            {(!compact).then_some(word)}
-        </span>
-    }
+pub fn ModeLabels(
+    #[prop(into)] modes: Vec<String>,
+    #[prop(optional)] compact: bool,
+) -> impl IntoView {
+    let labels = mode_labels(&modes);
+    (!labels.is_empty()).then(|| {
+        view! {
+            <span class=if compact { "mode-labels compact" } else { "mode-labels" }>
+                {labels
+                    .into_iter()
+                    .map(|m| view! { <span class="mode-label">{m}</span> })
+                    .collect::<Vec<_>>()}
+            </span>
+        }
+    })
 }
 
 /// The conversations here that produced nothing, listed rather than swept.

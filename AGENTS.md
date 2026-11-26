@@ -93,7 +93,7 @@ that no longer exists).
   inside async blocks use `try_set` / `try_get` on signals.
 - **Reusable pieces:** `components/kit.rs` (Sheet, Confirm, Select, Tooltip,
   Notice…), `lists.rs` (ContextMenu, WindowedList, FolderMark…), `markdown.rs`,
-  `definitions.rs` (`ConvTag`, `ImportNote`, `Addenda`, `NoIdeas`).
+  `definitions.rs` (`ModeLabels`, `Addenda`, `NoIdeas`).
 - **Generated, do not hand-edit:** `ui/src/icons.rs`, `ui/src/shared/i18n_table.rs`.
   No generator script is checked in; change them deliberately and say so.
 - **Text** goes through `shared::i18n::t("key")`. Dates and money through

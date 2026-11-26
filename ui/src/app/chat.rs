@@ -16,8 +16,7 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
 use crate::components::conv_rail::ConvMiniRail;
-use crate::components::definitions::{ConvTag, ConvTagKind};
-use crate::shared::imports::{is_no_model_conversation, is_short};
+use crate::components::definitions::ModeLabels;
 use crate::components::folders::FolderMismatch;
 use crate::components::folders::MoveTo;
 use crate::components::fork_map::ForkMap;
@@ -289,31 +288,7 @@ fn resumed_head(sh: Shell) -> AnyView {
                 }}
                 {move || {
                     let sh = sh_running.clone();
-                    sh.resumed.get().map(|r| {
-                        view! {
-                            {sh.is_import(&r.model).then(|| view! { <ConvTag kind=ConvTagKind::Import /> })}
-                            {is_no_model_conversation(&r.model)
-                                .then(|| view! { <ConvTag kind=ConvTagKind::NoModel /> })}
-                            {is_short(&r).then(|| view! { <ConvTag kind=ConvTagKind::Short /> })}
-                        }
-                    })
-                }}
-                // The read's retrieval labels — two-word keys the model
-                // composes with, kept visible here so a person can look for
-                // them, but quieter than the category: they are not filing, they
-                // are a summary.
-                {move || {
-                    let sh = sh_running.clone();
-                    sh.resumed.get().and_then(|r| {
-                        (!r.subtags.is_empty()).then(|| {
-                            let joined = r.subtags.join(", ");
-                            view! {
-                                <span class="chat-subtags" data-tip=joined>
-                                    {r.subtags.join(" · ")}
-                                </span>
-                            }
-                        })
-                    })
+                    sh.resumed.get().map(|r| view! { <ModeLabels modes=r.modes.clone() /> })
                 }}
             </div>
         </Show>

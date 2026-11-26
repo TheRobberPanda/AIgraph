@@ -761,27 +761,6 @@ const handlers: Record<string, (a: Args) => unknown> = {
     };
     return other[String(a.was)] && other[String(a.was)] !== a.now ? other[String(a.was)] : `${String(a.now)} (another way)`;
   },
-  rate_note: async (a) => {
-    await wait(500);
-    const n = findNote(a.noteId);
-    n.quality = n.id === 3 || n.id === 2 ? 0.82 : 0.4;
-    n.quality_why = n.quality >= 0.7 ? "Clear claims, each said more than once." : "Fragments with no thread between them yet.";
-    emit("notes:changed");
-    return noteSummary(n);
-  },
-  // Rates what has no rating yet, and says how many it did.
-  rate_notes: async (a) => {
-    await wait(900);
-    let rated = 0;
-    for (const n of notes) {
-      if (n.quality !== null || (a.folder != null && n.folder_id !== a.folder)) continue;
-      n.quality = n.id === 3 ? 0.82 : 0.4;
-      n.quality_why = n.quality >= 0.7 ? "A plain reading list with a rule for using it." : "Fragments with no thread between them yet.";
-      rated++;
-    }
-    if (rated > 0) emit("notes:changed");
-    return rated;
-  },
   coin_terms: async () => {
     await wait(900);
     return [
@@ -823,13 +802,14 @@ const handlers: Record<string, (a: Args) => unknown> = {
   },
   chat_notes: () => chatNotes.flatMap((id) => notes.filter((n) => n.id === id).map(noteSummary)),
   // Conversations had about a note (it was attached to the chat when they were
-  // filed), longest first within a note. Note 1 has four, to show "+1 more".
+  // filed). The list draws each as a child row under its note, newest first;
+  // note 1 has four. `modes` is what the conversation was used for.
   note_conversations: () => [
-    { note_id: 1, session_id: 9, title: "On rest", turns: 8, started_at: iso(5) },
-    { note_id: 1, session_id: 10, title: "Habits", turns: 6, started_at: iso(2) },
-    { note_id: 1, session_id: 20, title: "What the Tuesday review is for", turns: 4, started_at: iso(3) },
-    { note_id: 1, session_id: 21, title: "Why I stopped planning", turns: 2, started_at: iso(4) },
-    { note_id: 3, session_id: 10, title: "Habits", turns: 6, started_at: iso(2) },
+    { note_id: 1, session_id: 9, title: "On rest", turns: 8, started_at: iso(5), modes: ["chat"] },
+    { note_id: 1, session_id: 10, title: "Habits", turns: 6, started_at: iso(2), modes: ["ask", "chat"] },
+    { note_id: 1, session_id: 20, title: "What the Tuesday review is for", turns: 4, started_at: iso(3), modes: ["edit", "chat"] },
+    { note_id: 1, session_id: 21, title: "Why I stopped planning", turns: 2, started_at: iso(4), modes: ["chat"] },
+    { note_id: 3, session_id: 10, title: "Habits", turns: 6, started_at: iso(2), modes: ["ask", "chat"] },
   ],
 };
 

@@ -591,27 +591,6 @@ pub fn IconGroup() -> impl IntoView {
     }
 }
 
-/// A conversation of only a few turns: an hourglass, little time spent in it.
-#[component]
-pub fn IconStomach() -> impl IntoView {
-    view! {
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M8 2v4c0 1.5 1 2 2 2h2c4 0 7 3 7 7s-3 7-7 7c-2.5 0-4-1.5-4-3.5S9.5 15 11 15c1.5 0 2-1 2-2" />
-        </svg>
-    }
-}
-
-#[component]
-pub fn IconShort() -> impl IntoView {
-    view! {
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M7 3h10M7 21h10" />
-            <path d="M8 3v2.5c0 2 4 3.5 4 6.5s-4 4.5-4 6.5V21" />
-            <path d="M16 3v2.5c0 2-4 3.5-4 6.5s4 4.5 4 6.5V21" />
-        </svg>
-    }
-}
-
 /// Arrows pointing outward — expand on something.
 #[component]
 pub fn IconExpand() -> impl IntoView {

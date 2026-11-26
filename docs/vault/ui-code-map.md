@@ -26,14 +26,16 @@ Read the module's `//!` comment for why it is the way it is. Find a symbol with 
   `talk_about_notes(question)` (to the chat, the question left in the composer draft, never sent).
 - `app/chat.rs` — the conversation pane, the composer, the Notes list beside it. Was `chatPane`.
   `ChatNotes` is the chip above the composer naming the notes the chat is grounded in (`chat_notes`).
-  `folder_banner` is "This conversation goes in …" with its Change: it no longer sits above the composer but is
+  `folder_banner` is "This note goes in …" with its Change: it no longer sits above the composer but is
   the footer `places::note_list` hands to every Notes list. The composer's **Edit note** switch
   (`Shell::edit_note`) turns Send and Enter (`submit`) from saying the draft to `send_edit`, which asks
   `components::notes::instruct_note` to change the open note; see [[notes-subsystem]] "Edit mode".
 - `app/overlays.rs` — everything that opens over the window.
 - `app/places.rs` — the places (`Place`: Notes, NoteList, Chat, Make, Map, Ideas, Definitions, Ask, Archive, Trash)
   and what each draws; `note_list` wires the Notes list to the shell; `chat_callback` / `note_callback` turn
-  `talk_about_notes` / `show_note` into the callbacks the components take. Was the `PanelKind` half of `App.tsx`.
+  `talk_about_notes` / `show_note` into the callbacks the components take (`chat_callback` has no caller now: the
+  list no longer hosts the reading panel; it is kept, `#[allow(dead_code)]`, for a host in the editor). Was the
+  `PanelKind` half of `App.tsx`.
 - `app/topbar.rs` — top bar, ribbon, status bar.
 - `app/read_button.rs` — Read in the Notes list head; shows progress. Was `ReadButton`.
 - `app/voice.rs` — call-mode toggle and read-aloud. Was `CallToggle`.
@@ -43,14 +45,21 @@ Read the module's `//!` comment for why it is the way it is. Find a symbol with 
 Module per feature; `mod.rs` lists them. Grouped by what they are for.
 
 Conversation and reading:
-- `notes_list.rs` — the Notes list place (`Place::NoteList`): every note in the folder, the conversations among them
-  (a note made from a conversation is a chat row carrying its marks). Sort rules (age, ideas, quality), search,
-  sections, rating (`rate_notes`, the star `rail-strong`), "what is all this about?" (`NoteReading`). Was
-  `conversations_rail.rs`, itself `ConversationsRail.tsx`. Each row shows two lines of its note under the name
-  (`rail-preview`, text from `shared::notes::row_preview`: `NoteSummary.preview` less what the name already said).
-  The span is always drawn, empty or not, at a fixed height: `WindowedList` sizes every row from the first.
-  The optional `footer` prop is a row under the scrolling part, always in view (`rail-foot`); the shell passes the
-  chat's folder banner.
+- `notes_list.rs` — the Notes list place (`Place::NoteList`): every note in the folder (a note made from a
+  conversation wears the chat mark `nt-row-chat`). One ordering control, `FilterBubble` (a button in the head
+  opening a speech bubble: Age newest/oldest/off, Ideas most/fewest/off, stacking, kept in local storage under
+  `rail.sortRules`, unknown or removed rules ignored on load), the archive toggle, the filter-by-name box; sections
+  (Recently opened, Notes (n), Likely repeated). One row menu for every note (`menu_items`, unfolds under the row as
+  `RailMenu`: Rename first, Open the transcript (greyed, with a reason, for a note with no conversation), Set aside
+  (hint "Archive"), Move to folder, Delete, repeat actions). The conversations had about a note are child rows under
+  it (`Line::Conv`, `conv_row`, `conv_menu_items`); see [[note-conversations]]. No category, rating, reading-state or
+  "what is all this about?" UI is here any more (the `action` prop, which hosts the Read button, and `unread_count` are
+  kept). Was `conversations_rail.rs`, itself `ConversationsRail.tsx`. Each note row shows two lines of its note under
+  the name (`rail-preview`, text from `shared::notes::row_preview`: `NoteSummary.preview` less what the name already
+  said) and one subtext line (`rail-sub`, parts from `row_subtext_parts`: the date, then its word count, or for a
+  conversation row the ideas found). The preview span is always drawn, empty or not, at a fixed height: the
+  windowed list measures a note row once and every note row is that height. The optional `footer` prop is a row under
+  the scrolling part, always in view (`rail-foot`); the shell passes the chat's folder banner ("This note goes in …").
 - `deep.rs` — a conversation's file and an idea's file. Was `Deep.tsx`. `IdeaFile` wraps `IdeaFileBody` (the
   extracted idea's page) and `MainIdeaFile` (a main idea's page: claim, made by, rating, sparks, part of), and opens
   linked ideas in place with a Back trail.
@@ -65,16 +74,17 @@ Conversation and reading:
 - `main_idea.rs` — the windows that make or change a main idea: `GatherSheet`, `SuggestSheet`, `IdeaPicker`,
   `EditClaimSheet`, and `attach` / `detach`.
 - `fork_map.rs`, `fork_minimap.rs` — the forks of a conversation.
-- `conv_rail.rs` — the conversations had about a note: `RailConversations` (up to three lines under a note's title in
-  the Notes list) and `ConvMiniRail` (the chat's small rail, first child of `.think`); `use_conversations` keeps the
-  list current. Logic and tests in `shared/note_convs.rs`. See [[note-conversations]].
+- `conv_rail.rs` — the conversations had about a note: `use_conversations` / `use_conversations_by_note` keep the list
+  current (the Notes list draws them as child rows itself) and `ConvMiniRail` is the chat's small rail, first child
+  of `.think`. Logic and tests in `shared/note_convs.rs`. See [[note-conversations]].
 - `graph.rs` — the map: canvas-2D force graph, hand-rolled simulation (no d3, no WebGL). Main ideas (kind `main`)
   and `holds` edges are drawn and laid out here; "Separate" mode picks ideas to gather (see [[ui-architecture]]).
 - `session_menu.rs` — the actions a conversation has, wherever it is right-clicked.
 - `category_picker.rs`, `category_manager.rs` — filing a conversation under one category; the categories table.
 - `folders.rs` — folder picker, folder-mismatch question, moving conversations.
 - `bin.rs` — trash and archive. Was `Trash.tsx` and `Archive.tsx`.
-- `addenda.rs`, `no_ideas.rs`, `definitions.rs` — addenda, empty state, definitions, marks (`ConvTag`, `ImportNote`).
+- `addenda.rs`, `no_ideas.rs`, `definitions.rs` — addenda, empty state, definitions, and `ModeLabels` (the ask / edit /
+  chat pills on a conversation; they replaced the `ConvTag` marks).
   Definitions has the "Coin terms" button; a coined row (`origin == "coined"`) opens its first note, not a conversation.
 - `coin_terms.rs` — "Terms from your notes": the model's proposals (`coin_terms`), kept (`accept_term`) or dismissed.
 - `file_panel.rs` — a node's or row's file, opened beside it.
@@ -83,11 +93,10 @@ Import:
 - `drop_import.rs` — drop anything on the window; progress shown in place. Was `DropImport.tsx`.
 - `import_chat.rs` — bring in a conversation from elsewhere, previewed first. Was `ImportChat.tsx`.
 - `import_batches.rs` — past imports as batches. Was `ImportBatches.tsx`.
-- `import_note.rs` — "imported, not lived". Was `ImportNote.tsx`.
 
 Making and asking:
-- `notes.rs` — the editor `NoteEditor` (the Notes place; contenteditable page, selection menu, Continue, the head's
-  quality chip, the toolbar's Editor window `EditorSheet` (also the Simplify window, `simplify = true`, with `simplify_page` making one `note_simplify` call per paragraph) and the tracked-change menu `ChangeMenu`; `instruct_note` is how the chat's Edit note switch puts changes into the open note, live editor or stored body) and `Notes`, the
+- `notes.rs` — the editor `NoteEditor` (the Notes place; contenteditable page, selection menu, Continue, the
+  toolbar's Editor window `EditorSheet` (also the Simplify window, `simplify = true`, with `simplify_page` making one `note_simplify` call per paragraph) and the tracked-change menu `ChangeMenu`; `instruct_note` is how the chat's Edit note switch puts changes into the open note, live editor or stored body) and `Notes`, the
   Simple layout's page that sets the list (passed in as children) beside it. Which note shows is `Shell::open_note`.
 - `note_reading.rs` — `NoteReading`, the "Reading" sheet: what one or several notes seem to describe, and its questions.
   Hosts say what "Add to page" and "Answer in chat" do (`on_insert`, `on_chat`).
@@ -122,7 +131,9 @@ Settings and system:
 - `crash_notice.rs` — the last run did not close cleanly. Was `CrashNotice.tsx`.
 - `boundary.rs` — keeps one broken panel from taking the window down. Was `Boundary.tsx`.
 - `markdown.rs` — renders model replies and recall hover cards. Was `Markdown.tsx`, `RecallHighlight.tsx`.
-- `lists.rs` — context menu, windowed list, folder glyph, bin sections. Was the list primitives.
+- `lists.rs` — context menu (`MenuItem` may carry a hover `tip` and an `off` reason that greys it), windowed list (rows
+  of one or more *kinds*, each measured once: `kind=` and the pure `row_starts` / `rows_in_window`), folder glyph, bin
+  sections. Was the list primitives.
 - `kit.rs` — Sheet, Confirm, ArmedButton, Select, Hint, Tooltip, Notice. Was `Sheet.tsx`, `Confirm.tsx`,
   `ArmedButton.tsx`, `Select.tsx`, `Hint.tsx`, `Tooltip.tsx`, `Notice.tsx`.
 
@@ -151,8 +162,9 @@ Data and logic, no drawing (except pure text helpers).
 - `notes.rs` — note types and one wrapper per notes command; how the Notes list joins notes to conversations
   (`NoteRow`, `join_rows`), orders (`sort_rows`, `Metric`), searches and sections them; AI paragraph html;
   `NOTES_CHANGED`, `NOTE_CHANGED` and `CHAT_NOTES_CHANGED` (the chat chip). The model's help lives here too, as
-  types, wrappers and pure logic: `Probe`, `StyleHint` → `style_rows`, `TermProposal` → `note_titles`, ratings
-  (`is_strong`, `quality_score`, `quality_tip`, `Metric::Quality`), `set_chat_notes` / `chat_notes`.
+  types, wrappers and pure logic: `Probe`, `StyleHint` → `style_rows`, `TermProposal` → `note_titles`,
+  `set_chat_notes` / `chat_notes`. `is_strong`, `quality_score` and `quality_tip` stay for the ideas' ratings (a note's
+  rating has no UI: no `Metric::Quality`, no `rate_notes` wrapper).
 - `helper.rs` — Bubik's data layer: what he knows, what an action does, how a reply is read. Prompt text in
   `prompts/self.txt`.
 - `talks.rs` — every talk with Bubik, kept apart from real work.
@@ -176,4 +188,4 @@ Data and logic, no drawing (except pure text helpers).
 
 `graph.rs` (23), `hierarchy.rs` in shared (16), `models.rs` (6), `review.rs` (7), `notes.rs` in shared (36), `small.rs` (1), `recall.rs` (7), `helper.rs`
 (7), `voice.rs` (4), `markdown.rs` (3), `format.rs` (3), `forks.rs` (3), `similarity.rs` (3),
-`notes_list.rs` (1), `live_read.rs` (3), and a few more. Run `cargo test --manifest-path ui/Cargo.toml`.
+`notes_list.rs` (7), `lists.rs` (5), `note_convs.rs` in shared (6), `live_read.rs` (3), and a few more. Run `cargo test --manifest-path ui/Cargo.toml`.

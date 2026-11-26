@@ -19,7 +19,7 @@ Rust breaks the look silently ([[invariants]] #17).
 | `src/styles/ask.css` | Ask, `ask2-` prefix | |
 | `src/styles/make.css` | Make, `mk2-` prefix | |
 | `src/styles/hierarchy.css` | The idea hierarchy: the Ideas tab's Hierarchy view, the windows that make a main idea, a main idea's file, the map's Separate mode | `hy-` prefix. Imported by `src/main.ts` after `notes.css`; see the table below |
-| `src/styles/notes.css` | The notebook (home screen): the editor, the list's notes marks, the windows the model's help opens | `nt-` prefix, except `rail-strong`. Imported by `src/main.ts` after `styles.css`, so it can override a `rail-` rule; not listed in `AGENTS.md` ([[drift-log]]) |
+| `src/styles/notes.css` | The notebook (home screen): the editor, the list's notes marks, the windows the model's help opens | `nt-` prefix. Imported by `src/main.ts` after `styles.css`, so it can override a `rail-` rule; not listed in `AGENTS.md` ([[drift-log]]) |
 
 Dead rules from before the redesign remain in `styles.css` (`.ask-*`, `.make-*`). They are safe to delete
 once a Grep over `ui/src` shows no use.
@@ -48,8 +48,8 @@ Markup that uses them: `ui/src/components/notes.rs`, `notes_list.rs`, `note_read
 | `nt-ed-head`, `nt-title`, `nt-status`, `nt-chat-mark`, `nt-toolbar`, `nt-tool*`, `nt-scroll`, `nt-page`, `nt-doc` (and `.ai`) | The editor: head, toolbar, the page. `.nt-doc .ai` is the model's ink |
 | `chg-fix`, `chg-clear`, `chg-tighten`, `chg-polish`, `nt-kind`, `nt-change-menu`, `nt-change-head`, `nt-change-was`, `nt-edit-*` | The Editor's tracked changes. The `chg-KIND` classes are stored in note bodies and read by the backend sanitiser (`edits::Kind::class`): never rename one. They set `--chg`; `.nt-doc span[data-was]` draws the tint and underline from it, `.nt-kind` is the chip. No yellow: `--gold` is the notebook's own |
 | `nt-continue`, `nt-menu*`, `nt-chip*` | Continue button and the floating selection menu |
-| `nt-head-btn`, `nt-quality` (`.strong`) | The editor head's rate / "what am I describing?" buttons and the rating chip |
-| `nt-list-tools`, `rail-strong`, `nt-row-chat`, `nt-row-btn` | The Notes list: the tools row under its head, the gold star on a strong note, the chat mark and second button on a row. `.rail-item:has(.rail-strong)` is the faint gold edge. `notes.css` also lets `.rail-head` wrap |
+| `nt-head-btn` | The editor head's "what am I describing?" button (the rating chip `nt-quality` was removed with ratings) |
+| `nt-row-chat`, `nt-row-btn` | The Notes list: the chat mark (on a note made from a conversation, and on a conversation's child row) and the second button on a row in the Chat tab. `notes.css` also lets `.rail-head` wrap. Removed with ratings and the head's two buttons: `nt-list-tools`, `rail-strong`, `nt-quality` |
 | `nt-sheet` (on `Sheet`), `nt-sheet-body`, `nt-sheet-foot`, `nt-sheet-note`, `nt-wait`, `nt-hint` | The small windows (Styles, Reading, Terms): content-height, not the fixed sheet height |
 | `nt-read*`, `nt-questions`, `nt-question*` | The Reading sheet |
 | `nt-styles-list`, `nt-style-row`, `nt-style-pick`, `nt-style-text`, `nt-style-chips`, `nt-role`, `nt-italic` | The Styles sheet |
@@ -60,13 +60,29 @@ Markup that uses them: `ui/src/components/notes.rs`, `notes_list.rs`, `note_read
 
 ## Class names the conversations code owns (`conv-rail.css`)
 
-Markup that uses them: `ui/src/components/conv_rail.rs`. Imported by `src/main.ts` after `notes.css`.
+Markup that uses them: `ui/src/components/notes_list.rs` (the child rows) and `conv_rail.rs` (the chat's minirail).
+Imported by `src/main.ts` after `notes.css`.
 
 | Classes | What they style |
 |---|---|
-| `rail-convs`, `rail-conv`, `rail-conv-title`, `rail-conv-n`, `rail-conv-more` | The lines under a note's title in the Notes list. `.rail-convs` has `flex: 0 0 100%` because `.rail-item` is a wrapping flex |
+| `rail-child` (`.end`, `.last`), `has-kids` (on a note's `.rail-item`), `rail-conv-row` | A conversation's own row under its note in the Notes list: indented, one line, shorter than a note's row (the windowed list measures the two kinds apart). `.has-kids` and `.rail-child` draw no rule; the rule goes under the `.end` row. Removed with the old three-line list: `rail-convs`, `rail-conv`, `rail-conv-title`, `rail-conv-n`, `rail-conv-more` |
 | `conv-mini`, `conv-mini-chip` (`.open`, `.live`) | The chat's rail down its left edge: a column of round chips, the lit one is the conversation being had |
 | `nt-doc.from-chat` (in `notes.css`) | Set by `notes.rs` on a page made of a conversation; turns the model's ink (`.ai`) to `--gold` |
+
+## Class names the Notes list's head and menus own (`styles.css`)
+
+Markup: `ui/src/components/notes_list.rs`, `lists.rs`, `definitions.rs`.
+
+| Classes | What they style |
+|---|---|
+| `rail-filter`, `rail-filter-btn` (`.on`), `rail-filter-dot` | The head's one ordering control: the button at its right end, lit while open or while a rule is on, and the dot on its corner that says a rule is on |
+| `rail-bubble`, `rail-bubble-group`, `rail-bubble-name`, `rail-bubble-opts`, `rail-sort-opt` (`.on`) | The speech bubble it opens: rounded, `z-index: 40`, anchored under the button, its tail a rotated `::before` square (the tail's `right` is worked from the button's width, so change them together). One group per rule; `rail-sort-opt` is a choice. Replaced `rail-sorts`, `rail-sort-open`, `rail-sort-slot`, `rail-sort-btn`, `rail-sort-current`, `rail-sort-name`, `rail-cat-dot`, `rail-cat-menu`, `rail-sort-empty`, `rail-find-cat` (the category filter went with them) |
+| `rail-sub` (with `rail-meta`) | A note row's one line of subtext, its parts joined by dots (`row_subtext_parts`) |
+| `menu-btn` (`.off`), `context-item` (`.off`) | `.off` greys an action that cannot be used now; its hover hint says why (`MenuItem::off`). The row menu's folding arrow `rail-menu-collapse` was removed: Escape, a click elsewhere or a second right-click puts the words back |
+| `mode-labels` (`.compact`), `mode-label` | The ask / edit / chat pills of a conversation (`ModeLabels`): muted, mono, pushed to the right end of a `.rail-name` |
+
+Removed with the tags: `conv-tag` rules, `.rail-row.imported`, `.import-note.compact` and the icon sizing on `.import-note`
+(`.import-note` itself stays, for Bubik's talk mark), `rail-ideas.none`, `rail-continued`, `chat-subtags`.
 
 ## Class names the hierarchy code owns (`hierarchy.css`)
 
@@ -77,7 +93,7 @@ Markup that uses them: `ui/src/components/idea_tree.rs`, `main_idea.rs`, `deep.r
 |---|---|
 | `hy-head`, `hy-head-gap`, `hy-switch` (`button.on`) | The head of the Ideas tab: the "By conversation / Hierarchy" switch and, in the hierarchy, the two action buttons |
 | `hy-list`, `hy-row` (`.main`, `.picked`, `.hy-section`) | The rows. **A row is one height and never wraps**: `WindowedList` measures the first one and does arithmetic with it. The heading is set apart by a border, not a margin, for the same reason. Depth is the inline `--hy-depth` |
-| `hy-toggle`, `hy-check`, `hy-ring`, `hy-title` (`.muted`), `hy-star`, `hy-by` (`.you`), `hy-count`, `hy-also`, `hy-more`, `hy-none` | One row's parts. `hy-ring` is the gold ring that marks a main idea (also drawn on the map); `hy-star` is the Notes list's gold star; `hy-by` says who made a main idea; `hy-also` is "also under N". The chevron reuses `tree-toggle` and `tree-caret` from `styles.css` |
+| `hy-toggle`, `hy-check`, `hy-ring`, `hy-title` (`.muted`), `hy-star`, `hy-by` (`.you`), `hy-count`, `hy-also`, `hy-more`, `hy-none` | One row's parts. `hy-ring` is the gold ring that marks a main idea (also drawn on the map); `hy-star` is the gold star on a strongly rated idea; `hy-by` says who made a main idea; `hy-also` is "also under N". The chevron reuses `tree-toggle` and `tree-caret` from `styles.css` |
 | `hy-bar`, `hy-bar-count` | The bar that floats at the foot of the list while ideas are ticked (sticky inside the pane that scrolls) |
 | `hy-sheet` (on `Sheet`, with `nt-sheet`), `hy-label`, `hy-field`, `hy-gathers`, `hy-gather-list`, `hy-ask` | The small windows. `.sheet.hy-sheet` sets its width with `!important` because a sheet stacked over a file (`depth > 0`) sets an inline width |
 | `hy-proposal`, `hy-prop-title`, `hy-prop-claim`, `hy-prop-gathers`, `hy-prop-why`, `hy-prop-btns` | A model's proposal: dashed and gold, because it is not a main idea until accepted |

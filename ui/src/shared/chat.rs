@@ -313,6 +313,11 @@ pub struct SessionSummary {
     /// Characters said across every turn.
     #[serde(default)]
     pub text_chars: f64,
+    /// What the conversation was used for: a subset of "ask", "edit", "chat".
+    /// Drawn as the mode labels (`components::definitions::ModeLabels`); empty
+    /// until the backend sends it.
+    #[serde(default)]
+    pub modes: Vec<String>,
 }
 
 /// Archive the current session and clear the stream. `None` if nothing was

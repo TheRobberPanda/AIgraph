@@ -56,6 +56,10 @@ pub struct ConversationView {
     /// in here without another change to the schema.
     #[serde(default)]
     pub ai_profile: BTreeMap<String, Option<String>>,
+    /// What the conversation was used for: a subset of "ask", "edit", "chat".
+    /// Empty until the backend sends it with the view.
+    #[serde(default)]
+    pub modes: Vec<String>,
 }
 
 /// A relation between two ideas where one side came from this conversation.

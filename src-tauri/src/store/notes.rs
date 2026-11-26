@@ -104,6 +104,33 @@ fn summary_from_row(r: &Row) -> rusqlite::Result<NoteSummary> {
     })
 }
 
+/// For notes with no words of their own: what the person said first in the
+/// conversation the note is about. `?1` is the notes' ids joined by commas
+/// (one static statement, so it can be cached whatever their number). The
+/// conversation is the longest one linked to the note by `session_notes`
+/// (most turns, the newer of two equals), set-aside ones left out, else the
+/// conversation the note was made from. Notes with no conversation, or one
+/// the person said nothing in, have no row.
+const CONVERSATION_OPENINGS: &str = "
+    SELECT pick.note_id,
+           (SELECT t.text FROM turns t
+             WHERE t.session_id = pick.session_id AND t.role = 'user' AND TRIM(t.text) <> ''
+             ORDER BY t.ord LIMIT 1)
+    FROM (
+        SELECT n.id AS note_id,
+               COALESCE(
+                   (SELECT l.session_id FROM session_notes l
+                      JOIN sessions s ON s.id = l.session_id
+                     WHERE l.note_id = n.id AND s.archived = 0
+                     ORDER BY (SELECT COUNT(*) FROM turns c WHERE c.session_id = s.id) DESC,
+                              s.id DESC
+                     LIMIT 1),
+                   n.source_session_id) AS session_id
+        FROM notes n
+        WHERE instr(',' || ?1 || ',', ',' || n.id || ',') > 0
+    ) pick
+    WHERE pick.session_id IS NOT NULL";
+
 /// Reads `id, title, body, updated_at`.
 fn text_from_row(r: &Row) -> rusqlite::Result<NoteText> {
     let body: String = r.get(2)?;
@@ -150,7 +177,9 @@ pub(super) fn conversation_title(title: &str, started_at: &str) -> String {
 }
 
 impl Store {
-    /// Notes, newest edit first. `None` means every folder.
+    /// Notes, newest edit first. `None` means every folder. A note with no
+    /// words of its own is previewed by the opening of a conversation about it
+    /// (see [`CONVERSATION_OPENINGS`]), so its row is not a blank.
     pub fn list_notes(&self, folder: Option<i64>, archived: bool) -> Result<Vec<NoteSummary>> {
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT {SUMMARY_COLUMNS} FROM notes
@@ -158,7 +187,37 @@ impl Store {
              ORDER BY updated_at DESC, id DESC"
         ))?;
         let rows = stmt.query_map(params![folder, archived as i64], summary_from_row)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut list: Vec<NoteSummary> = rows.collect::<rusqlite::Result<_>>()?;
+        self.preview_blank_from_conversations(&mut list)?;
+        Ok(list)
+    }
+
+    /// Gives each note whose preview is empty the first thing the person said
+    /// in the conversation it is about, clipped as a preview is. One query for
+    /// all of them. `words` stays the note's own count: it is not the
+    /// conversation's.
+    fn preview_blank_from_conversations(&self, list: &mut [NoteSummary]) -> Result<()> {
+        let blank: Vec<String> =
+            list.iter().filter(|n| n.preview.is_empty()).map(|n| n.id.to_string()).collect();
+        if blank.is_empty() {
+            return Ok(());
+        }
+        let mut stmt = self.conn.prepare_cached(CONVERSATION_OPENINGS)?;
+        let rows = stmt.query_map([blank.join(",")], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))
+        })?;
+        let mut said: std::collections::HashMap<i64, String> = std::collections::HashMap::new();
+        for row in rows {
+            if let (id, Some(text)) = row? {
+                said.insert(id, text);
+            }
+        }
+        for note in list.iter_mut().filter(|n| n.preview.is_empty()) {
+            if let Some(text) = said.get(&note.id) {
+                note.preview = notes::summarise_plain(text, PREVIEW_CHARS).0;
+            }
+        }
+        Ok(())
     }
 
     pub fn get_note(&self, id: i64) -> Result<Note> {
@@ -1019,6 +1078,104 @@ mod tests {
         store.delete_folder(b).unwrap();
         assert_eq!(store.get_note(in_a).unwrap().folder_id, ROOT_FOLDER);
         assert_eq!(store.get_note(in_b).unwrap().folder_id, ROOT_FOLDER);
+    }
+
+    // -- a note with no words is previewed by a conversation about it --------
+
+    fn first_preview(store: &Store, id: i64) -> String {
+        store.list_notes(None, false).unwrap().into_iter().find(|n| n.id == id).unwrap().preview
+    }
+
+    #[test]
+    fn a_note_with_words_keeps_its_own_preview() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = store.create_note(None).unwrap().id;
+        store.save_note(id, "Mine", "<p>My own words</p>", None).unwrap();
+        file(&store, 1, "Talk", OLD, Some(OLD), &[("user", "Said in a conversation")]);
+        store.link_session_notes(1, &[id]).unwrap();
+        assert_eq!(first_preview(&store, id), "My own words");
+    }
+
+    #[test]
+    fn an_empty_note_is_previewed_by_what_was_first_said_in_a_conversation_about_it() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = store.create_note(None).unwrap().id;
+        file(
+            &store,
+            1,
+            "Talk",
+            OLD,
+            Some(OLD),
+            &[
+                ("assistant", "Hello, what is on your mind?"),
+                ("user", "  I keep\n  wondering about rest  "),
+                ("user", "and then something else"),
+            ],
+        );
+        store.link_session_notes(1, &[id]).unwrap();
+        let note = store.list_notes(None, false).unwrap().remove(0);
+        // The person's first turn, not the model's, with its whitespace collapsed.
+        assert_eq!(note.preview, "I keep wondering about rest");
+        assert_eq!(note.words, 0, "the word count stays the note's own");
+    }
+
+    #[test]
+    fn a_long_first_turn_is_clipped_like_any_preview() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = store.create_note(None).unwrap().id;
+        let long = "word ".repeat(100);
+        file(&store, 1, "Talk", OLD, Some(OLD), &[("user", long.as_str())]);
+        store.link_session_notes(1, &[id]).unwrap();
+        let preview = first_preview(&store, id);
+        assert_eq!(preview.chars().count(), PREVIEW_CHARS - 1, "cut at the preview length, trailing space dropped");
+        assert!(preview.starts_with("word word"));
+    }
+
+    #[test]
+    fn an_empty_note_with_no_conversation_stays_empty() {
+        let mut store = Store::open_in_memory().unwrap();
+        let alone = store.create_note(None).unwrap().id;
+        // A conversation the person said nothing in has nothing to show either.
+        let quiet = store.create_note(None).unwrap().id;
+        file(&store, 1, "Quiet", OLD, Some(OLD), &[("assistant", "Anyone there?")]);
+        store.link_session_notes(1, &[quiet]).unwrap();
+        assert_eq!(first_preview(&store, alone), "");
+        assert_eq!(first_preview(&store, quiet), "");
+    }
+
+    #[test]
+    fn the_longest_conversation_gives_the_preview_set_aside_ones_are_passed_over_and_the_source_is_the_fallback() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = store.create_note(None).unwrap().id;
+        file(&store, 1, "Short", OLD, Some(OLD), &[("user", "short opening"), ("assistant", "ok")]);
+        file(
+            &store,
+            2,
+            "Long",
+            OLD,
+            Some(OLD),
+            &[("user", "long opening"), ("assistant", "a"), ("user", "b"), ("assistant", "c")],
+        );
+        store.link_session_notes(1, &[id]).unwrap();
+        store.link_session_notes(2, &[id]).unwrap();
+        assert_eq!(first_preview(&store, id), "long opening", "most turns wins");
+        store.conn.execute("UPDATE sessions SET archived = 1 WHERE id = 2", []).unwrap();
+        assert_eq!(first_preview(&store, id), "short opening", "a set-aside conversation is passed over");
+
+        // No conversation about it at all: the one it was made from, if any.
+        let made = store.create_note(None).unwrap().id;
+        file(&store, 3, "Source", OLD, Some(OLD), &[("user", "this is where it began")]);
+        store.conn.execute("UPDATE notes SET source_session_id = 3 WHERE id = ?1", [made]).unwrap();
+        assert_eq!(first_preview(&store, made), "this is where it began");
+    }
+
+    #[test]
+    fn markup_in_what_was_said_is_not_read_as_markup() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = store.create_note(None).unwrap().id;
+        file(&store, 1, "Talk", OLD, Some(OLD), &[("user", "is <b>x</b> < y & z?")]);
+        store.link_session_notes(1, &[id]).unwrap();
+        assert_eq!(first_preview(&store, id), "is <b>x</b> < y & z?");
     }
 
     // -- a conversation and its note stay together --------------------------

@@ -46,9 +46,9 @@ use crate::on_bus;
 use crate::shared::escape::use_escape_layer;
 use crate::shared::i18n::{t, tv};
 use crate::shared::notes::{
-    ai_html, canonical_html, clip, create_note, edit_rows, get_note, is_strong, join_blocks,
+    ai_html, canonical_html, clip, create_note, edit_rows, get_note, join_blocks,
     list_notes, mark_fresh, note_ai, note_edit_other, note_edits, note_instruct, note_simplify,
-    note_styles, note_suggest_prompts, paste_html, quality_score, quality_tip, save_note, style_rows,
+    note_styles, note_suggest_prompts, paste_html, save_note, style_rows,
     take_fresh, utf16_span, AiAction, EditHint, EditKind, EditRow, NoteChange, NoteSummary, StyleBlock,
     StyleRole, StyleRow, NOTE_CHANGED, WAS_ATTR,
 };
@@ -509,8 +509,6 @@ fn Editor(
     let from_chat = RwSignal::new(false);
     let load_error = RwSignal::new(None::<String>);
     let menu = RwSignal::new(None::<Captured>);
-    // The model's rating of the page and its reason, once the list has given one.
-    let quality = RwSignal::new(None::<(f64, String)>);
     // The Editor's window, which the toolbar opens.
     let editing = RwSignal::new(false);
     // The Editor's window again, asked to simplify the wording a paragraph at a time.
@@ -583,7 +581,6 @@ fn Editor(
                 el.set_inner_html(body);
                 let _ = ed.title.try_set(note.title);
                 let _ = from_chat.try_set(note.source_session_id.is_some());
-                let _ = quality.try_set(note.quality.map(|q| (q, note.quality_why.clone())));
                 let _ = ed.blank.try_set(page_is_blank(&el));
                 ed.snap.try_update_value(|s| {
                     s.body = if page_is_blank(&el) { String::new() } else { canonical_html(&el.inner_html()) };
@@ -614,13 +611,6 @@ fn Editor(
         NoteChange::Renamed(renamed, title) if renamed == id => {
             let _ = ed.title.try_set(title);
         }
-        // Rated from the list: only the rating is taken, never the body, which
-        // the page holds and may have changed.
-        NoteChange::Rated => leptos::task::spawn_local(async move {
-            if let Ok(note) = get_note(id).await {
-                let _ = quality.try_set(note.quality.map(|q| (q, note.quality_why)));
-            }
-        }),
         _ => {}
     });
 
@@ -783,14 +773,6 @@ fn Editor(
                 {move || from_chat.get().then(|| view! {
                     <span class="nt-chat-mark" data-tip=move || t("notes_from_chat")>
                         <IconChats />
-                    </span>
-                })}
-                {move || quality.get().map(|(q, why)| view! {
-                    <span
-                        class=if is_strong(Some(q)) { "nt-quality strong" } else { "nt-quality" }
-                        data-tip=quality_tip(q, &why, &t("notes_rate_strong"))
-                    >
-                        {quality_score(q)}
                     </span>
                 })}
                 <span

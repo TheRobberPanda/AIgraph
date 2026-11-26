@@ -20,7 +20,7 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
 use crate::components::deep::{ConversationFile, IdeaFile};
-use crate::components::definitions::{Addenda, ConvTag, ConvTagKind};
+use crate::components::definitions::{Addenda, ModeLabels};
 use crate::components::folders::MoveTo;
 use crate::components::idea_tree::{IdeaTree, IdeasView, ViewSwitch};
 use crate::components::import_chat::ImportChat;
@@ -38,7 +38,7 @@ use crate::shared::ideas::{
     extraction_progress, keep_progress, list_ideas, on_ideas_changed, reextract_session, Evidence,
     ExtractionProgress, Idea, EXTRACTION_PROGRESS,
 };
-use crate::shared::imports::{is_import_conversation, is_no_model_conversation, is_short};
+use crate::shared::imports::is_import_conversation;
 use crate::shared::labels::label_color;
 use crate::shared::similarity::{
     dismissed_repeats, later_repeats, repeated_among, REPEATS_CHANGED,
@@ -121,27 +121,6 @@ fn head_tip(session: &SessionSummary, ideas: usize) -> String {
         session.turn_count,
         if ideas == 1 { "" } else { "s" },
     )
-}
-
-/// The subject swatches on a conversation's row.
-fn tag_swatches(tags: Vec<String>) -> impl IntoView {
-    view! {
-        <span class="chat-tags">
-            {tags
-                .into_iter()
-                .map(|tag| {
-                    let color = label_color(&tag);
-                    view! {
-                        <i
-                            class="tag-swatch"
-                            style=format!("--tag-color: {color}")
-                            data-tip=tag.clone()
-                        ></i>
-                    }
-                })
-                .collect::<Vec<_>>()}
-        </span>
-    }
 }
 
 /// Reading the conversation again, for ideas.
@@ -324,10 +303,7 @@ fn CurrentGroup(
     let sid = session.id;
     let label = label_of(&session);
     let tip = head_tip(&session, count);
-    let imported = is_import_conversation(&session.model);
-    let no_model = is_no_model_conversation(&session.model);
-    let short = !session.started_at.is_empty() && is_short(&session);
-    let tags = session.tags.clone();
+    let modes = session.modes.clone();
     let needs_digest =
         session.digested_turns < session.turn_count || session.extract_state != "done";
     // Held rather than captured: the right-click handler owns it for longer
@@ -350,11 +326,8 @@ fn CurrentGroup(
             >
                 <span class="selected-mark" aria-hidden="true">"Selected"</span>
                 <button class="tree-title" on:click=move |_| open_conversation(panel, sid, None)>
-                    {imported.then(|| view! { <ConvTag kind=ConvTagKind::Import /> })}
-                    {no_model.then(|| view! { <ConvTag kind=ConvTagKind::NoModel /> })}
-                    {short.then(|| view! { <ConvTag kind=ConvTagKind::Short /> })}
                     {label.clone()}
-                    {(!tags.is_empty()).then(|| tag_swatches(tags.clone()))}
+                    <ModeLabels modes=modes.clone() />
                 </button>
                 <span class="tree-meta" data-tip=tip.clone()>{count}</span>
                 {move || {
@@ -429,10 +402,7 @@ fn GroupRow(
     let count = session_ideas.with_value(Vec::len);
     let label = label_of(&session);
     let tip = head_tip(&session, count);
-    let imported = is_import_conversation(&session.model);
-    let no_model = is_no_model_conversation(&session.model);
-    let short = !session.started_at.is_empty() && is_short(&session);
-    let tags = session.tags.clone();
+    let modes = session.modes.clone();
     let needs_digest =
         session.digested_turns < session.turn_count || session.extract_state != "done";
     let for_menu = StoredValue::new(session.clone());
@@ -531,11 +501,8 @@ fn GroupRow(
                         class="tree-title"
                         on:click=move |_| open_conversation(panel, sid, None)
                     >
-                        {imported.then(|| view! { <ConvTag kind=ConvTagKind::Import /> })}
-                        {no_model.then(|| view! { <ConvTag kind=ConvTagKind::NoModel /> })}
-                        {short.then(|| view! { <ConvTag kind=ConvTagKind::Short /> })}
                         {label.clone()}
-                        {(!tags.is_empty()).then(|| tag_swatches(tags.clone()))}
+                        <ModeLabels modes=modes.clone() />
                     </button>
                     // Date and count on hover rather than in the row: they are
                     // the same length as the title and were taking half of it.
@@ -799,8 +766,7 @@ pub fn Ideas(
                 s.archived == archived_view
                     && (q.is_empty()
                         || s.title.to_lowercase().contains(&q)
-                        || s.opening.to_lowercase().contains(&q)
-                        || s.tags.iter().any(|t| t.to_lowercase().contains(&q)))
+                        || s.opening.to_lowercase().contains(&q))
             })
             .cloned()
             .collect();
@@ -1215,9 +1181,7 @@ pub fn Ideas(
                                                     .map(|session| {
                                                         let sid = session.id;
                                                         let label = short_title(&label_of(&session), SHORT);
-                                                        let imported = is_import_conversation(&session.model);
-                                                        let no_model = is_no_model_conversation(&session.model);
-                                                        let short = !session.started_at.is_empty() && is_short(&session);
+                                                        let modes = session.modes.clone();
                                                         let turns = session.turn_count;
                                                         let archived = session.archived;
                                                         let to_drop = session.clone();
@@ -1235,10 +1199,8 @@ pub fn Ideas(
                                                                 >
                                                                     <span class="dot" aria-hidden="true"></span>
                                                                     <span class="row-main">
-                                                                        {imported.then(|| view! { <ConvTag kind=ConvTagKind::Import /> })}
-                                                                        {no_model.then(|| view! { <ConvTag kind=ConvTagKind::NoModel /> })}
-                                                                        {short.then(|| view! { <ConvTag kind=ConvTagKind::Short /> })}
                                                                         {label}
+                                                                        <ModeLabels modes=modes />
                                                                     </span>
                                                                     <span class="row-meta">
                                                                         {format!("{turns} turns")}

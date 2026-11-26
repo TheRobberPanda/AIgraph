@@ -856,7 +856,12 @@ pub fn conversation_body<'a>(turns: impl IntoIterator<Item = (bool, &'a str)>) -
 /// What a list row needs of a body, from one read of it: the first `max`
 /// characters of the plain text with whitespace collapsed, and the word count.
 pub fn summarise(body: &str, max: usize) -> (String, usize) {
-    let plain = to_plain(body);
+    summarise_plain(&to_plain(body), max)
+}
+
+/// [`summarise`] for text that is already plain, such as what a person said in
+/// a conversation: nothing in it is read as markup.
+pub fn summarise_plain(plain: &str, max: usize) -> (String, usize) {
     let mut words = 0;
     let mut preview = String::new();
     let mut full = false;

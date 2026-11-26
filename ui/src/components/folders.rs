@@ -207,7 +207,7 @@ pub fn FolderPicker(
     };
 
     let body = view! {
-        <h2 class="section">"File this conversation in"</h2>
+        <h2 class="section">"File this note in"</h2>
 
         {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
 

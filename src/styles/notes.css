@@ -322,53 +322,16 @@
 /* Notes is home: the middle belongs to the page, with no title bar over it. */
 .center-place.is-home > .center-place-head { display: none; }
 
-/* ---- The head: the model's rating, and what the page is about ---- */
+/* ---- The head: what the page is about ---- */
 
 .nt-head-btn { width: 1.75rem; height: 1.75rem; border-color: transparent; }
 .nt-head-btn svg { width: 14px; height: 14px; }
-.nt-quality {
-  flex: none;
-  padding: 0.08rem 0.5rem;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  font-family: var(--mono);
-  font-size: 0.64rem;
-  color: var(--muted);
-  cursor: default;
-}
-/* A strong note wears the list's own gold. */
-.nt-quality.strong {
-  color: var(--gold);
-  border-color: color-mix(in srgb, var(--gold) 45%, transparent);
-}
 
-/* ---- The Notes list: ratings and what the model can say of the lot ---- */
+/* ---- The Notes list's head ---- */
 
-/* Another sort button made the head wider than the list; it wraps rather than
-   clipping the search button off its right edge. */
+/* A head too wide for the list wraps rather than clipping the search button off
+   its right edge. */
 .rail-head { flex-wrap: wrap; row-gap: 0.25rem; }
-.nt-list-tools {
-  flex: none;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.15rem;
-  padding: 0.2rem 0.45rem;
-  border-bottom: 1px solid var(--line);
-  background: var(--surface);
-}
-/* A note the model rated well: a gold star after its name, and a faint edge on
-   the row, so the strong ones stand out in a long list. An open row's own
-   outline is more specific and wins. */
-.rail-strong {
-  flex: none;
-  color: var(--gold);
-  font-size: 0.78rem;
-  line-height: 1;
-  cursor: default;
-}
-.rail-item:has(.rail-strong) {
-  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--gold) 55%, transparent);
-}
 
 /* ---- Windows the model's help opens: Styles, Reading, Terms ---- */
 

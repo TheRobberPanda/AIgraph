@@ -53,7 +53,6 @@ Takeout zip, Claude Code's own logs.
 | Reading another assistant's conversation; deciding which speaker is the person | `src-tauri/src/session/import.rs` |
 | Preview before keeping | `ui/src/components/import_chat.rs` |
 | Past imports as batches, movable to a folder | `ui/src/components/import_batches.rs`, `ui/src/shared/imports.rs` |
-| "This was imported, not lived" marker | `ui/src/components/import_note.rs` |
 | Notices raised during intake | `ui/src/shared/notice.rs` |
 
 Commands: `preview_import`, `scan_import`, `import_paths`, `import_conversation`,

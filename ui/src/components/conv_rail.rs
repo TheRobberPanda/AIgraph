@@ -1,6 +1,7 @@
-//! The conversations had about a note, drawn twice: a few lines under a note's
-//! title in the Notes list (`RailConversations`), and a small rail down the edge
-//! of the chat (`ConvMiniRail`).
+//! The conversations had about a note, kept current for two places: the Notes
+//! list, which draws them as child rows under their note (`notes_list.rs`, from
+//! `use_conversations_by_note`), and a small rail down the edge of the chat
+//! (`ConvMiniRail`, drawn here).
 //!
 //! New with the "Make note" button, so there is no React file behind it. What
 //! counts as "about a note", and which conversations each place picks, is
@@ -14,10 +15,8 @@ use leptos::prelude::*;
 
 use crate::on_bus;
 use crate::shared::chat::{Archived, SESSIONS_CHANGED, SESSION_ARCHIVED};
-use crate::shared::i18n::{t, tv};
-use crate::shared::note_convs::{
-    by_note, for_chat, note_conversations, NoteConversation, IN_LIST,
-};
+use crate::shared::i18n::t;
+use crate::shared::note_convs::{by_note, for_chat, note_conversations, NoteConversation};
 use crate::shared::notes::{chat_notes, CHAT_NOTES_CHANGED, NOTES_CHANGED};
 use crate::tauri::listen_scoped;
 
@@ -44,56 +43,10 @@ pub fn use_conversations() -> RwSignal<Vec<NoteConversation>> {
     rows
 }
 
-/// The conversations of each note, longest first, kept current.
+/// The conversations of each note, most recent first, kept current.
 pub fn use_conversations_by_note() -> Memo<std::collections::HashMap<i64, Vec<NoteConversation>>> {
     let all = use_conversations();
     Memo::new(move |_| all.with(|a| by_note(a)))
-}
-
-/// Under a note's title: the first few conversations had about it, longest
-/// first, each one a button that picks it back up in the chat.
-#[component]
-pub fn RailConversations(
-    /// This note's conversations, longest first.
-    rows: Vec<NoteConversation>,
-    on_open: Callback<i64>,
-    #[prop(into)] busy: Signal<bool>,
-) -> impl IntoView {
-    let more = rows.len().saturating_sub(IN_LIST);
-    let shown = rows.into_iter().take(IN_LIST).collect::<Vec<_>>();
-    view! {
-        <ul class="rail-convs">
-            {shown
-                .into_iter()
-                .map(|c| {
-                    let id = c.session_id;
-                    let tip = format!("{} — {}", c.title, t("rail_continue_tip"));
-                    view! {
-                        <li>
-                            <button
-                                type="button"
-                                class="rail-conv"
-                                data-tip=tip
-                                disabled=move || busy.get()
-                                on:click=move |ev| {
-                                    // The row under it opens the note.
-                                    ev.stop_propagation();
-                                    on_open.run(id);
-                                }
-                            >
-                                <span class="rail-conv-title">{c.title.clone()}</span>
-                                <span class="rail-conv-n">{tv("rail_turns", &[("n", &c.turns)])}</span>
-                            </button>
-                        </li>
-                    }
-                })
-                .collect_view()}
-            {(more > 0)
-                .then(|| view! {
-                    <li class="rail-conv-more">{tv("rail_conv_more", &[("n", &more)])}</li>
-                })}
-        </ul>
-    }
 }
 
 /// Down the edge of the chat: one chip per conversation had about the notes

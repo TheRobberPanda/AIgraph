@@ -9,9 +9,11 @@ The whole interface is Rust compiled to WASM with Leptos 0.8 (`csr`), drawn insi
 It was React and TypeScript until November 2026. It was ported, not redesigned, in one commit
 (`0243cc7`), under the contract in `ui/PORTING.md`. Three surfaces were redesigned after the port
 (`bc7fe0d`, `58b63db`): Review, the shared workbench for Ask and Make, and the conversation marks
-(`ConvTag`). Notes became the home screen in `03fbdf1`; the Conversations list was merged into the Notes list in
+(`ConvTag`, since replaced by the mode labels, `ModeLabels`). Notes became the home screen in `03fbdf1`; the
+Conversations list was merged into the Notes list in
 `0434bc8` (`Place::Conversations` is now `Place::NoteList`, `conversations_rail.rs` is `notes_list.rs`); the model's help
-for notes (reading, styles, ratings, coined terms, chatting about notes) came after that. The idea hierarchy (main
+for notes (reading, styles, ratings, coined terms, chatting about notes) came after that; the list was later
+reworked (ratings and categories out, the conversations about a note as child rows, one filter bubble). The idea hierarchy (main
 ideas, the Ideas tab's Hierarchy view, the map's Separate mode) is described in its own section below.
 
 ## Layers
@@ -85,7 +87,7 @@ Ported surfaces are listed in `ui/PORTING.md` and in [[ui-code-map]]. Reuse thes
 - `components/lists.rs` — `ContextMenu`, `MenuItem`, `WindowedList` (draws only rows you can see),
   `FolderMark`, `BinSection`, `Tick`.
 - `components/markdown.rs` — `Markdown` (renders a model reply) and the recall hover card.
-- `components/definitions.rs` — `ConvTag` (the conversation marks), `ImportNote`, `Addenda`, `NoIdeas`.
+- `components/definitions.rs` — `ModeLabels` (the ask / edit / chat pills on a conversation), `Addenda`, `NoIdeas`.
 - `components/folders.rs` — folder picker and the folder-mismatch question.
 - `components/deep.rs` — a conversation file and an idea file.
 - `components/source.rs` — click-to-source: the conversation with the quote highlighted in place.
@@ -102,11 +104,16 @@ gone. The Simple layout has no side panels, so its Notes tab is the `Notes` wrap
 `Shell::show_note(id)` sets `open_note` and does that; `Shell::show_chat()` is its counterpart for the chat, and
 `Shell::talk_about_notes(question)` is "show the chat and leave this question in the composer draft" (it is never
 sent for the writer). Components outside `app/` never see `Shell`: it reaches them as callbacks built in
-`app/places.rs` (`chat_callback`, `note_callback`, and `on_open_note` on the list).
+`app/places.rs` (`note_callback`, and `on_open_note` on the list; `chat_callback` is there too, with no caller
+until something hosts the reading panel again).
 
-A conversation that has finished has exactly one note (`source_session_id`), so the list shows one row per note and
-lays the conversation's marks over the ones that came from a chat. Joining, ordering, searching and sectioning
-are plain logic in `shared/notes.rs` (`NoteRow`, `join_rows`, `sort_rows`, `find_rows`, `sections`).
+A conversation that has finished has exactly one note (`source_session_id`), so the list shows one row per note,
+with the chat mark on the ones that came from a chat. The conversations that were had *about* a note are drawn
+as child rows under it ([[note-conversations]]); a conversation with no note yet is a top-level row. Joining,
+ordering, searching and sectioning are plain logic in `shared/notes.rs` (`NoteRow`, `join_rows`, `sort_rows`,
+`find_rows`, `sections`: Recently opened, Notes, Likely repeated; there is no "Not read yet" section and no
+category filter). The one ordering control is a button that opens a speech bubble (`FilterBubble`); its rules are
+remembered in local storage (`rail.sortRules`).
 
 The editor's page is a `contenteditable` that is never bound to a signal (the caret would be lost on every key):
 it is read out when something changes and written in once, when a note opens. Saving is a debounce plus a flush
@@ -122,13 +129,13 @@ side is [[notes-subsystem]].
 |---|---|---|
 | "Editor" window: propose changes to the words (tracked changes) and to the look (block kinds, italic phrases), tick, apply | `notes.rs` `EditorSheet`, opened by the toolbar's Editor button; the two questions are asked together (`futures::join!`). Wording rows come from `edit_rows`; `apply_edits` cuts the text node and puts a `span.chg-KIND[data-was]` in (`track_change`), skipping a paragraph that no longer matches what was read or a phrase that is not whole in one plain run of text. Look rows come from `style_rows`; `apply_styles` (run first: it moves no word) sets a block with `formatBlock` and a phrase with `italic`. The window closes on a clean apply, to leave the changes on the page | `note_edits`, `note_styles` |
 | Tracked-change menu | `notes.rs` `ChangeMenu`, a `position: fixed` menu over a `span[data-was]` the pointer rests on (or that is clicked): Accept change (`accept_change`), Suggest other (`note_edit_other`, shares `Ed::busy`), Revert to original (`revert_change`). `Hovered` is its anchor; `change_turn` is the counter that lets a later hover or leave call off an earlier one | `note_edit_other` |
-| "What am I describing?": thesis, direction, questions | `note_reading.rs` `NoteReading`. Opened from the Notes list's tools row (the 12 newest non-archived notes, `newest_note_ids`) | `note_probe` |
+| "What am I describing?": thesis, direction, questions | `note_reading.rs` `NoteReading`, kept but with **no host now**: the Notes list's "What is all this about?" button (and `newest_note_ids`) was removed, and the editor has no button for it. `on_chat` / `chat_callback` wait for the next host | `note_probe` |
 | Chatting about notes | "Answer in chat" and "Talk about it" call `set_chat_notes`, then `on_chat` (the shell's `talk_about_notes`). The chip above the composer, `app/chat.rs` `ChatNotes`, reads `chat_notes` on mount, on `CHAT_NOTES_CHANGED` and when `rail_version` moves (a conversation was filed) | `set_chat_notes`, `chat_notes` |
-| Ratings | The list's "Rate notes" (`rate_notes`); the editor head shows a note's chip but has no button to rate or to open the reading (`rate_note` and the head's `NoteReading` have no caller in the editor now). A note at or above `STRONG_QUALITY` (0.7) gets the gold star `rail-strong` in the list. Quality is a sort rule (`SortKey::Quality`, `Metric::Quality`); unrated notes sort last either way | `rate_note`, `rate_notes` |
+| Ratings | **None in the UI.** The list's "Rate notes" button, the star, the rating sort and the editor head's chip were all removed; the backend commands `rate_note` / `rate_notes` and the `quality` fields stay ([[notes-subsystem]]). `STRONG_QUALITY`, `is_strong`, `quality_score` and `quality_tip` in `shared/notes.rs` remain, used by the ideas' ratings | `rate_note`, `rate_notes` (no caller) |
 | Coined terms | Definitions page: "Coin terms" opens `coin_terms.rs` `CoinTerms`. A kept term (`accept_term`) is a `Definition` with `origin == "coined"`; its row opens its first note | `coin_terms`, `accept_term` |
 
 Events: the backend sends `notes:changed` after ratings and `ideas:changed` when a term is coined. The one in-process
-bus, `NOTE_CHANGED`, tells an open editor of a rename, a set-aside, or `NoteChange::Rated` (bulk ratings).
+bus, `NOTE_CHANGED`, tells an open editor of a rename or a set-aside (`NoteChange::Renamed`, `Archived`).
 
 ## The idea hierarchy (Ideas tab, an idea's file, the map)
 

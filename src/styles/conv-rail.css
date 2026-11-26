@@ -1,59 +1,28 @@
-/* The conversations had about a note: a few lines under its title in the Notes
-   list (.rail-convs), and a small rail down the edge of the chat (.conv-mini).
-   Both are drawn by ui/src/components/conv_rail.rs. */
+/* The conversations had about a note: rows of their own under it in the Notes
+   list (.rail-child), and a small rail down the edge of the chat (.conv-mini).
+   Drawn by ui/src/components/notes_list.rs and conv_rail.rs. */
 
-/* ---- Under a note's title in the Notes list ---- */
+/* ---- Under a note in the Notes list ---- */
 
-/* The row is a wrapping flex, so a basis of the whole width puts these on a line
-   of their own beneath the row's button. */
-.rail-convs {
-  flex: 0 0 100%;
-  list-style: none;
-  margin: 0.1rem 0 0;
-  padding: 0 0 0 0.9rem;
-  border-left: 1px solid var(--line);
-  display: flex;
-  flex-direction: column;
-  gap: 0.05rem;
+/* A note that has conversations under it draws no rule of its own: the rule
+   goes under the last of them, so the group reads as one. */
+.rail-item.has-kids { border-bottom: none; }
+/* A conversation's row: indented under its note, a chat mark and a title on one
+   line, the modes it was used in at the right. Shorter than a note's row; the
+   windowed list measures the two kinds apart. */
+.rail-item.rail-child {
+  align-items: center;
+  padding: 0.2rem 0.35rem 0.2rem 1.6rem;
+  border-bottom: none;
 }
-.rail-conv {
-  display: flex;
-  align-items: baseline;
-  gap: 0.5rem;
-  width: 100%;
-  padding: 0.05rem 0.2rem;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
+.rail-item.rail-child.end { border-bottom: 1px solid var(--line); }
+.rail-item.rail-child.last { border-bottom: none; }
+.rail-conv-row .rail-name {
+  font-size: 0.75rem;
+  font-weight: 500;
   color: var(--muted);
-  font: inherit;
-  font-size: 0.72rem;
-  line-height: 1.35;
-  text-align: left;
-  cursor: pointer;
 }
-.rail-conv:hover:not(:disabled),
-.rail-conv:focus-visible { color: var(--accent); background: var(--surface); }
-.rail-conv:disabled { cursor: progress; opacity: 0.6; }
-.rail-conv-title {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.rail-conv-n {
-  flex: none;
-  font-family: var(--mono);
-  font-size: 0.58rem;
-  color: var(--faint);
-}
-.rail-conv-more {
-  padding: 0 0.2rem;
-  font-family: var(--mono);
-  font-size: 0.58rem;
-  color: var(--faint);
-}
+.rail-conv-row:focus-visible .rail-name { color: var(--accent); }
 
 /* ---- Down the edge of the chat ---- */
 

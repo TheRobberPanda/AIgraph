@@ -9,7 +9,7 @@ use leptos::html;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
-use crate::components::definitions::{Addenda, ConvTag, ConvTagKind};
+use crate::components::definitions::{Addenda, ModeLabels};
 use crate::components::kit::Sheet;
 use crate::components::main_idea::{attach, detach, EditClaimSheet, IdeaPicker};
 use crate::components::markdown::Markdown;
@@ -24,7 +24,7 @@ use crate::shared::ideas::{
     extract_session, extraction_progress, list_ideas, on_ideas_changed, rate_idea, unresolve_relation,
     ExtractionProgress, Idea, EXTRACTION_PROGRESS,
 };
-use crate::shared::imports::{is_import_conversation, is_no_model_conversation};
+use crate::shared::imports::is_import_conversation;
 use crate::shared::i18n::t;
 use crate::shared::labels::label_color;
 use crate::shared::notes::{quality_score, quality_tip};
@@ -782,12 +782,8 @@ pub fn ConversationFile(
                         let name = if v.title.is_empty() { date_time(&v.started_at) } else { v.title.clone() };
                         Some(view! {
                             <span class="deep-title">
-                                // The same marks the rail gives it, so it
-                                // reads as the same thing.
-                                {is_import_conversation(&v.model).then(|| view! { <ConvTag kind=ConvTagKind::Import /> })}
-                                {is_no_model_conversation(&v.model)
-                                    .then(|| view! { <ConvTag kind=ConvTagKind::NoModel /> })}
                                 <span class="muted">{name}</span>
+                                <ModeLabels modes=v.modes.clone() />
                                 // The group rides as a dot in its colour, as
                                 // in the rail — not a word chip. The dot
                                 // names itself on hover.

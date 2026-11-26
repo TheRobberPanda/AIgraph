@@ -152,7 +152,10 @@ impl Place {
 }
 
 /// What "answer in chat" does wherever it is offered: bring the chat up and
-/// leave the question in its box.
+/// leave the question in its box. No place offers it at the moment: the Notes
+/// list used to host the reading panel (`NoteReading`) and passed this to it,
+/// and the panel is kept for a host in the editor.
+#[allow(dead_code)]
 pub(super) fn chat_callback(sh: &Shell) -> Callback<Option<String>> {
     let sh = sh.clone();
     cb(move |question: Option<String>| sh.talk_about_notes(question))
@@ -255,14 +258,12 @@ pub(super) fn render_place(sh: &Shell, kind: Place, compact: bool) -> AnyView {
 /// and a note opened from it brings the editor on screen.
 pub(super) fn note_list(sh: &Shell, primary: ListPrimary) -> AnyView {
     let sh = sh.clone();
-    let on_chat = chat_callback(&sh);
     // Which folder the conversation will be filed in is a fact about the chat,
     // and the list is where its folder is chosen from: it sits at the bottom.
     let footer = Callback::new(move |()| super::chat::folder_banner(&sh));
     view! {
         <NotesList
             folder=maybe_prop(sh.folder_sig)
-            on_chat=on_chat
             footer=footer
             action=sh.read_action()
             version=Signal::from(sh.rail_version)

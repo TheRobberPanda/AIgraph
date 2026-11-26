@@ -112,13 +112,13 @@ build:ui` compiles `ui/` into `src/wasm/` (git-ignored); `build` runs it first,
   Tooltip, Notice), `lists`, `markdown`, `bin`, `deep` (conversation and idea
   files), `definitions`, `folders`, `queue`, `review`, `wire_log`, `credits`,
   `graph` (hand-rolled force simulation — no d3), `fork_map` / `fork_minimap`,
-  `notes_list` (the Notes list place: the old conversations rail, merged with the notes), `ideas`, `notes` (the Notes editor place, the home screen: a
+  `notes_list` (the Notes list place: the old conversations rail, merged with the notes; the conversations had about a note are child rows under it), `ideas`, `notes` (the Notes editor place, the home screen: a
   contenteditable page, selection menu, Continue button), `ask`, `make`, `outputs`, `book_writer`,
   `settings`, `models`, `engine`, `runtime`, `route_picker`, `helper`, `mic`,
   `call`, `speak_into`, `vitals`, `quick_tune`, `preset_preview`,
   `prompt_helper`, `file_panel`, `boundary`, `crash_notice`, `first_run`,
-  `classic_tour`, `drop_import`, `import_chat` / `import_batches` /
-  `import_note`, `session_menu`, `category_manager`, `category_picker`,
+  `classic_tour`, `drop_import`, `import_chat` / `import_batches`,
+  `session_menu`, `category_manager`, `category_picker`,
   `agents`, `source`, `addenda` / `no_ideas` (in `definitions.rs`),
   `folder_mismatch` (in `folders.rs`).
 - The React frontend it was ported from is gone; "Was `Foo.tsx`" in a module's

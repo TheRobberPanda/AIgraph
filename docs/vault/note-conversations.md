@@ -50,11 +50,27 @@ from the bin is not about its notes any more (its links went with the delete).
 
 | Piece | Where |
 |---|---|
-| Wrapper, `NoteConversation`, and the choosing: `by_note`, `for_chat`, `IN_LIST` (3). Tested | `ui/src/shared/note_convs.rs` |
+| Wrapper, `NoteConversation` (with `modes`), and the choosing: `by_note` (newest first, for the list), `for_chat` (longest first, for the chat), `mode_labels` / `MODES`. Tested | `ui/src/shared/note_convs.rs` |
 | `use_conversations`, `use_conversations_by_note` (re-read on `session:archived`, `notes:changed`, `SESSIONS_CHANGED`) | `ui/src/components/conv_rail.rs` |
-| `RailConversations`: up to three lines under a note's title in the Notes list, longest first, "+N more", each picks the conversation back up | `conv_rail.rs`, used in `notes_list.rs` `row` |
+| **Child rows**: every conversation about a note, no cap, a row of its own under the note in the Notes list (`Line::Conv` in `notes_list.rs`, drawn by `conv_row`): chat mark, title, the mode labels at the right. A click picks it back up in the chat (`on_continue`); right-click unfolds Rename, Set aside (hover hint "Archive"), Delete | `notes_list.rs` |
+| `ModeLabels`: one muted pill per mode, always in the order ask, edit, chat | `ui/src/components/definitions.rs` |
 | `ConvMiniRail`: the chat's rail, one chip per conversation, showing its turns | `conv_rail.rs`, first child of `.think` in `ui/src/app/chat.rs` `ChatPane` |
-| CSS (`rail-convs`, `rail-conv*`, `conv-mini*`) | `src/styles/conv-rail.css`, imported by `src/main.ts` |
+| CSS (`rail-child`, `has-kids`, `rail-conv-row`, `conv-mini*`; `mode-labels`, `mode-label` are in `styles.css`) | `src/styles/conv-rail.css`, imported by `src/main.ts` |
+
+**Child rows.** Only the main "Notes (n)" section draws them (Recent and Likely repeated are copies; a note
+waiting behind its delete notice takes its rows out of sight). The note's own source conversation is not
+among them (above). Because a conversation that was filed also has a note of its own, a conversation about
+note X can appear twice: as X's child row and as the row of the note it became. Rename on a child row renames
+the note the conversation became when the list holds it (that is the name the row shows), else the
+conversation; Delete deletes the conversation (and so its note and ideas, with a restore notice).
+
+**Mode labels.** `NoteConversation.modes`, `SessionSummary.modes` and `ConversationView.modes` are `Vec<String>`,
+`#[serde(default)]`, a subset of `"ask"`, `"edit"`, `"chat"` (an ordinary conversation is `["chat"]`). The
+backend fills them from the `session_modes` table; until it does the field is empty and nothing draws. They
+are drawn on child rows, the open conversation's head in the chat, a conversation's file header
+(`deep.rs`) and the Ideas tab's conversation rows. They replace the computed marks (Imported, Short, No
+model: `ConvTag`), which are gone, and the conversation's topic tags and read subtags are no longer shown
+on any conversation row or header.
 
 `ConvMiniRail` is **per chat**: it shows the conversations about the notes attached to this chat now
 and, when a filed conversation was picked back up, those about the notes *that* conversation was about
@@ -63,21 +79,25 @@ fresh conversation shows as the lit dot at the top. The chip of the conversation
 does nothing when clicked (clicking the open conversation closes it, as in the big rail). A chat with no
 attached notes and no linked conversation draws nothing.
 
-Rows under a note's title are not one height, so a very long list is windowed with slightly wrong
-arithmetic (`WindowedList` measures the first row). It is only drawn for notes that have conversations.
+Notes and conversation rows are not one height. The list is flattened into lines (`Line::Note`,
+`Line::Conv`) and `WindowedList` is told each line's kind (`kind=line_kind`): it measures the first drawn row of
+each kind and lays the list out by the sum of heights (`row_starts`, `rows_in_window` in `lists.rs`, tested).
 
 ## Why these choices
 
 The request was: a button to turn a chat into a note like the old Done, with the AI's messages in
 yellow; a conversation rail per chat; a minirail inside the chat for each conversation; and, in the Notes
-list, the first three conversations from a note under its title, most turns first. The app had no
+list, the first three conversations from a note under its title, most turns first (the list now shows
+every one, newest first, as child rows). The app had no
 grouping of conversations by note, so `session_notes` is that grouping, and it is filled from what was
 already the person's own act (attaching a note), not guessed from the text.
 
 ## Tests
 
 `store/note_conversations.rs` (6), `commands.rs` `chat_notes_tests::filing_records_which_notes_it_was_about_and_none_of_what_they_said`,
-`ui/src/shared/note_convs.rs` (4).
+`ui/src/shared/note_convs.rs` (6, the mode-label ordering and newest-first among them), `ui/src/components/notes_list.rs`
+(`lines_of`, saved sort rules, the filter's rule logic) and `ui/src/components/lists.rs` (the windowed list's
+row arithmetic).
 
 ## Read next
 

@@ -63,6 +63,22 @@ TermProposal { term, definition, note_ids: [i64], quotes: [string] }
 NoteSummary  { id, folder_id, title, preview, source_session_id, quality, quality_why, words, archived, updated_at }
 ```
 
+### The preview of a note with no words
+
+`NoteSummary.preview` is the first `PREVIEW_CHARS` (140) of the note's own plain text, whitespace collapsed
+(`notes::summarise`). A note whose plain text is empty (a new page, or one the person cleared) used to show a
+blank row. `Store::list_notes` now gives it, instead, the opening of a conversation about it: the **first turn
+the person said** (role `user`, not blank), clipped the same way (`notes::summarise_plain`; nothing in it is read
+as markup). The conversation is the **longest** one linked to the note by `session_notes` (most turns, the newer
+of two equals; set-aside conversations passed over), else the conversation the note was made from
+(`source_session_id`). A note with neither, or whose conversation the person said nothing in, stays empty.
+`words` stays the note's own count, so a note previewed this way still says 0 words.
+
+It is a hot read, so it adds at most **one** query to `list_notes`, and none when no note is blank: the ids of the
+blank notes go in as one comma-joined parameter of a static statement (`CONVERSATION_OPENINGS`, `prepare_cached`).
+Only `list_notes` does this; `get_note`, `note_summaries` and the rating paths return the note's own preview.
+Tests: `store/notes.rs`, "a note with no words is previewed by a conversation about it".
+
 ## What each model call asks for
 
 All go through `note_model(state, system, user, reasoning)` in `commands.rs`: one request to the
@@ -82,6 +98,12 @@ loaded model, nothing around it, nothing kept. The store lock is never held acro
 | `coin_terms` | Up to 8 short names for ideas that recur across several of the 30 newest notes, a one-sentence definition, the notes it draws on, 1–3 quotes. | off | `TERM:` `MEANS:` `NOTES:` `QUOTE:` blocks | `terms::parse`: at least 2 distinct note ids that were sent; every kept quote is **verbatim in one of those notes** and at least 6 characters; none left means the proposal is dropped; a name already in use (any case) or repeated is skipped |
 
 ## Rating
+
+**No UI uses rating any more.** The Notes list has no "Rate notes" button, no rating sort and no star, and the
+editor head has no rating chip (all removed with the list overhaul); `rate_note` / `rate_notes`, the
+`quality` columns and the `quality` fields of `NoteSummary` / `Note` are kept as they were, for whatever asks
+for them next. The ideas' own ratings (`rate_ideas`) are separate and unchanged. What follows describes the
+backend as it stands.
 
 Columns on `notes`: `quality` (0..1, null until rated), `quality_why`, `quality_rated_at`.
 `quality_rated_at` is the note's own `updated_at` *as read before the model call*, so a note edited
@@ -206,8 +228,8 @@ how many.
 - The bin's `kind` column has a `CHECK` that now includes `'note'`; `migrate` rebuilds an older bin
   table, keeping its rows.
 - The composer's button for this is **Make note** (it was Done). A page made of a conversation shows
-  the model's turns in yellow (`.nt-doc.from-chat .ai`), and the Notes list shows, under a note's title,
-  the first three conversations that were had *about* it. See [[note-conversations]].
+  the model's turns in yellow (`.nt-doc.from-chat .ai`), and the Notes list shows, as child rows under a
+  note, every conversation that was had *about* it, newest first. See [[note-conversations]].
 - In the window the Conversations place was merged into the Notes list (one list, with the editor as
   a separate place). That is UI only: [[ui-architecture]].
 

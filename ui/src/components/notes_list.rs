@@ -1,27 +1,27 @@
-//! The Notes list: every note in the folder, the conversations among them.
+//! The Notes list: every note in the folder.
 //!
 //! A conversation that has finished already has a note (`source_session_id`),
-//! so one list does for both. A row is a note; when it came from a conversation
-//! it keeps everything the old conversations rail gave a conversation — its
-//! sections, its marks, reading it for ideas, picking it back up in the chat,
-//! reading it whole — and a note the writer made gets the part of that which
-//! makes sense for a note. Scoped hard to the folder: a list that quietly
-//! included a neighbouring folder's thinking would read as something it is not.
+//! so one list does for both, and a row is a note. A note made from a
+//! conversation wears the chat mark; the conversations that were had *about* a
+//! note are drawn under it as rows of their own, newest first, each a chat mark
+//! and a title, with the modes it was used in (`ModeLabels`) at the right. A
+//! click on one picks it back up in the chat. Scoped hard to the folder: a list
+//! that quietly included a neighbouring folder's thinking would read as
+//! something it is not.
 //!
-//! What a click on a row does is the host's to say (`ListPrimary`): the Notes
-//! places open the note in the editor and offer the chat as the row's second
-//! button, and the Chat tab picks the chat back up with the note as the second.
+//! What a click on a note's row does is the host's to say (`ListPrimary`): the
+//! Notes places open the note in the editor, and the Chat tab picks the
+//! conversation back up, with the note reached by the row's second button.
 //! How the notes and the conversations are joined, ordered, searched and
-//! sectioned is plain logic in `shared::notes`; this file draws it.
+//! sectioned is plain logic in `shared::notes`; this file draws it. The head
+//! has one ordering control (`FilterBubble`), the archive toggle and the filter
+//! box; no category, rating or reading-state UI lives here any more.
 //!
 //! Departures from the TSX it started as, all forced by what was ported:
 //!
 //! * `useDeferredValue` has no counterpart here, so the filter follows what is
 //!   typed rather than trailing a keystroke behind it. The work it saved —
 //!   steady re-lists of `useMemo` output — is what a memo does anyway.
-//! * A row's actions unfold from a `RailMenu` shaped like the React one, but
-//!   `lists::MenuItem` has no `panel` slot, so "Category…" opens the
-//!   `CategoryPicker` from the row's own box instead of growing it in place.
 //! * The `ConversationFile` a comparison opens takes its `class` once, so the
 //!   archived tint is applied by rebuilding the two panes when the archived
 //!   set changes rather than by re-classing them in place.
@@ -31,7 +31,7 @@
 //! Was `conversations_rail.rs` (itself `ConversationsRail.tsx`).
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use leptos::ev;
@@ -39,48 +39,43 @@ use leptos::html;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
-use crate::components::category_picker::CategoryPicker;
-use crate::components::conv_rail::{use_conversations_by_note, RailConversations};
+use crate::components::conv_rail::use_conversations_by_note;
 use crate::components::deep::ConversationFile;
-use crate::components::definitions::{ConvTag, ConvTagKind};
+use crate::components::definitions::ModeLabels;
 use crate::components::folders::MoveTo;
-use crate::components::kit::{Select, SelectOption, Sheet};
+use crate::components::kit::Sheet;
 use crate::components::lists::{icon_for, Bounds, ContextMenu, MenuItem, WindowedList};
 use crate::components::markdown::Markdown;
-use crate::components::note_reading::NoteReading;
 use crate::format::{long_date, parse_ms, when_ago};
 use crate::icons::{
-    IconArchive, IconArrowUp, IconChats, IconCheck, IconChevron, IconClock, IconClose, IconExpand,
-    IconGroup, IconIdeas, IconPencil, IconPlus, IconRepeat, IconReturn, IconSearch, IconSend,
-    IconTag, IconThink,
+    IconArchive, IconChats, IconChevron, IconClose, IconExpand, IconPencil, IconPlus, IconRepeat,
+    IconReturn, IconSearch, IconSliders,
 };
-use crate::local::listen_dom;
+use crate::local::{listen_dom, store, stored};
 use crate::on_bus;
-use crate::shared::categories::{categories, seed_from, CATEGORIES_CHANGED};
+use crate::shared::categories::seed_from;
 use crate::shared::chat::{
     delete_session, list_sessions, mark_session_opened, rename_session, set_session_archived,
     Archived, SessionSummary, SESSIONS_CHANGED, SESSION_ARCHIVED,
 };
+use crate::shared::escape::use_escape_layer;
 use crate::shared::hooks::use_remembered_open;
 use crate::shared::i18n::{t, tv};
-use crate::shared::ideas::{on_ideas_changed, reextract_session};
-use crate::shared::imports::{is_import_conversation, is_no_model_conversation, is_short};
-use crate::shared::labels::label_color;
+use crate::shared::ideas::on_ideas_changed;
+use crate::shared::note_convs::NoteConversation;
 use crate::shared::notes::{
-    archive_note, create_note, delete_note, find_rows, is_continued, is_strong, is_unread, join_rows,
-    list_notes, mark_fresh, newest_note_ids, quality_tip, rate_notes, recent_rows, rename_note,
-    row_haystack, row_name, row_preview, rows_in_view, sections as split_sections, sort_rows, sync_session_notes,
-    Metric, NoteRow, Sections, NOTES_CHANGED, READING_NOTES,
+    archive_note, create_note, delete_note, find_rows, is_unread, join_rows, list_notes, mark_fresh,
+    recent_rows, rename_note, row_haystack, row_name, row_preview, rows_in_view,
+    sections as split_sections, sort_rows, sync_session_notes, Metric, NoteRow, Sections,
+    NOTES_CHANGED,
 };
-use crate::shared::notice::{notify, warn};
+use crate::shared::notice::warn;
 use crate::shared::settings::setting;
 use crate::shared::similarity::{
     dismiss_repeat, dismissed_repeats, later_repeats, shared_words, text_similarity,
     REPEATS_CHANGED,
 };
-use crate::shared::small::{
-    categories_in_rows, mark_read, recently_read, RAIL_CAT_CHANGED, RECENT_CHANGED, RECENT_LIMIT,
-};
+use crate::shared::small::{mark_read, recently_read, RECENT_CHANGED, RECENT_LIMIT};
 use crate::shared::talks::{by_newest, file_talk_for_digest, forget_talk, Talk, TALKS_CHANGED};
 use crate::tauri::listen_scoped;
 
@@ -92,8 +87,7 @@ const HOLD_MS: u64 = 8_000;
 /// person reaches for there differs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListPrimary {
-    /// The Notes places: the row opens its note in the editor. A chat row's
-    /// second button picks the conversation back up in the chat.
+    /// The Notes places: the row opens its note in the editor.
     OpenNote,
     /// Inside the Chat tab: a chat row picks its conversation back up, and a
     /// note the writer made opens in the editor. A chat row's second button
@@ -118,66 +112,48 @@ fn ideas_line(n: i64) -> String {
     }
 }
 
-/// Which of the head's controls a button is: age, ideas and quality order the
-/// list, category narrows it to conversations wearing one.
+/// Which of the filter bubble's groups a rule belongs to: age, or the number
+/// of ideas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SortKey {
     Age,
     Ideas,
-    Quality,
-    Category,
 }
 
 impl SortKey {
+    /// The name a rule is saved under. Changing one forgets the rules saved
+    /// under it, so a new rule gets a new name.
     fn name(self) -> &'static str {
         match self {
             SortKey::Age => "Age",
             SortKey::Ideas => "Ideas",
-            SortKey::Quality => "Quality",
-            SortKey::Category => "Category",
         }
     }
 
+    /// The reverse of `name`. Names this version does not know — a rule a
+    /// past version saved and a later one dropped (Quality, Category) — are
+    /// `None`, and are left out rather than failing.
+    fn from_name(name: &str) -> Option<SortKey> {
+        match name {
+            "Age" => Some(SortKey::Age),
+            "Ideas" => Some(SortKey::Ideas),
+            _ => None,
+        }
+    }
+
+    /// The group's heading in the bubble.
     fn label(self) -> &'static str {
         match self {
-            SortKey::Age => "Sort by age",
-            SortKey::Ideas => "Sort by number of ideas",
-            SortKey::Quality => "Sort by the model's rating",
-            SortKey::Category => "Filter by category",
+            SortKey::Age => "Age",
+            SortKey::Ideas => "Ideas",
         }
     }
 
-    /// Age, ideas and quality order the list; category only narrows it, so it
-    /// never becomes a rule.
-    fn orders(self) -> bool {
-        self != SortKey::Category
-    }
-
-    fn metric(self) -> Option<Metric> {
+    fn metric(self) -> Metric {
         match self {
-            SortKey::Age => Some(Metric::Age),
-            SortKey::Ideas => Some(Metric::Ideas),
-            SortKey::Quality => Some(Metric::Quality),
-            SortKey::Category => None,
+            SortKey::Age => Metric::Age,
+            SortKey::Ideas => Metric::Ideas,
         }
-    }
-}
-
-/// Which of a row's two buttons is the second: the one that is not the click.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Second {
-    /// Pick the conversation back up in the chat.
-    Chat(i64),
-    /// Open the note it made.
-    Note(i64),
-}
-
-fn sort_icon(key: SortKey) -> AnyView {
-    match key {
-        SortKey::Age => view! { <IconClock /> }.into_any(),
-        SortKey::Ideas => view! { <IconIdeas /> }.into_any(),
-        SortKey::Quality => view! { <IconCheck /> }.into_any(),
-        SortKey::Category => view! { <IconTag /> }.into_any(),
     }
 }
 
@@ -190,29 +166,83 @@ struct SortRule {
     asc: bool,
 }
 
-/// The choices an ordering button offers, with giving it up last.
+/// The choices a group offers, with giving it up last.
 fn sort_options(key: SortKey) -> &'static [(&'static str, Option<bool>)] {
     match key {
-        SortKey::Age => &[
-            ("Oldest", Some(true)),
-            ("Newest", Some(false)),
-            ("Off", None),
-        ],
-        SortKey::Quality => &[("Worst", Some(true)), ("Best", Some(false)), ("Off", None)],
-        _ => &[("Fewest", Some(true)), ("Most", Some(false)), ("Off", None)],
+        SortKey::Age => &[("Newest", Some(false)), ("Oldest", Some(true)), ("Off", None)],
+        SortKey::Ideas => &[("Most", Some(false)), ("Fewest", Some(true)), ("Off", None)],
     }
 }
 
-/// What an applied ordering rule says on its button once the icon is gone.
+/// What an applied ordering rule is called, for the filter button's hint.
 fn rule_text(key: SortKey, asc: bool) -> &'static str {
     match (key, asc) {
         (SortKey::Age, true) => "Oldest",
         (SortKey::Age, false) => "Newest",
-        (SortKey::Quality, true) => "Worst",
-        (SortKey::Quality, false) => "Best",
-        (_, true) => "Fewest",
-        (_, false) => "Most",
+        (SortKey::Ideas, true) => "Fewest",
+        (SortKey::Ideas, false) => "Most",
     }
+}
+
+/// Whether a choice in a group is the one in force: the rule's own direction,
+/// or "Off" when the group has no rule.
+fn is_active(rule: Option<SortRule>, dir: Option<bool>) -> bool {
+    match (rule, dir) {
+        (Some(r), Some(asc)) => r.asc == asc,
+        (Some(_), None) => false,
+        (None, None) => true,
+        (None, Some(_)) => false,
+    }
+}
+
+/// Add, change or drop one ordering rule, keeping its place in the stack.
+fn apply_rule(rules: &mut Vec<SortRule>, key: SortKey, dir: Option<bool>) {
+    let at = rules.iter().position(|r| r.key == key);
+    match (dir, at) {
+        (None, _) => rules.retain(|r| r.key != key),
+        (Some(asc), Some(i)) => rules[i] = SortRule { key, asc },
+        (Some(asc), None) => rules.push(SortRule { key, asc }),
+    }
+}
+
+/// Where the rules in force are kept between visits.
+const RULES_KEY: &str = "rail.sortRules";
+
+/// The rules as saved: `Age:desc,Ideas:asc`, in stacking order.
+fn rules_to_text(rules: &[SortRule]) -> String {
+    rules
+        .iter()
+        .map(|r| format!("{}:{}", r.key.name(), if r.asc { "asc" } else { "desc" }))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// The rules back out of what was saved. A part that is not a rule this
+/// version knows — an unknown name, no direction, anything unreadable, or a
+/// group given twice — is skipped without a word, so a rule a past version
+/// saved and this one has dropped costs only itself, never the others.
+fn rules_from_text(text: &str) -> Vec<SortRule> {
+    let mut out: Vec<SortRule> = Vec::new();
+    for part in text.split(',') {
+        let Some((name, dir)) = part.split_once(':') else { continue };
+        let Some(key) = SortKey::from_name(name.trim()) else { continue };
+        let asc = match dir.trim() {
+            "asc" => true,
+            "desc" => false,
+            _ => continue,
+        };
+        if out.iter().all(|r| r.key != key) {
+            out.push(SortRule { key, asc });
+        }
+    }
+    out
+}
+
+/// The parts of a row's one line of subtext, in order, with the empty ones
+/// left out. A later part (what has been mapped out of the note) is one more
+/// entry here, nothing else.
+fn row_subtext_parts(when: &str, detail: &str) -> Vec<String> {
+    [when, detail].into_iter().filter(|p| !p.is_empty()).map(str::to_string).collect()
 }
 
 /// One turn of a kept talk, back out of its transcript.
@@ -348,9 +378,55 @@ struct TalkMenu {
 /// One folding section of the list, laid out before it is drawn.
 struct Section {
     key: &'static str,
-    list: Vec<NoteRow>,
+    lines: Vec<Line>,
     open: bool,
     head: Option<AnyView>,
+}
+
+/// One line of a section: a note, or one of the conversations had about it,
+/// drawn under it. Notes and conversations are different heights, which is
+/// what `WindowedList`'s `kind` is for.
+#[derive(Clone, Debug, PartialEq)]
+enum Line {
+    Note {
+        row: NoteRow,
+        /// Conversations follow, so no rule is drawn under the note itself.
+        kids: bool,
+    },
+    Conv {
+        conv: NoteConversation,
+        /// The last of its note's conversations: the rule goes under it.
+        end: bool,
+    },
+}
+
+/// Which measured height a line has: 0 for a note, 1 for a conversation.
+fn line_kind(line: &Line) -> usize {
+    usize::from(matches!(line, Line::Conv { .. }))
+}
+
+/// A section's notes as lines. With `convs`, each note is followed by the
+/// conversations had about it, most recent first (as `by_note` hands them);
+/// a note in `gone` is being deleted and takes its conversations with it.
+fn lines_of(
+    list: Vec<NoteRow>,
+    convs: Option<&HashMap<i64, Vec<NoteConversation>>>,
+    gone: &HashSet<i64>,
+) -> Vec<Line> {
+    let mut out: Vec<Line> = Vec::with_capacity(list.len());
+    for row in list {
+        let kids: &[NoteConversation] = match (convs, row.note_id()) {
+            (Some(all), Some(id)) if !gone.contains(&row.key()) => {
+                all.get(&id).map_or(&[][..], Vec::as_slice)
+            }
+            _ => &[],
+        };
+        out.push(Line::Note { row, kids: !kids.is_empty() });
+        for (i, conv) in kids.iter().enumerate() {
+            out.push(Line::Conv { conv: conv.clone(), end: i + 1 == kids.len() });
+        }
+    }
+    out
 }
 
 #[component]
@@ -385,10 +461,6 @@ pub fn NotesList(
     /// editor on screen if it is not already.
     #[prop(optional, into)]
     on_open_note: Option<Callback<i64>>,
-    /// Take the writer to the chat, with a question to leave in its box, from
-    /// the reading panel "what is all this about?" opens.
-    #[prop(optional, into)]
-    on_chat: Option<Callback<Option<String>>>,
     /// The list's last row, under the part that scrolls and always in view.
     /// The host puts there what belongs with the list but is not a note: the
     /// chat's folder, which the conversation is filed in.
@@ -415,15 +487,7 @@ pub fn NotesList(
     let renaming = RwSignal::new(None::<(i64, String)>);
     // The note or conversation being filed somewhere else, or somewhere new.
     let moving = RwSignal::new(None::<MoveTarget>);
-    // A conversation whose category is being picked, and the box of the row it
-    // was asked from, which the picker grows out of.
-    let picking = RwSignal::new(None::<(i64, Bounds)>);
-    let row_box = StoredValue::new(None::<Bounds>);
     let creating = RwSignal::new(false);
-    // Ratings are being handed out: the model reads every note, which is slow.
-    let rating = RwSignal::new(false);
-    // The notes "what is all this about?" is reading together, while it is open.
-    let reading = RwSignal::new(None::<Vec<i64>>);
     // Bumped per read: a slow answer for a read already overtaken is dropped.
     let ticket = StoredValue::new(0u64);
     // Archived ones are out of the way, not gone — one toggle brings them back.
@@ -431,10 +495,7 @@ pub fn NotesList(
     // The filter box, folded away until the magnifying glass is clicked.
     let finding = RwSignal::new(false);
     let query = RwSignal::new(String::new());
-    // The category the search is narrowed to, from the dropdown.
-    let cat_filter = RwSignal::new(String::new());
     // Which sections are unfolded, remembered between visits and restarts.
-    let (unread_open, toggle_unread) = use_remembered_open("rail.unreadOpen", true);
     let (rest_open, toggle_rest) = use_remembered_open("rail.restOpen", true);
     let (bubik_open, toggle_bubik) = use_remembered_open("rail.bubikOpen", false);
     let (repeats_open, toggle_repeats) = use_remembered_open("rail.repeatsOpen", true);
@@ -442,24 +503,24 @@ pub fn NotesList(
     let recent_entries = RwSignal::new(recently_read());
     // How many the recent section holds, from Settings. 0 keeps it out.
     let recent_count = setting(|s| s.rail_recent_count);
-    // Whether a row says its category as a word, or only as a dot. A preview
-    // switch in Settings, read here so the rail redraws the moment it moves.
-    let cat_in_rows = RwSignal::new(categories_in_rows());
-    // The ordering rules in force, in the order they were added. Several stack:
-    // the first orders the list, the next breaks its ties. Empty is the app's
-    // own order: notes as they were last edited.
-    let rules = RwSignal::new(Vec::<SortRule>::new());
-    // Which sort button has been clicked and is showing its choices in place.
-    let open_sort = RwSignal::new(None::<SortKey>);
+    // The ordering rules in force, in the order they were added, and kept
+    // between visits. Several stack: the first orders the list, the next
+    // breaks its ties. Empty is the app's own order: notes as they were last
+    // edited.
+    let rules = RwSignal::new(rules_from_text(&stored(RULES_KEY).unwrap_or_default()));
+    Effect::new(move |_| store(RULES_KEY, &rules.with(|r| rules_to_text(r))));
     // Talks with Bubik: their own section, never filed with the conversations.
     let talks = RwSignal::new(by_newest());
     let reading_talk = RwSignal::new(None::<Talk>);
-    // Each conversation's category, by id.
-    let cat_map = RwSignal::new(categories());
     // Deleted, but held back for a while behind a notice that can restore it.
     // The row keeps its place so the notice sits where it was. By row key.
     let doomed = RwSignal::new(HashSet::<i64>::new());
     let doomed_talks = RwSignal::new(HashSet::<i64>::new());
+    // The same for the conversation rows under a note, by session id.
+    let doomed_convs = RwSignal::new(HashSet::<i64>::new());
+    // A conversation row right-clicked or being renamed, by session id.
+    let conv_menu = RwSignal::new(None::<i64>);
+    let conv_renaming = RwSignal::new(None::<(i64, String)>);
     // A talk with Bubik right-clicked, and where.
     let talk_menu = RwSignal::new(None::<TalkMenu>);
     // The one row being pointed at, so only it draws its icons.
@@ -542,8 +603,9 @@ pub fn NotesList(
                 let _ = archived_now.try_set(archived);
             }
             // The categories the app assigned — the live annotation's, the
-            // digest's — go into the picker's cache, so the list it offers is
-            // the same list the categories on conversations come from.
+            // digest's — go into the shared category cache (`shared::categories`),
+            // which other places read. The list no longer shows them, but it
+            // is still where every conversation is read, so it keeps feeding it.
             seed_from(list.iter().map(|s| (s.id, s.category.as_str())));
             // Only what really moved is set: a save in the editor announces
             // itself, and a list rebuilt for nothing would drop the box a row
@@ -570,12 +632,6 @@ pub fn NotesList(
     on_bus!(RECENT_CHANGED, move |()| {
         let _ = recent_entries.try_set(recently_read());
     });
-    on_bus!(RAIL_CAT_CHANGED, move |()| {
-        let _ = cat_in_rows.try_set(categories_in_rows());
-    });
-    on_bus!(CATEGORIES_CHANGED, move |()| {
-        let _ = cat_map.try_set(categories());
-    });
     on_bus!(TALKS_CHANGED, move |()| {
         let _ = talks.try_set(by_newest());
     });
@@ -599,8 +655,7 @@ pub fn NotesList(
     });
 
     {
-        // A click anywhere but on the sort controls folds the open one away,
-        // and one anywhere but on a row's own buttons puts its words back.
+        // A click anywhere but on a row's own buttons puts its words back.
         // Registered once: the scope it belongs to is the rail's.
         let doc: web_sys::EventTarget = document().into();
         listen_dom(&doc, "mousedown", None, move |e| {
@@ -617,11 +672,13 @@ pub fn NotesList(
                     .as_ref()
                     .is_some_and(|t| t.closest(sel).ok().flatten().is_some())
             };
-            if open_sort.try_get_untracked().flatten().is_some() && !inside(".rail-sorts") {
-                let _ = open_sort.try_set(None);
-            }
-            if menu.try_get_untracked().flatten().is_some() && !inside(".menu-btn, .tag-menu") {
-                let _ = menu.try_set(None);
+            if !inside(".menu-btn") {
+                if menu.try_get_untracked().flatten().is_some() {
+                    let _ = menu.try_set(None);
+                }
+                if conv_menu.try_get_untracked().flatten().is_some() {
+                    let _ = conv_menu.try_set(None);
+                }
             }
         });
     }
@@ -713,16 +770,10 @@ pub fn NotesList(
     // and lowercasing all of them on every letter is the whole cost of
     // filtering.
     let haystacks = Memo::new(move |_| {
-        let map = cat_map.get();
         let mut out: HashMap<i64, String> = HashMap::new();
         rows.with(|all| {
             for r in all.iter().flatten() {
-                let cat = r
-                    .session_id()
-                    .and_then(|id| map.get(&id))
-                    .map(String::as_str)
-                    .unwrap_or("");
-                out.insert(r.key(), row_haystack(r, cat));
+                out.insert(r.key(), row_haystack(r));
             }
         });
         out
@@ -741,41 +792,21 @@ pub fn NotesList(
     // never jumps around.
     let sorted = Memo::new(move |_| {
         let mut list = shown.get();
-        let rules: Vec<(Metric, bool)> = rules
-            .get()
-            .iter()
-            .filter_map(|r| r.key.metric().map(|m| (m, r.asc)))
-            .collect();
+        let rules: Vec<(Metric, bool)> =
+            rules.get().iter().map(|r| (r.key.metric(), r.asc)).collect();
         sort_rows(&mut list, &rules, &|r| parse_ms(r.age_text()).unwrap_or(0.0));
         list
     });
     // Every word has to be in there somewhere, in any order: "tax march" finds
-    // a note called "March, and the tax thing". A category filter narrows to
-    // the chats wearing it; a note the writer made has no category, so it is
-    // hidden for as long as one is chosen.
+    // a note called "March, and the tax thing".
     let found = Memo::new(move |_| {
         let list = sorted.get();
         let words = words.get();
-        let cat = cat_filter.get();
-        if words.is_empty() && cat.is_empty() {
+        if words.is_empty() {
             return list;
         }
         let hay = haystacks.get();
-        let map = cat_map.get();
-        find_rows(list, &hay, &words, &map, &cat)
-    });
-    // Every category in use, in any folder — the cache is keyed by
-    // conversation, not by the folder the rail happens to be showing.
-    let all_categories = Memo::new(move |_| {
-        let mut set = BTreeSet::new();
-        cat_map.with(|m| {
-            for c in m.values() {
-                if !c.is_empty() {
-                    set.insert(c.clone());
-                }
-            }
-        });
-        set.into_iter().collect::<Vec<_>>()
+        find_rows(list, &hay, &words)
     });
     let found_talks = Memo::new(move |_| {
         if show_archived.get() {
@@ -872,19 +903,6 @@ pub fn NotesList(
         })
     });
 
-    // Add, change or drop one ordering rule, keeping its place in the stack.
-    let apply_rule = Callback::new(move |(key, asc): (SortKey, Option<bool>)| {
-        rules.update(|rs| {
-            let at = rs.iter().position(|r| r.key == key);
-            match (asc, at) {
-                (None, _) => rs.retain(|r| r.key != key),
-                (Some(asc), Some(i)) => rs[i] = SortRule { key, asc },
-                (Some(asc), None) => rs.push(SortRule { key, asc }),
-            }
-        });
-        open_sort.set(None);
-    });
-
     // ── what a row can do ───────────────────────────────────────────────────
 
     // Open a note in the editor, and tell the host so it can bring the editor
@@ -933,71 +951,39 @@ pub fn NotesList(
 
     // What a row is called when it has no name of any kind.
     let untitled = move |r: &NoteRow| match r.session_id() {
-        Some(id) => tv("rail_untitled", &[("n", &id)]),
+        Some(id) => tv("notes_list_untitled", &[("n", &id)]),
         None => t("notes_untitled"),
     };
 
-    // A right-clicked row's actions, laid out in place of its text. Kept for
-    // just the one row, and ordered so the kinds sit together: reading and
-    // renaming, then filing, then the delete.
+    // A right-clicked note's actions, laid out in place of its text: one menu
+    // for every row, whatever the note is made of. Rename leads; then what
+    // needs the conversation behind the note, which every note shows but a
+    // note with none greys out with the reason; then filing; then the delete.
     let menu_items = move |r: &NoteRow| -> Vec<MenuItem> {
         let (key, note, session, archived) = (r.key(), r.note_id(), r.session_id(), r.archived());
         let name = row_name(r, &untitled(r));
         let mut out: Vec<(usize, MenuItem)> = Vec::new();
         let mut add = |item: MenuItem| out.push((out.len(), item));
 
-        let open_item = note.map(|id| {
-            MenuItem::new("Open the note", Callback::new(move |()| open_it(id)))
-                .group("work")
-                .icon(|| view! { <IconPencil /> })
-        });
-        let continue_item = session.map(|id| {
-            MenuItem::new("Continue the chat", Callback::new(move |()| on_continue.run(id)))
-                .group("work")
-                .icon(|| view! { <IconSend /> })
-        });
-        // What a click on the row does comes first.
-        let (first, then) = match primary {
-            ListPrimary::OpenNote => (open_item, continue_item),
-            ListPrimary::ContinueChat => (continue_item, open_item),
-        };
-        for item in [first, then].into_iter().flatten() {
-            add(item);
-        }
-        if let Some(id) = session {
-            add(
-                MenuItem::new("Open the transcript", Callback::new(move |()| open_transcript(id)))
-                    .group("work")
-                    .icon(|| view! { <IconExpand /> }),
-            );
-        }
         add(MenuItem::new(
             "Rename",
             Callback::new(move |()| renaming.set(Some((key, name.clone())))),
         )
         .group("work"));
-        if let Some(id) = session {
-            // Put it back in the digest for a full re-read, useful when the
-            // extraction prompt has changed or a read went badly. Nothing is
-            // cleared: its ideas stay exactly as they are until the new read
-            // succeeds.
-            add(
-                MenuItem::new(
-                    "Read it again",
-                    Callback::new(move |()| {
-                        leptos::task::spawn_local(async move {
-                            match reextract_session(id).await {
-                                Ok(_) => refresh(),
-                                Err(e) => {
-                                    let _ = error.try_set(Some(e));
-                                }
-                            }
-                        });
-                    }),
-                )
-                .group("work"),
-            );
+        let mut transcript = MenuItem::new(
+            "Open the transcript",
+            Callback::new(move |()| {
+                if let Some(id) = session {
+                    open_transcript(id);
+                }
+            }),
+        )
+        .group("work")
+        .icon(|| view! { <IconExpand /> });
+        if session.is_none() {
+            transcript = transcript.off(t("notes_list_no_chat"));
         }
+        add(transcript);
 
         let mut aside = MenuItem::new(
             if archived { "Put back" } else { "Set aside" },
@@ -1010,9 +996,9 @@ pub fn NotesList(
             ViewFn::from(|| view! { <IconArchive /> })
         });
         // Putting something away is easily done by mistake, so it asks once —
-        // but taking it back out is not.
+        // but taking it back out is not. On the button it reads "Archive".
         if !archived {
-            aside = aside.confirm(t("notes_list_aside_ask"));
+            aside = aside.tip("Archive").confirm(t("notes_list_aside_ask"));
         }
         add(aside);
         let target = match (note, session) {
@@ -1027,32 +1013,10 @@ pub fn NotesList(
             )
             .group("file"));
         }
-        if let Some(id) = session {
-            // Its category — the one-word type the map sorts conversations by.
-            // "Category", never "group": Bubik heard "group these conversations"
-            // as a request to file them into a folder, and folders are a
-            // different thing entirely. A note the writer made has none.
-            add(
-                MenuItem::new(
-                    "Category…",
-                    Callback::new(move |()| {
-                        let at = row_box.get_value().unwrap_or(Bounds {
-                            left: 0.0,
-                            top: 0.0,
-                            width: 0.0,
-                            height: 0.0,
-                        });
-                        picking.set(Some((id, at)));
-                    }),
-                )
-                .group("file")
-                .icon(|| view! { <IconGroup /> }),
-            );
-        }
         // The first press arms it and says what will go; the second does it,
-        // and the row then waits behind a notice that restores it. What goes
-        // depends on what the row is: a conversation takes its ideas and its
-        // note along.
+        // and the row then waits behind a notice that restores it. A note
+        // made from a conversation is deleted by deleting the conversation,
+        // which takes its ideas and its note along, and the question says so.
         add(MenuItem::new(
             "Delete",
             Callback::new(move |()| delete_later(key, note, session)),
@@ -1088,9 +1052,97 @@ pub fn NotesList(
         out.into_iter().map(|(_, item)| item).collect()
     };
 
+    // ── a conversation's own row ────────────────────────────────────────────
+
+    // The note a conversation made, when the list holds it: a conversation
+    // that became a note is named by that note, so renaming it renames the
+    // note, and deleting it takes the note away from the editor.
+    let note_of = move |sid: i64| -> Option<i64> {
+        rows.with_untracked(|all| {
+            all.as_ref()
+                .and_then(|all| all.iter().find(|r| r.session_id() == Some(sid)))
+                .and_then(NoteRow::note_id)
+        })
+    };
+    let rename_conv = move |sid: i64, typed: String| {
+        let note = note_of(sid);
+        leptos::task::spawn_local(async move {
+            let done = match note {
+                Some(id) => rename_note(id, &typed).await.map(|_| ()),
+                None => rename_session(sid, &typed).await,
+            };
+            match done {
+                Ok(()) => refresh(),
+                Err(e) => {
+                    let _ = error.try_set(Some(e));
+                }
+            }
+        });
+    };
+    let delete_conv_later = move |sid: i64| {
+        let note = note_of(sid);
+        doomed_convs.update(|d| {
+            d.insert(sid);
+        });
+        if let Some(gone) = on_gone {
+            gone.run(sid);
+        }
+        hold(format!("c{sid}"), move || {
+            leptos::task::spawn_local(async move {
+                match delete_session(sid).await {
+                    // As for a note: the editor is told only once it has
+                    // happened, while it can still be taken back.
+                    Ok(()) => {
+                        if note.is_some() && open_note.try_get_untracked().flatten() == note {
+                            let _ = open_note.try_set(None);
+                        }
+                    }
+                    Err(e) => {
+                        let _ = error.try_set(Some(e));
+                    }
+                }
+                let _ = doomed_convs.try_update(|d| {
+                    d.remove(&sid);
+                });
+                refresh();
+            });
+        });
+    };
+    let undelete_conv = move |sid: i64| {
+        restore(&format!("c{sid}"));
+        doomed_convs.update(|d| {
+            d.remove(&sid);
+        });
+    };
+    // A conversation's actions, in the same shape as a note's: rename, set
+    // aside (an "Archive" on the button), delete.
+    let conv_menu_items = move |c: &NoteConversation| -> Vec<MenuItem> {
+        let sid = c.session_id;
+        let title = c.title.clone();
+        vec![
+            MenuItem::new(
+                "Rename",
+                Callback::new(move |()| conv_renaming.set(Some((sid, title.clone())))),
+            )
+            .group("work"),
+            MenuItem::new(
+                "Set aside",
+                Callback::new(move |()| set_aside(None, Some(sid), true)),
+            )
+            .group("file")
+            .icon(|| view! { <IconArchive /> })
+            .tip("Archive")
+            .confirm(t("notes_list_aside_ask")),
+            MenuItem::new("Delete", Callback::new(move |()| delete_conv_later(sid)))
+                .group("danger")
+                .danger()
+                .confirm(t("notes_list_delete_conv_ask")),
+        ]
+    };
+
     // ── one row ─────────────────────────────────────────────────────────────
 
-    let row = move |r: NoteRow, last: bool| -> AnyView {
+    let row = move |r: NoteRow, last: bool, kids: bool| -> AnyView {
         let key = r.key();
         let (note_id, session_id) = (r.note_id(), r.session_id());
         let is_chat = r.is_chat();
@@ -1110,15 +1162,6 @@ pub fn NotesList(
         // Everything below the first line is the conversation's: a note the
         // writer made has a date and a word count, and nothing else.
         let session = r.session.clone();
-        let imported = session.as_ref().is_some_and(|s| is_import_conversation(&s.model));
-        let no_model = session.as_ref().is_some_and(|s| is_no_model_conversation(&s.model));
-        let short = session.as_ref().is_some_and(is_short);
-        let unread = r.unread();
-        let continued = session.as_ref().is_some_and(is_continued);
-        let category = session_id
-            .map(|id| cat_map.with(|m| m.get(&id).cloned().unwrap_or_default()))
-            .unwrap_or_default();
-        let as_word = cat_in_rows.get();
         let when = match (&session, &r.note) {
             (Some(s), _) if !s.started_at.is_empty() => long_date(&s.started_at),
             (Some(_), _) => String::new(),
@@ -1130,17 +1173,18 @@ pub fn NotesList(
             1 => t("notes_word"),
             n => tv("notes_words", &[("n", &n)]),
         };
-        let turns = session.as_ref().map_or(0, |s| s.turn_count);
         let idea_count = session.as_ref().map_or(0, |s| s.idea_count);
-        let digested = session.as_ref().map_or(0, |s| s.digested_turns);
         let reread = session.as_ref().is_some_and(|s| s.reread_queued);
         let repeat = session_id.and_then(|id| repeats.with(|r| r.get(&id).copied()));
-        // A note the model rated well says why when it is pointed at.
-        let strong = r
-            .note
-            .as_ref()
-            .and_then(|n| n.quality.filter(|q| is_strong(Some(*q))).map(|q| (q, &n.quality_why)))
-            .map(|(q, why)| quality_tip(q, why, &t("notes_rate_strong")));
+        // What a conversation found is said only when it found something: "0
+        // ideas" on one nobody has read yet reads as a verdict that nothing
+        // was in it.
+        let detail = match (is_chat, idea_count) {
+            (true, 0) => String::new(),
+            (true, n) => ideas_line(n),
+            (false, _) => words_line,
+        };
+        let sub = row_subtext_parts(&when, &detail).join(" · ");
         // The whole row, kept for the two callbacks that need one — the
         // actions and the menu they come from.
         let this = StoredValue::new(r);
@@ -1168,17 +1212,13 @@ pub fn NotesList(
             // A conversation with no note has nothing to open, only its actions.
             (_, _, None) => menu.set(Some(this.get_value())),
         };
-        // The row's second button, for a chat only: the other of the two.
-        let second = match (primary, session_id, note_id) {
-            (ListPrimary::OpenNote, Some(id), _) => Some(Second::Chat(id)),
-            (ListPrimary::ContinueChat, Some(_), Some(id)) => Some(Second::Note(id)),
+        // In the Chat tab a click continues the conversation, so the note it
+        // made is reached by the row's second button.
+        let second_note = match (primary, session_id, note_id) {
+            (ListPrimary::ContinueChat, Some(_), Some(id)) => Some(id),
             _ => None,
         };
-        let row_tip = if is_chat && primary == ListPrimary::ContinueChat {
-            t("rail_continue_tip")
-        } else {
-            t("notes_list_open_tip")
-        };
+        let row_tip = (is_chat && primary == ListPrimary::ContinueChat).then(|| t("rail_continue_tip"));
 
         view! {
             <li
@@ -1189,6 +1229,9 @@ pub fn NotesList(
                     }
                     if last {
                         c.push_str(" last");
+                    }
+                    if kids {
+                        c.push_str(" has-kids");
                     }
                     c
                 }
@@ -1221,17 +1264,11 @@ pub fn NotesList(
                 }
                 on:contextmenu=move |e: ev::MouseEvent| {
                     e.prevent_default();
-                    // Where the row is, for what its actions open beside it.
-                    if let Some(el) = e
-                        .current_target()
-                        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
-                    {
-                        row_box.set_value(Some(Bounds::of(&el)));
-                    }
                     // The row's text is swapped for its actions, in place. A
                     // second right-click on the same row puts the words back.
                     let same = menu.get_untracked().as_ref().map(NoteRow::key) == Some(key);
                     menu.set(if same { None } else { Some(this.get_value()) });
+                    conv_menu.set(None);
                 }
             >
                 {move || {
@@ -1284,46 +1321,6 @@ pub fn NotesList(
                         }
                             .into_any()
                     } else {
-                        // Both marks stand on their own, not in place of each
-                        // other: a short import is both brought in and brief, so
-                        // it carries the imported tag and the short mark.
-                        let cat = category.clone();
-                        let category_mark = if cat.is_empty() {
-                            None
-                        } else if as_word {
-                            // Preview: the category as a word in the row, in the
-                            // colour the map paints it, rather than only a dot
-                            // the hover has to name.
-                            let color = label_color(&cat);
-                            Some(
-                                view! {
-                                    <span
-                                        class="cat-chip"
-                                        style=format!(
-                                            "color: {color}; border-color: {color}",
-                                        )
-                                    >
-                                        {cat.clone()}
-                                    </span>
-                                }
-                                .into_any(),
-                            )
-                        } else {
-                            // The category's own colour — the same colour the map
-                            // paints the group — naming itself on hover, where
-                            // the word used to sit as a chip.
-                            let color = label_color(&cat);
-                            let tip = cat.clone();
-                            let named = format!("Category: {cat}");
-                            Some(
-                                view! {
-                                    <span class="group-dot primary" data-tip=tip aria-label=named>
-                                        <i style=format!("background: {color}")></i>
-                                    </span>
-                                }
-                                .into_any(),
-                            )
-                        };
                         let recent_note = session_id
                             .and_then(|id| opened_at.with(|m| m.get(&id).cloned()))
                             .filter(|_| session_id.is_some_and(|id| in_recent.with(|r| r.contains(&id))))
@@ -1335,49 +1332,10 @@ pub fn NotesList(
                                 }
                                 .into_any()
                             });
-                        // "0 ideas" on one nobody has read yet reads as a verdict
-                        // that nothing was in it.
-                        let ideas_mark = if continued {
-                            view! {
-                                <span class="rail-ideas">{ideas_line(idea_count)}</span>
-                                " "
-                                <span class="rail-continued" data-tip=t("rail_continued_tip")>
-                                    {tv("rail_continued_mark", &[("n", &(turns - digested))])}
-                                </span>
-                            }
-                                .into_any()
-                        } else if unread {
-                            view! { <span class="rail-ideas">{t("rail_unread_mark")}</span> }
-                                .into_any()
-                        } else {
-                            view! {
-                                <span class=if idea_count == 0 {
-                                    "rail-ideas none"
-                                } else {
-                                    "rail-ideas"
-                                }>{ideas_line(idea_count)}</span>
-                            }
-                                .into_any()
-                        };
-                        let meta = if is_chat {
-                            view! {
-                                {when.clone()} " · "
-                                {tv("rail_turns", &[("n", &turns)])} " · " {ideas_mark}
-                            }
-                            .into_any()
-                        } else if words_line.is_empty() {
-                            view! { {when.clone()} }.into_any()
-                        } else {
-                            view! { {when.clone()} " · " {words_line.clone()} }.into_any()
-                        };
                         view! {
                             <button
                                 class=move || {
-                                    let mut c = if imported {
-                                        String::from("rail-row imported")
-                                    } else {
-                                        String::from("rail-row")
-                                    };
+                                    let mut c = String::from("rail-row");
                                     if is_open.get() {
                                         c.push_str(" open");
                                     }
@@ -1403,16 +1361,7 @@ pub fn NotesList(
                                             <IconChats />
                                         </span>
                                     })}
-                                    {category_mark}
-                                    {imported.then(|| view! { <ConvTag kind=ConvTagKind::Import compact=true /> })}
-                                    {no_model.then(|| view! { <ConvTag kind=ConvTagKind::NoModel compact=true /> })}
-                                    {short.then(|| view! { <ConvTag kind=ConvTagKind::Short compact=true /> })}
                                     <span class="rail-title-text">{name.clone()}</span>
-                                    {strong.clone().map(|tip| view! {
-                                        <span class="rail-strong" data-tip=tip.clone() aria-label=tip>
-                                            "★"
-                                        </span>
-                                    })}
                                     {recent_note}
                                     {reread.then(|| {
                                         view! {
@@ -1428,7 +1377,7 @@ pub fn NotesList(
                                 // Always drawn, even empty: the windowed list
                                 // counts on every row being the same height.
                                 <span class="rail-preview">{preview.clone()}</span>
-                                <span class="rail-meta">{meta}</span>
+                                <span class="rail-sub">{sub.clone()}</span>
                             </button>
                         }
                             .into_any()
@@ -1468,41 +1417,141 @@ pub fn NotesList(
                         </button>
                     }
                 })}
-                {second.map(|which| {
-                    let tip = match which {
-                        Second::Chat(_) => t("notes_list_continue_tip"),
-                        Second::Note(_) => t("notes_list_note_tip"),
-                    };
+                {second_note.map(|id| {
+                    let tip = t("notes_list_note_tip");
                     view! {
                         <button
                             class="icon-btn rail-continue nt-row-btn"
                             data-tip=tip.clone()
                             aria-label=tip
-                            disabled=move || matches!(which, Second::Chat(_)) && busy.get()
-                            on:click=move |_| match which {
-                                Second::Chat(id) => on_continue.run(id),
-                                Second::Note(id) => open_it(id),
-                            }
+                            on:click=move |_| open_it(id)
                         >
                             // Drawn only for the row being pointed at. A rail of
                             // thousands paid for every one of them on every
                             // restyle. The button keeps its size either way, so
                             // nothing moves when it appears.
-                            {move || {
-                                (hover.get() == Some(key))
-                                    .then(|| match which {
-                                        Second::Chat(_) => view! { <IconSend /> }.into_any(),
-                                        Second::Note(_) => view! { <IconPencil /> }.into_any(),
-                                    })
-                            }}
+                            {move || (hover.get() == Some(key)).then(|| view! { <IconPencil /> })}
                         </button>
                     }
                 })}
-                // The conversations had about this note, longest first, under
-                // its title. Most notes have none and draw nothing here.
+            </li>
+        }
+        .into_any()
+    };
+
+    // A conversation had about a note, as a row under it: a chat mark, its
+    // title, and the modes it was used in. A click picks it back up in the chat.
+    let conv_row = move |c: NoteConversation, end: bool, last: bool| -> AnyView {
+        let sid = c.session_id;
+        let title = c.title.clone();
+        let modes = c.modes.clone();
+        if doomed_convs.with(|d| d.contains(&sid)) {
+            return view! {
+                <DeletedNotice
+                    name=title
+                    last=last
+                    child=true
+                    on_restore=Callback::new(move |()| undelete_conv(sid))
+                />
+            }
+            .into_any();
+        }
+        let this = StoredValue::new(c);
+        let is_open = Signal::derive(move || open_id.get() == Some(sid));
+        let renaming_here =
+            Memo::new(move |_| conv_renaming.with(|r| r.as_ref().map(|(rid, _)| *rid) == Some(sid)));
+        let rename_box = NodeRef::<html::Input>::new();
+        let tip = format!("{title} — {}", t("rail_continue_tip"));
+
+        view! {
+            <li
+                class=if last {
+                    "rail-item rail-child last"
+                } else if end {
+                    "rail-item rail-child end"
+                } else {
+                    "rail-item rail-child"
+                }
+                on:contextmenu=move |e: ev::MouseEvent| {
+                    e.prevent_default();
+                    // As on a note's row: a second right-click puts the words back.
+                    let same = conv_menu.get_untracked() == Some(sid);
+                    conv_menu.set(if same { None } else { Some(sid) });
+                    menu.set(None);
+                }
+            >
                 {move || {
-                    let list = note_id.and_then(|id| note_convs.with(|m| m.get(&id).cloned()))?;
-                    Some(view! { <RailConversations rows=list on_open=on_continue busy=busy /> })
+                    if renaming_here.get() {
+                        let node = rename_box;
+                        crate::local::frame(move || {
+                            if let Some(el) = node.try_get_untracked().flatten() {
+                                let _ = el.focus();
+                            }
+                        });
+                        view! {
+                            <input
+                                class="field rail-rename"
+                                node_ref=rename_box
+                                prop:value=move || {
+                                    conv_renaming
+                                        .with(|r| r.as_ref().map(|(_, v)| v.clone()).unwrap_or_default())
+                                }
+                                on:input=move |e| conv_renaming.set(Some((sid, event_target_value(&e))))
+                                on:blur=move |_| conv_renaming.set(None)
+                                on:keydown=move |e: ev::KeyboardEvent| {
+                                    if e.key() == "Escape" {
+                                        conv_renaming.set(None);
+                                    }
+                                    if e.key() != "Enter" {
+                                        return;
+                                    }
+                                    let typed = conv_renaming
+                                        .with(|r| r.as_ref().map(|(_, v)| v.trim().to_string()));
+                                    conv_renaming.set(None);
+                                    if let Some(typed) = typed.filter(|n| !n.is_empty()) {
+                                        rename_conv(sid, typed);
+                                    }
+                                }
+                            />
+                        }
+                            .into_any()
+                    } else {
+                        let modes = modes.clone();
+                        let title = title.clone();
+                        view! {
+                            <button
+                                type="button"
+                                class=move || if is_open.get() { "rail-row rail-conv-row open" } else { "rail-row rail-conv-row" }
+                                aria-current=move || is_open.get().then_some("true")
+                                disabled=move || busy.get()
+                                data-tip=tip.clone()
+                                on:click=move |_| on_continue.run(sid)
+                            >
+                                <span class="rail-name">
+                                    <span class="nt-row-chat" aria-hidden="true">
+                                        <IconChats />
+                                    </span>
+                                    <span class="rail-title-text">{title}</span>
+                                    <ModeLabels modes=modes compact=true />
+                                </span>
+                            </button>
+                        }
+                            .into_any()
+                    }
+                }}
+                {move || {
+                    (conv_menu.get() == Some(sid))
+                        .then(|| {
+                            let items = conv_menu_items(&this.get_value());
+                            view! {
+                                <div class="rail-menu-drop">
+                                    <RailMenu
+                                        items=items
+                                        on_close=Callback::new(move |()| conv_menu.set(None))
+                                    />
+                                </div>
+                            }
+                        })
                 }}
             </li>
         }
@@ -1514,14 +1563,16 @@ pub fn NotesList(
     let sections = move || -> Vec<Section> {
         let found = found.get();
         let recent = recent.get();
-        // Not read yet goes first and on its own: "0 ideas" on one of these
-        // means nobody has looked, not that nothing was there. The archived
-        // view is one list, as before.
-        let archived_view = show_archived.get();
-        let Sections { unread: unread_list, rest: rest_list, repeats: repeats_list } =
-            repeats.with(|repeats| split_sections(&found, archived_view, repeats));
-        let unread_empty = unread_list.is_empty();
+        let Sections { rest: rest_list, repeats: repeats_list } =
+            repeats.with(|repeats| split_sections(&found, repeats));
         let arrived_ids = arrived.get();
+        // Only the main section carries the conversations under their notes:
+        // Recent and Likely repeated are copies, and a note's conversations
+        // would be drawn again under each of its copies. A note being deleted
+        // takes its conversations out of sight with it.
+        let gone = doomed.get();
+        let rest_lines = note_convs.with(|convs| lines_of(rest_list.clone(), Some(convs), &gone));
+        let alone = recent.is_empty() && repeats_list.is_empty();
 
         let recent_head = view! {
             <button
@@ -1534,18 +1585,8 @@ pub fn NotesList(
             </button>
         }
         .into_any();
-        let unread_head = view! {
-            <button
-                class="rail-section-head"
-                aria-expanded=unread_open.get().to_string()
-                on:click=move |_| toggle_unread.run(())
-            >
-                <IconChevron attr:class=if unread_open.get() { "flip" } else { "" } />
-                {tv("rail_unread", &[("n", &unread_list.len())])}
-            </button>
-        }
-        .into_any();
-        let rest_head = (unread_list.len() > 0).then(|| {
+        // Alone, the notes have no heading to unfold them by.
+        let rest_head = (!alone).then(|| {
             view! {
                 <button
                     class="rail-section-head"
@@ -1575,29 +1616,21 @@ pub fn NotesList(
             Section {
                 key: "recent",
                 open: recent_open.get() || recent.iter().any(|r| arrived_ids.contains(&r.key())),
-                list: recent,
+                lines: lines_of(recent, None, &gone),
                 head: Some(recent_head),
             },
             Section {
-                key: "unread",
-                open: unread_open.get() || unread_list.iter().any(|r| arrived_ids.contains(&r.key())),
-                list: unread_list,
-                head: Some(unread_head),
-            },
-            Section {
                 key: "rest",
-                // Alone, it has no heading to unfold it by, so it cannot stay
-                // folded.
                 open: rest_open.get()
-                    || unread_empty
+                    || alone
                     || rest_list.iter().any(|r| arrived_ids.contains(&r.key())),
-                list: rest_list,
+                lines: rest_lines,
                 head: rest_head,
             },
             Section {
                 key: "repeats",
                 open: repeats_open.get(),
-                list: repeats_list,
+                lines: lines_of(repeats_list, None, &gone),
                 head: Some(repeats_head),
             },
         ];
@@ -1606,7 +1639,7 @@ pub fn NotesList(
         // anything, so a wrongly flagged one (say, among many imports) is still
         // where it always was, and waving the flag off here is the only thing
         // that hides it.
-        out.retain(|s| !s.list.is_empty());
+        out.retain(|s| !s.lines.is_empty());
         out
     };
 
@@ -1712,7 +1745,6 @@ pub fn NotesList(
                 Ok(note) => {
                     // A new note would be hidden by a search or the archived view.
                     let _ = query.try_set(String::new());
-                    let _ = cat_filter.try_set(String::new());
                     let _ = show_archived.try_set(false);
                     mark_fresh(note.id);
                     let _ = open_note.try_set(Some(note.id));
@@ -1727,35 +1759,15 @@ pub fn NotesList(
         });
     };
 
-    // Have the model rate the notes that have no rating. The list is read
-    // again by the `notes:changed` the backend sends, so only the answer is
-    // announced here.
-    let rate_all = move |_| {
-        if rating.get_untracked() {
-            return;
-        }
-        rating.set(true);
-        let scope = folder.get_untracked();
-        leptos::task::spawn_local(async move {
-            match rate_notes(scope).await {
-                Ok(0) => notify(t("notes_rate_none")),
-                Ok(1) => notify(t("notes_rate_done_one")),
-                Ok(n) => notify(tv("notes_rate_done", &[("n", &n)])),
-                Err(e) => warn(e),
-            }
-            let _ = rating.try_set(false);
-            refresh();
-        });
-    };
-    // The newest notes in the folder, set aside ones left out, read together.
-    let read_newest = move |_| {
-        let ids = rows.with_untracked(|all| newest_note_ids(all.as_deref().unwrap_or(&[]), READING_NOTES));
-        if !ids.is_empty() {
-            reading.set(Some(ids));
-        }
-    };
-
     // ── the list ────────────────────────────────────────────────────────────
+
+    // Draws one line of a section: a note, or a conversation under its note.
+    let line_row = move |line: Line, last: bool| -> AnyView {
+        match line {
+            Line::Note { row: r, kids } => row(r, last, kids),
+            Line::Conv { conv, end } => conv_row(conv, end, last),
+        }
+    };
 
     view! {
         <aside class="rail">
@@ -1797,182 +1809,7 @@ pub fn NotesList(
                             }
                         })
                 }}
-                <span class="rail-sorts" role="group" aria-label=t("notes_list_sorts")>
-                    {move || {
-                        let mut out: Vec<AnyView> = Vec::new();
-                        for key in [SortKey::Age, SortKey::Ideas, SortKey::Quality, SortKey::Category] {
-                            let name = key.name();
-                            let label = key.label();
-                            let rule = rules.with(|rs| {
-                                rs.iter().copied().find(|r| r.key == key && key.orders())
-                            });
-                            let filtered = cat_filter.get();
-                            let on = if key.orders() { rule.is_some() } else { !filtered.is_empty() };
-                            let is_open = open_sort.get() == Some(key);
-                            let tip = if !key.orders() {
-                                if filtered.is_empty() {
-                                    label.to_string()
-                                } else {
-                                    format!("{label} — showing {filtered}")
-                                }
-                            } else if let Some(r) = rule {
-                                format!("{label} — {}", rule_text(r.key, r.asc))
-                            } else {
-                                label.to_string()
-                            };
-                            // Age and Ideas: the icon gives way, in place, to
-                            // the few choices. Picking one adds it to the stack,
-                            // or drops it.
-                            if is_open && key.orders() {
-                                let mut choices: Vec<AnyView> = Vec::new();
-                                for (choice, dir) in sort_options(key) {
-                                    let active = match (rule, *dir) {
-                                        (Some(r), Some(asc)) => r.asc == asc,
-                                        (Some(_), None) => false,
-                                        (None, None) => true,
-                                        (None, Some(_)) => false,
-                                    };
-                                    let dir = *dir;
-                                    let label = *choice;
-                                    choices.push(
-                                        view! {
-                                            <button
-                                                type="button"
-                                                class=if active {
-                                                    "rail-sort-opt on"
-                                                } else {
-                                                    "rail-sort-opt"
-                                                }
-                                                aria-pressed=active.to_string()
-                                                on:click=move |_| apply_rule.run((key, dir))
-                                            >
-                                                {label}
-                                            </button>
-                                        }
-                                        .into_any(),
-                                    );
-                                }
-                                out.push(
-                                    view! {
-                                        <span class="rail-sort-open">
-                                            <span class="rail-sort-name">{name}</span>
-                                            {choices}
-                                        </span>
-                                    }
-                                    .into_any(),
-                                );
-                                continue;
-                            }
-                            let face = if !key.orders() {
-                                if filtered.is_empty() {
-                                    sort_icon(key)
-                                } else {
-                                    let color = label_color(&filtered);
-                                    view! {
-                                        <i
-                                            class="rail-cat-dot"
-                                            style=format!("background: {color}")
-                                        ></i>
-                                        <span>{filtered.clone()}</span>
-                                    }
-                                        .into_any()
-                                }
-                            } else if let Some(r) = rule {
-                                view! { <span>{rule_text(r.key, r.asc)}</span> }.into_any()
-                            } else {
-                                sort_icon(key)
-                            };
-                            // Category: the categories in use only, each in its
-                            // own colour. Choosing one hides every conversation
-                            // not under it; choosing it again puts them all
-                            // back.
-                            let cat_menu = (!key.orders() && is_open).then(|| {
-                                let cats = all_categories.get();
-                                let mut rows: Vec<AnyView> = Vec::new();
-                                for c in &cats {
-                                    let color = label_color(c);
-                                    let chosen = cat_filter.get() == *c;
-                                    let name = c.clone();
-                                    rows.push(
-                                        view! {
-                                            <button
-                                                type="button"
-                                                class=if chosen {
-                                                    "rail-sort-opt on"
-                                                } else {
-                                                    "rail-sort-opt"
-                                                }
-                                                aria-selected=chosen.to_string()
-                                                on:click={
-                                                    let name = name.clone();
-                                                    move |_| {
-                                                        let next = if cat_filter.with(|f| *f == name) {
-                                                            String::new()
-                                                        } else {
-                                                            name.clone()
-                                                        };
-                                                        cat_filter.set(next);
-                                                        open_sort.set(None);
-                                                    }
-                                                }
-                                            >
-                                                <i
-                                                    class="rail-cat-dot"
-                                                    style=format!("background: {color}")
-                                                ></i>
-                                                {c.clone()}
-                                            </button>
-                                        }
-                                        .into_any(),
-                                    );
-                                }
-                                if cats.is_empty() {
-                                    rows.push(
-                                        view! {
-                                            <span class="rail-sort-empty">
-                                                "No categories yet"
-                                            </span>
-                                        }
-                                        .into_any(),
-                                    );
-                                }
-                                view! {
-                                    <div class="rail-cat-menu" role="listbox" aria-label="Categories">
-                                        {rows}
-                                    </div>
-                                }
-                                .into_any()
-                            });
-                            out.push(
-                                view! {
-                                    <span class="rail-sort-slot">
-                                        <button
-                                            type="button"
-                                            class=if on {
-                                                "rail-sort-current"
-                                            } else {
-                                                "icon-btn rail-sort-btn"
-                                            }
-                                            data-tip=tip.clone()
-                                            aria-label=tip
-                                            aria-pressed=on.to_string()
-                                            aria-haspopup=(!key.orders()).then_some("listbox")
-                                            aria-expanded=(!key.orders()).then_some(is_open.to_string())
-                                            on:click=move |_| {
-                                                open_sort.set(if is_open { None } else { Some(key) })
-                                            }
-                                        >
-                                            {face}
-                                        </button>
-                                        {cat_menu}
-                                    </span>
-                                }
-                                .into_any(),
-                            );
-                        }
-                        out
-                    }}
-                </span>
+                <FilterBubble rules=rules />
                 <button
                     class=move || {
                         if finding.get() {
@@ -1989,7 +1826,6 @@ pub fn NotesList(
                         finding.set(!was);
                         if was {
                             query.set(String::new());
-                            cat_filter.set(String::new());
                         }
                     }
                 >
@@ -1997,60 +1833,10 @@ pub fn NotesList(
                 </button>
             </div>
 
-            // What the model can say about the notes as a whole. A row of its
-            // own: the head above has no room left for two more buttons.
-            <div class="nt-list-tools">
-                <button
-                    type="button"
-                    class="nt-tool"
-                    data-tip=move || t("notes_rate_notes_tip")
-                    aria-busy=move || rating.get().to_string()
-                    disabled=move || rating.get()
-                    on:click=rate_all
-                >
-                    <IconCheck />
-                    {move || if rating.get() { t("notes_rate_busy") } else { t("notes_rate_notes") }}
-                </button>
-                <button
-                    type="button"
-                    class="nt-tool"
-                    data-tip=move || t("notes_reading_all_tip")
-                    disabled=move || {
-                        rows.with(|all| {
-                            !all.iter().flatten().any(|r| r.note.is_some() && !r.archived())
-                        })
-                    }
-                    on:click=read_newest
-                >
-                    <IconThink />
-                    {move || t("notes_reading_all")}
-                </button>
-            </div>
-
-            {move || {
-                reading.get().map(|ids| view! {
-                    <NoteReading
-                        ids=ids
-                        on_close=Callback::new(move |()| reading.set(None))
-                        on_chat=on_chat
-                    />
-                })
-            }}
-
             {move || {
                 finding.get().then(|| {
-                    let cats = all_categories.get();
                     let count = found.with(Vec::len);
                     let all = shown.with(Vec::len);
-                    let options: Vec<SelectOption> = std::iter::once(SelectOption::new(
-                        "",
-                        "All categories",
-                    ))
-                    .chain(cats.iter().map(|c| SelectOption {
-                        color: Some(label_color(c)),
-                        ..SelectOption::new(c.clone(), c.clone())
-                    }))
-                    .collect();
                     view! {
                         <div class="rail-find">
                             <input
@@ -2077,18 +1863,6 @@ pub fn NotesList(
                                     <span class="rail-find-count">
                                         {tv("rail_find_count", &[("n", &count), ("all", &all)])}
                                     </span>
-                                }
-                            })}
-                            {(!cats.is_empty()).then(|| {
-                                view! {
-                                    <Select
-                                        class="rail-find-cat"
-                                        value=cat_filter
-                                        label="Filter by category"
-                                        tip="Only conversations of this category"
-                                        on_change=Callback::new(move |v: String| cat_filter.set(v))
-                                        options=Signal::stored(options)
-                                    />
                                 }
                             })}
                         </div>
@@ -2139,8 +1913,9 @@ pub fn NotesList(
                                             <WindowedList
                                                 scroller=scroller
                                                 class="rail-list"
-                                                list=Signal::stored(sec.list)
-                                                row=row
+                                                list=Signal::stored(sec.lines)
+                                                kind=line_kind
+                                                row=line_row
                                             />
                                         }
                                     })}
@@ -2275,21 +2050,9 @@ pub fn NotesList(
                     <MoveTo
                         session_ids=vec![id]
                         notes=notes
-                        title=(if notes { "Move this note to" } else { "Move this conversation to" }).to_string()
+                        title="Move this note to".to_string()
                         on_done=Callback::new(move |_folder: crate::shared::folders::Folder| refresh())
                         on_close=Callback::new(move |()| moving.set(None))
-                    />
-                }
-            })
-        }}
-
-        {move || {
-            picking.get().map(|(id, anchor)| {
-                view! {
-                    <CategoryPicker
-                        session_id=id
-                        anchor=anchor
-                        on_close=Callback::new(move |()| picking.set(None))
                     />
                 }
             })
@@ -2443,11 +2206,124 @@ pub fn NotesList(
     }
 }
 
+/// The list's one ordering control: a button in the head that opens a speech
+/// bubble under it, one group of choices per rule (age, ideas). The bubble
+/// stays open while choices are made and closes on a click outside it or on
+/// Escape. A dot on the button says a rule is in force.
+#[component]
+fn FilterBubble(rules: RwSignal<Vec<SortRule>>) -> impl IntoView {
+    let open = RwSignal::new(false);
+    // The trigger and the bubble together: a click inside either is not "outside".
+    let wrap = NodeRef::<html::Span>::new();
+    let on = Memo::new(move |_| rules.with(|r| !r.is_empty()));
+    let tip = move || {
+        let named = rules.with(|rs| {
+            rs.iter().map(|r| rule_text(r.key, r.asc)).collect::<Vec<_>>().join(", ")
+        });
+        if named.is_empty() {
+            t("notes_list_sorts")
+        } else {
+            format!("{} — {named}", t("notes_list_sorts"))
+        }
+    };
+    view! {
+        <span class="rail-filter" node_ref=wrap>
+            <button
+                type="button"
+                class=move || {
+                    if open.get() || on.get() {
+                        "icon-btn rail-filter-btn on"
+                    } else {
+                        "icon-btn rail-filter-btn"
+                    }
+                }
+                // The hint would sit over the bubble it points at.
+                data-tip=move || (!open.get()).then(tip)
+                aria-label=move || t("notes_list_sorts")
+                aria-haspopup="true"
+                aria-expanded=move || open.get().to_string()
+                on:click=move |_| open.update(|o| *o = !*o)
+            >
+                <IconSliders />
+                {move || {
+                    on.get().then(|| view! { <span class="rail-filter-dot" aria-hidden="true"></span> })
+                }}
+            </button>
+            {move || open.get().then(|| view! { <FilterPanel rules=rules open=open wrap=wrap /> })}
+        </span>
+    }
+}
+
+/// The bubble itself. Mounted only while it is open, so its Escape layer and
+/// its outside-click listener exist only then and go with it.
+#[component]
+fn FilterPanel(
+    rules: RwSignal<Vec<SortRule>>,
+    open: RwSignal<bool>,
+    wrap: NodeRef<html::Span>,
+) -> impl IntoView {
+    use_escape_layer(move || open.set(false));
+    let doc: web_sys::EventTarget = document().into();
+    listen_dom(&doc, "mousedown", None, move |e| {
+        let target = e.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok());
+        let outside = wrap
+            .try_get_untracked()
+            .flatten()
+            .is_some_and(|w| !w.contains(target.as_ref()));
+        if outside {
+            let _ = open.try_set(false);
+        }
+    });
+    view! {
+        <div class="rail-bubble" role="group" aria-label=move || t("notes_list_sorts")>
+            {[SortKey::Age, SortKey::Ideas]
+                .into_iter()
+                .map(|key| {
+                    let choices = sort_options(key)
+                        .iter()
+                        .map(|&(label, dir)| {
+                            let active = move || {
+                                is_active(
+                                    rules.with(|rs| rs.iter().copied().find(|r| r.key == key)),
+                                    dir,
+                                )
+                            };
+                            view! {
+                                <button
+                                    type="button"
+                                    class=move || {
+                                        if active() { "rail-sort-opt on" } else { "rail-sort-opt" }
+                                    }
+                                    aria-pressed=move || active().to_string()
+                                    on:click=move |_| rules.update(|rs| apply_rule(rs, key, dir))
+                                >
+                                    {label}
+                                </button>
+                            }
+                        })
+                        .collect_view();
+                    view! {
+                        <div class="rail-bubble-group" role="group" aria-label=key.label()>
+                            <span class="rail-bubble-name">{key.label()}</span>
+                            <span class="rail-bubble-opts">{choices}</span>
+                        </div>
+                    }
+                })
+                .collect_view()}
+        </div>
+    }
+}
+
 /// A right-clicked row's actions, swapped into the row in place of its words:
-/// one small icon button per action, the categories spaced apart. Right-clicked
-/// again on the row, or pressing anywhere else, puts them back.
+/// one small icon button per action, the kinds spaced apart. Right-clicked
+/// again on the row, pressing anywhere else, or Escape, puts the words back.
+///
+/// An item that is `off` is greyed out and says why on hover; it does nothing.
+/// The buttons are not `disabled`, because a disabled button swallows the
+/// mouse events the hover hint is built on.
 #[component]
 fn RailMenu(items: Vec<MenuItem>, on_close: Callback<()>) -> impl IntoView {
+    use_escape_layer(move || on_close.run(()));
     let armed = RwSignal::new(None::<String>);
     let items = StoredValue::new(items);
     view! {
@@ -2464,7 +2340,8 @@ fn RailMenu(items: Vec<MenuItem>, on_close: Callback<()>) -> impl IntoView {
                                 .into_any(),
                         );
                     }
-                    let primary = i == 0 && !item.danger && item.confirm.is_none();
+                    let off = item.off.is_some();
+                    let primary = i == 0 && !item.danger && item.confirm.is_none() && !off;
                     let danger = item.danger;
                     let label = item.label.clone();
                     let confirm = item.confirm.clone();
@@ -2472,6 +2349,11 @@ fn RailMenu(items: Vec<MenuItem>, on_close: Callback<()>) -> impl IntoView {
                     let on_select = item.on_select;
                     let icon = icon_for(item);
                     let first = StoredValue::new(label.clone());
+                    let tip = if is_armed {
+                        confirm.clone().unwrap_or_else(|| label.clone())
+                    } else {
+                        item.hint()
+                    };
                     out.push(
                         view! {
                             <button
@@ -2487,11 +2369,18 @@ fn RailMenu(items: Vec<MenuItem>, on_close: Callback<()>) -> impl IntoView {
                                     if is_armed {
                                         c.push_str(" armed");
                                     }
+                                    if off {
+                                        c.push_str(" off");
+                                    }
                                     c
                                 }
+                                aria-disabled=off.then_some("true")
                                 on:mousedown=move |e: ev::MouseEvent| e.stop_propagation()
                                 on:click=move |e: ev::MouseEvent| {
                                     e.stop_propagation();
+                                    if off {
+                                        return;
+                                    }
                                     if asked.is_some() && !is_armed {
                                         armed.set(Some(first.get_value()));
                                         return;
@@ -2504,16 +2393,8 @@ fn RailMenu(items: Vec<MenuItem>, on_close: Callback<()>) -> impl IntoView {
                                         armed.set(None);
                                     }
                                 }
-                                data-tip=if is_armed {
-                                    confirm.clone().unwrap_or_else(|| label.clone())
-                                } else {
-                                    label.clone()
-                                }
-                                aria-label=if is_armed {
-                                    confirm.clone().unwrap_or_else(|| label.clone())
-                                } else {
-                                    label.clone()
-                                }
+                                data-tip=tip.clone()
+                                aria-label=tip
                             >
                                 {match icon {
                                     Some(icon) => icon,
@@ -2524,28 +2405,6 @@ fn RailMenu(items: Vec<MenuItem>, on_close: Callback<()>) -> impl IntoView {
                         .into_any(),
                     );
                 }
-                // The arrow that folds the menu back into the row's words: a
-                // bare arrow, not another boxed button among the actions,
-                // parked at the end of the row. Clicking it is the same
-                // gesture as right-clicking the row again.
-                out.push(
-                    view! {
-                        <button
-                            type="button"
-                            class="rail-menu-collapse"
-                            data-tip="Put the words back"
-                            aria-label="Close the actions"
-                            on:mousedown=move |e: ev::MouseEvent| e.stop_propagation()
-                            on:click=move |e: ev::MouseEvent| {
-                                e.stop_propagation();
-                                on_close.run(());
-                            }
-                        >
-                            <IconArrowUp />
-                        </button>
-                    }
-                    .into_any(),
-                );
                 out
             }}
         </span>
@@ -2553,15 +2412,21 @@ fn RailMenu(items: Vec<MenuItem>, on_close: Callback<()>) -> impl IntoView {
 }
 
 /// Where a deleted row was, for a few seconds: it reads like the row, and asks
-/// to be restored.
+/// to be restored. A conversation's row (`child`) is indented as it was.
 #[component]
 fn DeletedNotice(
     name: String,
     #[prop(optional)] last: bool,
+    #[prop(optional)] child: bool,
     on_restore: Callback<()>,
 ) -> impl IntoView {
     view! {
-        <li class=if last { "rail-item rail-deleted last" } else { "rail-item rail-deleted" }>
+        <li class=match (child, last) {
+            (false, false) => "rail-item rail-deleted",
+            (false, true) => "rail-item rail-deleted last",
+            (true, false) => "rail-item rail-deleted rail-child",
+            (true, true) => "rail-item rail-deleted rail-child last",
+        }>
             <span class="rail-row">
                 <span class="rail-name">{name}</span>
                 <span class="rail-meta">"Deleted"</span>
@@ -2678,5 +2543,109 @@ mod tests {
         assert_eq!(turns[0].role, "user");
         assert_eq!(turns[1].text, "two\n\nstill two");
         assert_eq!(turns[2].text, "three");
+    }
+
+    fn rule(key: SortKey, asc: bool) -> SortRule {
+        SortRule { key, asc }
+    }
+
+    #[test]
+    fn saved_rules_come_back_and_a_removed_one_costs_only_itself() {
+        let rules = vec![rule(SortKey::Ideas, false), rule(SortKey::Age, true)];
+        assert_eq!(rules_from_text(&rules_to_text(&rules)), rules, "saved and read back, in order");
+        // Quality and Category were rules once; unknown, half-written or repeated
+        // parts go quietly and the known ones stay.
+        assert_eq!(
+            rules_from_text("Quality:asc,Age:desc,Category:asc,garbage,,Ideas:asc,Age:asc,Ideas"),
+            vec![rule(SortKey::Age, false), rule(SortKey::Ideas, true)]
+        );
+        assert_eq!(rules_from_text("Age:sideways,Ideas:desc"), vec![rule(SortKey::Ideas, false)]);
+        assert!(rules_from_text("").is_empty());
+        assert!(rules_from_text("Quality:desc").is_empty(), "only a removed rule: nothing, no crash");
+        assert!(rules_from_text(r#"[{"key":"Quality","asc":true}]"#).is_empty(), "another shape is just noise");
+    }
+
+    #[test]
+    fn a_rule_is_added_changed_in_place_or_dropped() {
+        let mut rules = Vec::new();
+        apply_rule(&mut rules, SortKey::Age, Some(false));
+        apply_rule(&mut rules, SortKey::Ideas, Some(true));
+        assert_eq!(rules, vec![rule(SortKey::Age, false), rule(SortKey::Ideas, true)]);
+        // Changing the first keeps it first: the stack's order is the order they were added.
+        apply_rule(&mut rules, SortKey::Age, Some(true));
+        assert_eq!(rules, vec![rule(SortKey::Age, true), rule(SortKey::Ideas, true)]);
+        apply_rule(&mut rules, SortKey::Age, None);
+        assert_eq!(rules, vec![rule(SortKey::Ideas, true)]);
+        apply_rule(&mut rules, SortKey::Age, None);
+        assert_eq!(rules.len(), 1, "dropping what is not there changes nothing");
+    }
+
+    #[test]
+    fn a_choice_is_lit_when_it_is_the_rule_in_force_or_off_with_no_rule() {
+        let newest = Some(rule(SortKey::Age, false));
+        assert!(is_active(newest, Some(false)));
+        assert!(!is_active(newest, Some(true)));
+        assert!(!is_active(newest, None), "off is not lit while a rule is on");
+        assert!(is_active(None, None), "off is lit when there is no rule");
+        assert!(!is_active(None, Some(true)));
+        // The bubble offers newest, oldest, off — and most, fewest, off.
+        let labels = |k| sort_options(k).iter().map(|o| o.0).collect::<Vec<_>>();
+        assert_eq!(labels(SortKey::Age), vec!["Newest", "Oldest", "Off"]);
+        assert_eq!(labels(SortKey::Ideas), vec!["Most", "Fewest", "Off"]);
+    }
+
+    #[test]
+    fn the_subtext_keeps_what_there_is_in_order() {
+        assert_eq!(row_subtext_parts("2 days ago", "40 words"), vec!["2 days ago", "40 words"]);
+        assert_eq!(row_subtext_parts("2 days ago", ""), vec!["2 days ago"]);
+        assert_eq!(row_subtext_parts("", "3 ideas"), vec!["3 ideas"]);
+        assert!(row_subtext_parts("", "").is_empty());
+    }
+
+    fn note_row(id: i64) -> NoteRow {
+        let note = serde_json::from_value(serde_json::json!({
+            "id": id, "folder_id": 1, "title": "t", "preview": "", "source_session_id": null,
+            "quality": null, "words": 0, "archived": false, "updated_at": ""
+        }))
+        .unwrap();
+        NoteRow { note: Some(note), session: None }
+    }
+
+    fn conv(note: i64, session: i64) -> NoteConversation {
+        NoteConversation {
+            note_id: note,
+            session_id: session,
+            title: format!("talk {session}"),
+            turns: 2,
+            started_at: String::new(),
+            modes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn conversations_are_drawn_under_their_note_and_the_last_one_ends_the_group() {
+        let mut convs = HashMap::new();
+        convs.insert(1, vec![conv(1, 20), conv(1, 21)]);
+        let lines = lines_of(vec![note_row(1), note_row(2)], Some(&convs), &HashSet::new());
+        let kinds: Vec<usize> = lines.iter().map(line_kind).collect();
+        assert_eq!(kinds, vec![0, 1, 1, 0], "note, its two conversations, then the next note");
+        assert!(matches!(&lines[0], Line::Note { kids: true, .. }));
+        assert!(matches!(&lines[1], Line::Conv { end: false, .. }));
+        assert!(matches!(&lines[2], Line::Conv { end: true, .. }));
+        assert!(matches!(&lines[3], Line::Note { kids: false, .. }));
+    }
+
+    #[test]
+    fn a_copy_of_the_list_and_a_note_being_deleted_draw_no_conversations() {
+        let mut convs = HashMap::new();
+        convs.insert(1, vec![conv(1, 20)]);
+        // Recent and Likely repeated pass no conversations: only the main section has them.
+        let plain = lines_of(vec![note_row(1)], None, &HashSet::new());
+        assert_eq!(plain.len(), 1);
+        // A note waiting behind its restore notice takes its conversations out of sight.
+        let gone: HashSet<i64> = [1].into_iter().collect();
+        let held = lines_of(vec![note_row(1)], Some(&convs), &gone);
+        assert_eq!(held.len(), 1);
+        assert!(matches!(&held[0], Line::Note { kids: false, .. }));
     }
 }

@@ -85,9 +85,10 @@ words, the UI word is what the person sees and the code word is in parentheses.
   `tighten` ones; the chat's **Edit note** switch (`note_instruct`) makes `polish` ones the person asked for in
   words, which go in without a tick and wait the same way to be accepted or reverted.
 - **Quality / rating** — a 0..1 score and one sentence for a note (`notes.quality`,
-  `quality_why`), made by `rate_note` / `rate_notes`; and for an idea (`ideas.quality`, `quality_why`),
-  made by `rate_idea` / `rate_ideas` so the strong ones can be highlighted on the map. An opinion
-  beside the note or idea, not an edit, and null until rated.
+  `quality_why`), made by `rate_note` / `rate_notes` (no screen offers them now: the backend commands and
+  columns stay, the Notes list and editor no longer rate or show it); and for an idea (`ideas.quality`,
+  `quality_why`), made by `rate_idea` / `rate_ideas` so the strong ones can be highlighted on the map. An
+  opinion beside the note or idea, not an edit, and null until rated.
 - **Attached notes** — notes the person attached to the live chat (`set_chat_notes`). They ride on the
   latest message under a `[notes]` block, are re-read every send, and are never stored. See
   [[chat-pipeline]].

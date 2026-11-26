@@ -37,8 +37,6 @@ pub const NOTES_CHANGED: &str = "notes:changed";
 pub enum NoteChange {
     Renamed(i64, String),
     Archived(i64, bool),
-    /// Ratings were handed out in bulk, so an open note's own may have moved.
-    Rated,
 }
 
 thread_local! {
@@ -432,22 +430,6 @@ pub async fn note_edit_other(
     .await
 }
 
-/// Rate one note. The page has to be saved first: it is the stored body that
-/// is read.
-pub async fn rate_note(note_id: i64) -> R<NoteSummary> {
-    invoke("rate_note", json!({ "noteId": note_id })).await
-}
-
-/// Rate the notes that have no rating, in `folder` or everywhere. Slow: it
-/// reads each note. Returns how many it rated.
-pub async fn rate_notes(folder: Option<i64>) -> R<usize> {
-    let done = invoke("rate_notes", json!({ "folder": folder })).await;
-    if done.is_ok() {
-        NOTE_CHANGED.with(|b| b.emit(NoteChange::Rated));
-    }
-    done
-}
-
 /// Look across the notes for terms worth coining. Slow.
 pub async fn coin_terms(folder: Option<i64>) -> R<Vec<TermProposal>> {
     invoke("coin_terms", json!({ "folder": folder })).await
@@ -534,12 +516,6 @@ pub fn is_unread(s: &SessionSummary) -> bool {
     !s.reread_queued && !s.archived && (s.extract_state == "pending" || s.extract_state == "extracting")
 }
 
-/// Read once, then picked back up: the new turns wait for the next read, which
-/// adds to what the first one found rather than starting over.
-pub fn is_continued(s: &SessionSummary) -> bool {
-    is_unread(s) && s.digested_turns > 0 && s.turn_count > s.digested_turns
-}
-
 /// One row of the Notes list. A note that came from a conversation carries the
 /// conversation too ("a chat row"); one the writer made has none. A
 /// conversation that has no note yet is a row of its own, so nothing is ever
@@ -595,12 +571,6 @@ impl NoteRow {
 
     pub fn unread(&self) -> bool {
         self.session.as_ref().is_some_and(is_unread)
-    }
-
-    /// The model's rating of the note, when it has given one. Only a note has
-    /// one: a conversation with no note yet is not rated.
-    pub fn quality(&self) -> Option<f64> {
-        self.note.as_ref().and_then(|n| n.quality)
     }
 
     /// The date a row is aged by: when its conversation began, as the rail
@@ -696,18 +666,12 @@ pub fn rows_in_view(rows: &[NoteRow], archived: bool) -> Vec<NoteRow> {
 pub enum Metric {
     Age,
     Ideas,
-    /// The model's rating. Ascending is worst first.
-    Quality,
 }
 
 /// Order `rows` by the rules, each `(metric, ascending)`. Rules stack: the
 /// first decides, the next breaks its ties, and the newest row settles the
 /// rest, so a list never jumps oldest-first. `age` turns a row's date into
 /// milliseconds; it is handed in because reading a date needs the browser.
-///
-/// A note nobody has rated sorts after every rated one, whichever way the
-/// quality rule points: "best first" must not open on notes that were never
-/// judged, and "worst first" must not call them the worst.
 pub fn sort_rows(rows: &mut [NoteRow], rules: &[(Metric, bool)], age: &dyn Fn(&NoteRow) -> f64) {
     if rules.is_empty() {
         return;
@@ -717,12 +681,6 @@ pub fn sort_rows(rows: &mut [NoteRow], rules: &[(Metric, bool)], age: &dyn Fn(&N
             let ord = match m {
                 Metric::Age => age(a).total_cmp(&age(b)),
                 Metric::Ideas => a.ideas().cmp(&b.ideas()),
-                Metric::Quality => match (a.quality(), b.quality()) {
-                    (Some(x), Some(y)) => x.total_cmp(&y),
-                    (None, None) => Ordering::Equal,
-                    (Some(_), None) => return Ordering::Less,
-                    (None, Some(_)) => return Ordering::Greater,
-                },
             };
             if ord != Ordering::Equal {
                 return if asc { ord } else { ord.reverse() };
@@ -732,22 +690,13 @@ pub fn sort_rows(rows: &mut [NoteRow], rules: &[(Metric, bool)], age: &dyn Fn(&N
     });
 }
 
-/// How many of the newest notes "what is all this about?" reads together. The
-/// backend takes up to a dozen.
-pub const READING_NOTES: usize = 12;
-
-/// The ids of the `keep` most recently edited notes that are not set aside,
-/// newest first. Dates are the backend's own, which sort as text.
-pub fn newest_note_ids(rows: &[NoteRow], keep: usize) -> Vec<i64> {
-    let mut live: Vec<&NoteSummary> =
-        rows.iter().filter(|r| !r.archived()).filter_map(|r| r.note.as_ref()).collect();
-    live.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-    live.into_iter().take(keep).map(|n| n.id).collect()
-}
-
 // ── ratings ─────────────────────────────────────────────────────────────────
+//
+// No part of the Notes list or the editor rates a note any more; these serve
+// the ideas' ratings (the hierarchy, an idea's file, the map), which share the
+// 0..1 scale and the "strong" threshold.
 
-/// A rating at or above this makes a note "strong": it is marked in the list.
+/// A rating at or above this is "strong": it is starred.
 pub const STRONG_QUALITY: f64 = 0.7;
 
 pub fn is_strong(quality: Option<f64>) -> bool {
@@ -899,8 +848,8 @@ pub fn note_titles(ids: &[i64], notes: &[NoteSummary], untitled: &str) -> Vec<(i
 
 /// The text a row is searched in, lowercased once per list rather than once
 /// per keystroke: the note's title and opening, and for a chat the
-/// conversation's title, its opening and its category.
-pub fn row_haystack(row: &NoteRow, category: &str) -> String {
+/// conversation's title and opening.
+pub fn row_haystack(row: &NoteRow) -> String {
     let mut parts: Vec<&str> = Vec::new();
     if let Some(n) = &row.note {
         parts.push(&n.title);
@@ -910,30 +859,19 @@ pub fn row_haystack(row: &NoteRow, category: &str) -> String {
         parts.push(&s.title);
         parts.push(&s.opening);
     }
-    parts.push(category);
     parts.join(" ").to_lowercase()
 }
 
 /// Every word has to be in the text somewhere, in any order: "tax march"
-/// finds "March, and the tax thing". `hay` is each row's text by key. A
-/// category filter narrows to the chats wearing it; a note the writer made
-/// wears none, so it is hidden while one is chosen.
-pub fn find_rows(
-    rows: Vec<NoteRow>,
-    hay: &HashMap<i64, String>,
-    words: &[String],
-    cats: &BTreeMap<i64, String>,
-    category: &str,
-) -> Vec<NoteRow> {
-    if words.is_empty() && category.is_empty() {
+/// finds "March, and the tax thing". `hay` is each row's text by key.
+pub fn find_rows(rows: Vec<NoteRow>, hay: &HashMap<i64, String>, words: &[String]) -> Vec<NoteRow> {
+    if words.is_empty() {
         return rows;
     }
     rows.into_iter()
         .filter(|r| {
             let text = hay.get(&r.key()).map(String::as_str).unwrap_or("");
             words.iter().all(|w| text.contains(w.as_str()))
-                && (category.is_empty()
-                    || r.session_id().and_then(|id| cats.get(&id)).is_some_and(|c| c == category))
         })
         .collect()
 }
@@ -941,30 +879,21 @@ pub fn find_rows(
 /// The folding sections a found list falls into, besides Recent.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sections {
-    pub unread: Vec<NoteRow>,
+    /// Every note.
     pub rest: Vec<NoteRow>,
     /// Chats that likely say again what an earlier one said. A copy: each of
     /// them stays in its own place as well.
     pub repeats: Vec<NoteRow>,
 }
 
-/// `repeats` is keyed by conversation. The set-aside view is one list, so it
-/// has no unread section.
-pub fn sections(found: &[NoteRow], archived_view: bool, repeats: &BTreeMap<i64, i64>) -> Sections {
-    let (unread, rest) = if archived_view {
-        (Vec::new(), found.to_vec())
-    } else {
-        (
-            found.iter().filter(|r| r.unread()).cloned().collect(),
-            found.iter().filter(|r| !r.unread()).cloned().collect(),
-        )
-    };
+/// `repeats` is keyed by conversation.
+pub fn sections(found: &[NoteRow], repeats: &BTreeMap<i64, i64>) -> Sections {
     let repeated = found
         .iter()
         .filter(|r| r.session_id().is_some_and(|id| repeats.contains_key(&id)))
         .cloned()
         .collect();
-    Sections { unread, rest, repeats: repeated }
+    Sections { rest: found.to_vec(), repeats: repeated }
 }
 
 /// The chats opened most recently, newest first, at most `keep`: `order` is
@@ -1361,13 +1290,8 @@ mod tests {
         assert_eq!(keys(&rows), before);
     }
 
-    fn hay_of(rows: &[NoteRow], cats: &BTreeMap<i64, String>) -> HashMap<i64, String> {
-        rows.iter()
-            .map(|r| {
-                let cat = r.session_id().and_then(|id| cats.get(&id)).map_or("", String::as_str);
-                (r.key(), row_haystack(r, cat))
-            })
-            .collect()
+    fn hay_of(rows: &[NoteRow]) -> HashMap<i64, String> {
+        rows.iter().map(|r| (r.key(), row_haystack(r))).collect()
     }
 
     #[test]
@@ -1378,30 +1302,17 @@ mod tests {
             vec![plain, note(2, "", Some(9))],
             &[SessionSummary { id: 9, opening: "Thinking about Habits again".into(), ..Default::default() }],
         );
-        let cats = BTreeMap::new();
-        let hay = hay_of(&rows, &cats);
+        let hay = hay_of(&rows);
         // The list lowercases what is typed; the text it searches is lowercase.
         let words = |q: &str| q.to_lowercase().split_whitespace().map(str::to_string).collect::<Vec<_>>();
-        assert_eq!(keys(&find_rows(rows.clone(), &hay, &words("march tax"), &cats, "")), vec![1]);
-        assert_eq!(keys(&find_rows(rows.clone(), &hay, &words("HABITS"), &cats, "")), vec![2]);
-        assert!(find_rows(rows.clone(), &hay, &words("march habits"), &cats, "").is_empty());
-        assert_eq!(find_rows(rows.clone(), &hay, &[], &cats, "").len(), 2);
+        assert_eq!(keys(&find_rows(rows.clone(), &hay, &words("march tax"))), vec![1]);
+        assert_eq!(keys(&find_rows(rows.clone(), &hay, &words("HABITS"))), vec![2]);
+        assert!(find_rows(rows.clone(), &hay, &words("march habits")).is_empty());
+        assert_eq!(find_rows(rows.clone(), &hay, &[]).len(), 2);
     }
 
     #[test]
-    fn a_category_filter_keeps_only_chats_wearing_it() {
-        let rows = join_rows(vec![note(1, "Plain", None), note(2, "Rest", Some(9))], &[chat(9, "Rest", 1)]);
-        let mut cats = BTreeMap::new();
-        cats.insert(9, "work".to_string());
-        let hay = hay_of(&rows, &cats);
-        assert_eq!(keys(&find_rows(rows.clone(), &hay, &[], &cats, "work")), vec![2]);
-        assert!(find_rows(rows.clone(), &hay, &[], &cats, "play").is_empty());
-        // The category is part of what a word finds, too.
-        assert_eq!(keys(&find_rows(rows, &hay, &["work".to_string()], &cats, "")), vec![2]);
-    }
-
-    #[test]
-    fn rows_fall_into_their_sections_by_their_conversation() {
+    fn every_note_is_in_the_main_section_and_a_flagged_repeat_is_also_in_its_own() {
         let mut waiting = chat(10, "Not read", 0);
         waiting.extract_state = "pending".into();
         let rows = join_rows(
@@ -1410,14 +1321,10 @@ mod tests {
         );
         let mut repeats = BTreeMap::new();
         repeats.insert(9, 8);
-        let s = sections(&rows, false, &repeats);
-        assert_eq!(keys(&s.unread), vec![3]);
-        assert_eq!(keys(&s.rest), vec![1, 2]);
+        let s = sections(&rows, &repeats);
+        // A note nobody has read is no longer set apart.
+        assert_eq!(keys(&s.rest), vec![1, 2, 3]);
         assert_eq!(keys(&s.repeats), vec![2]);
-        // Set aside is one list.
-        let s = sections(&rows, true, &repeats);
-        assert!(s.unread.is_empty());
-        assert_eq!(s.rest.len(), 3);
     }
 
     #[test]
@@ -1445,9 +1352,6 @@ mod tests {
         let mut queued = waiting("pending", 2, 0);
         queued.reread_queued = true;
         assert!(!is_unread(&queued));
-        // Read once, then carried on: the new part waits, the ideas stay.
-        assert!(is_continued(&waiting("pending", 5, 3)));
-        assert!(!is_continued(&waiting("pending", 3, 3)));
     }
 
     #[test]
@@ -1466,10 +1370,6 @@ mod tests {
                 .map(|a| a.as_str())
                 .collect();
         assert_eq!(names, vec!["continue", "ask", "reorganise", "custom"]);
-    }
-
-    fn rated(id: i64, quality: Option<f64>) -> NoteSummary {
-        NoteSummary { quality, ..note(id, "", None) }
     }
 
     #[test]
@@ -1506,51 +1406,6 @@ mod tests {
         assert_eq!(note.quality_why, "");
         let hint: StyleHint = serde_json::from_str(r#"{"para":2,"block":"quote"}"#).unwrap();
         assert!(hint.italic.is_empty());
-    }
-
-    fn rated_rows(list: Vec<NoteSummary>) -> Vec<NoteRow> {
-        join_rows(list, &[])
-    }
-
-    #[test]
-    fn quality_sorts_best_or_worst_first_with_unrated_notes_always_last() {
-        let mut rows = rated_rows(vec![
-            rated(1, None),
-            rated(2, Some(0.4)),
-            rated(3, Some(0.9)),
-            rated(4, Some(0.4)),
-            rated(5, None),
-        ]);
-        sort_rows(&mut rows, &[(Metric::Quality, false)], &day);
-        // Best first; the two 0.4s by newest; the unrated last, newest first.
-        assert_eq!(keys(&rows), vec![3, 4, 2, 5, 1]);
-        sort_rows(&mut rows, &[(Metric::Quality, true)], &day);
-        assert_eq!(keys(&rows), vec![4, 2, 3, 5, 1]);
-    }
-
-    #[test]
-    fn quality_stacks_under_another_rule() {
-        let mut rows = join_rows(
-            vec![
-                NoteSummary { quality: Some(0.9), ..note(1, "", Some(1)) },
-                NoteSummary { quality: Some(0.2), ..note(2, "", Some(2)) },
-                NoteSummary { quality: Some(0.5), ..note(3, "", Some(3)) },
-            ],
-            &[chat(1, "a", 2), chat(2, "b", 2), chat(3, "c", 5)],
-        );
-        sort_rows(&mut rows, &[(Metric::Ideas, false), (Metric::Quality, false)], &day);
-        // Three ideas first, then the tie on two ideas goes to the better note.
-        assert_eq!(keys(&rows), vec![3, 1, 2]);
-    }
-
-    #[test]
-    fn the_newest_dozen_leave_out_what_is_set_aside() {
-        let mut aside = note(3, "Old", None);
-        aside.archived = true;
-        let rows = rated_rows(vec![note(1, "a", None), note(9, "b", None), aside, note(5, "c", None)]);
-        assert_eq!(newest_note_ids(&rows, 12), vec![9, 5, 1]);
-        assert_eq!(newest_note_ids(&rows, 2), vec![9, 5]);
-        assert!(newest_note_ids(&[], 12).is_empty());
     }
 
     #[test]

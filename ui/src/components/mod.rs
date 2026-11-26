@@ -36,7 +36,6 @@ pub mod idea_tree;
 pub mod ideas;
 pub mod import_batches;
 pub mod import_chat;
-pub mod import_note;
 pub mod main_idea;
 pub mod make;
 pub mod mic;

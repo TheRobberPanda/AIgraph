@@ -36,11 +36,42 @@ pub struct MenuItem {
     /// A category the item belongs to, for menus laid out as icon rows:
     /// items in different groups are spaced apart.
     pub group: Option<String>,
+    /// What the item says on hover, when that is not its label: "Set aside"
+    /// reads "Archive" on the button.
+    pub tip: Option<String>,
+    /// Why the item cannot be used now. `Some` greys it out and the reason
+    /// replaces its hover hint; it never runs.
+    pub off: Option<String>,
 }
 
 impl MenuItem {
     pub fn new(label: impl Into<String>, on_select: Callback<()>) -> Self {
-        Self { label: label.into(), on_select, danger: false, confirm: None, icon: None, group: None }
+        Self {
+            label: label.into(),
+            on_select,
+            danger: false,
+            confirm: None,
+            icon: None,
+            group: None,
+            tip: None,
+            off: None,
+        }
+    }
+
+    pub fn tip(mut self, tip: impl Into<String>) -> Self {
+        self.tip = Some(tip.into());
+        self
+    }
+
+    pub fn off(mut self, why: impl Into<String>) -> Self {
+        self.off = Some(why.into());
+        self
+    }
+
+    /// What the item says on hover: why it is off, else its own hint, else its
+    /// label.
+    pub fn hint(&self) -> String {
+        self.off.clone().or_else(|| self.tip.clone()).unwrap_or_else(|| self.label.clone())
     }
 
     pub fn danger(mut self) -> Self {
@@ -237,16 +268,22 @@ pub fn ContextMenu(
         .enumerate()
         .map(|(i, item)| {
             let label = StoredValue::new(item.label.clone());
+            let hint = StoredValue::new(item.hint());
+            let off = item.off.is_some();
             let confirm = StoredValue::new(item.confirm.clone());
             let is_armed = Signal::derive(move || armed.get() == Some(label.get_value()));
             // The first action is the one most reached for: its icon sits on
             // the accent. Never a delete, which stays red.
-            let primary = i == 0 && !item.danger && item.confirm.is_none();
+            let primary = i == 0 && !item.danger && item.confirm.is_none() && !off;
             let danger = item.danger;
             let on_select = item.on_select;
             let shown = move || match confirm.get_value() {
                 Some(ask) if is_armed.get() => ask,
                 _ => label.get_value(),
+            };
+            let tip = move || match confirm.get_value() {
+                Some(ask) if is_armed.get() => ask,
+                _ => hint.get_value(),
             };
             let icon = icon_for(&item);
             view! {
@@ -263,9 +300,18 @@ pub fn ContextMenu(
                         if primary {
                             c.push_str(" primary");
                         }
+                        if off {
+                            c.push_str(" off");
+                        }
                         c
                     }
                     on:click=move |_| {
+                        // Not `disabled`: a disabled button swallows the mouse
+                        // events its hover hint is built on, and the hint is
+                        // where the reason is given.
+                        if off {
+                            return;
+                        }
                         if confirm.get_value().is_some() && !is_armed.get_untracked() {
                             armed.set(Some(label.get_value()));
                             return;
@@ -278,7 +324,8 @@ pub fn ContextMenu(
                             armed.set(None);
                         }
                     }
-                    data-tip=move || (!labelled).then(shown)
+                    aria-disabled=off.then_some("true")
+                    data-tip=move || (!labelled || off).then(tip)
                     aria-label=shown
                 >
                     // Armed, the button fills red in place rather than
@@ -338,9 +385,36 @@ pub fn ContextMenu(
 /// Below this, the whole list is cheaper than the arithmetic of windowing.
 const WINDOW_FROM: usize = 60;
 /// Rows kept above and below the opening, so a flick scrolls onto drawn rows.
-const OVERSCAN: f64 = 8.0;
-/// Only until the first row has been measured.
+const OVERSCAN: usize = 8;
+/// Only until a kind of row has been measured.
 const GUESS_ROW: f64 = 34.0;
+
+/// Where each row begins, laid end to end: `starts[i]` is the top of row `i`
+/// and the last entry is the height of the whole list. `kinds[i]` says which
+/// measured height row `i` has; a kind not measured yet borrows the first
+/// kind's, then a guess.
+fn row_starts(kinds: impl Iterator<Item = usize>, heights: &[f64]) -> Vec<f64> {
+    let height_of = |k: usize| heights.get(k).or(heights.first()).copied().unwrap_or(GUESS_ROW);
+    let mut out = vec![0.0];
+    let mut at = 0.0;
+    for k in kinds {
+        at += height_of(k);
+        out.push(at);
+    }
+    out
+}
+
+/// The rows that show when the viewport spans `pos..pos + view` of a list
+/// laid out as `starts` says: a half-open range of row indexes, with the
+/// overscan added on both sides and kept inside the list.
+fn rows_in_window(starts: &[f64], pos: f64, view: f64) -> (usize, usize) {
+    let n = starts.len().saturating_sub(1);
+    // The row holding the top edge, and the first one that starts below the
+    // bottom edge.
+    let first = starts.partition_point(|&s| s <= pos).saturating_sub(1);
+    let last = starts.partition_point(|&s| s < pos + view);
+    (first.saturating_sub(OVERSCAN).min(n), (last + OVERSCAN).min(n))
+}
 
 /// A list's rows, drawn only where they can be seen.
 ///
@@ -353,9 +427,13 @@ const GUESS_ROW: f64 = 34.0;
 /// by padding, which keeps the scrollbar honest and the scroll position
 /// exactly where it would otherwise be.
 ///
-/// Rows have to be the same height for the arithmetic to hold. Where they
-/// are not — a row opened out to show a whole conversation — the caller says
-/// so with `off`, and the list is drawn whole again.
+/// Rows of one kind have to be the same height for the arithmetic to hold.
+/// By default every row is one kind. A list that mixes heights — notes and the
+/// shorter conversation rows under them — says which kind a row is with
+/// `kind`; the first drawn row of each kind is measured and that height is
+/// used for every row of the kind. Where heights vary within a kind — a row
+/// opened out to show a whole conversation — the caller says so with `off`,
+/// and the list is drawn whole again.
 #[component]
 pub fn WindowedList<T, F, V>(
     /// The element that scrolls these rows; every window is measured against it.
@@ -365,6 +443,10 @@ pub fn WindowedList<T, F, V>(
     /// Draw everything, whatever the length: rows are not one height right now.
     #[prop(optional, into)]
     off: Signal<bool>,
+    /// Which kind of row an item is, as a small number. Rows of a kind share
+    /// one height. Left out, every row is the same.
+    #[prop(optional)]
+    kind: Option<fn(&T) -> usize>,
     /// Draws one row; the flag says whether it is the list's last.
     row: F,
 ) -> impl IntoView
@@ -374,10 +456,20 @@ where
     V: IntoView + 'static,
 {
     let ul = NodeRef::<html::Ul>::new();
-    let row_height = RwSignal::new(GUESS_ROW);
+    // One measured height per kind of row, grown as kinds turn up.
+    let heights = RwSignal::new(vec![GUESS_ROW]);
     let range = RwSignal::new((0usize, WINDOW_FROM));
     let length = Memo::new(move |_| list.with(Vec::len));
     let windowed = Memo::new(move |_| !off.get() && length.get() > WINDOW_FROM);
+    let kind_of = move |item: &T| kind.map_or(0, |k| k(item));
+    // Where every row begins. Only worked out while the list is windowed.
+    let starts = Memo::new(move |_| {
+        if !windowed.get() {
+            return Vec::new();
+        }
+        let hs = heights.get();
+        list.with(|all| row_starts(all.iter().map(kind_of), &hs))
+    });
     // Whether this list is still on the page, and whether it has its observer
     // yet. Both are read from the resize callback, which can arrive after the
     // list has been taken down.
@@ -388,17 +480,53 @@ where
         crate::local::on_cleanup(move || gone.set(true));
     }
 
-    // Rows are all the same height — but that height is rem, and the app's
-    // text can be scaled. Measure it rather than assume it.
+    // A row's height is rem, and the app's text can be scaled. Measure the
+    // first drawn row of each kind rather than assume it. The drawn rows are
+    // the list's children, in order, starting at the window's first.
     Effect::new(move |_| {
         list.track();
         range.track();
+        windowed.track();
         crate::local::frame(move || {
-            let first = ul.try_get_untracked().flatten().and_then(|u| u.first_element_child());
-            if let Some(h) = first.map(|f| f.get_bounding_client_rect().height()) {
-                if row_height.try_get_untracked().is_some_and(|r| h > 0.0 && (h - r).abs() > 0.5) {
-                    let _ = row_height.try_set(h);
+            let Some(Some(u)) = ul.try_get_untracked() else { return };
+            if windowed.try_get_untracked() != Some(true) {
+                return;
+            }
+            let Some((first, _)) = range.try_get_untracked() else { return };
+            let mut seen: Vec<usize> = Vec::new();
+            let mut found: Vec<(usize, f64)> = Vec::new();
+            list.try_with_untracked(|all| {
+                let mut child = u.first_element_child();
+                let mut i = first;
+                while let (Some(el), Some(item)) = (child, all.get(i)) {
+                    let k = kind_of(item);
+                    if !seen.contains(&k) {
+                        seen.push(k);
+                        found.push((k, el.get_bounding_client_rect().height()));
+                    }
+                    child = el.next_element_sibling();
+                    i += 1;
                 }
+            });
+            let moved = heights.try_with_untracked(|hs| {
+                found.iter().any(|&(k, h)| {
+                    h > 0.0 && hs.get(k).map_or(h != GUESS_ROW, |&known| (h - known).abs() > 0.5)
+                })
+            });
+            if moved == Some(true) {
+                let _ = heights.try_update(|hs| {
+                    for (k, h) in found {
+                        if h <= 0.0 {
+                            continue;
+                        }
+                        // A kind first met out of order borrows the first
+                        // kind's height until it has its own.
+                        while hs.len() <= k {
+                            hs.push(hs[0]);
+                        }
+                        hs[k] = h;
+                    }
+                });
             }
         });
     });
@@ -410,22 +538,22 @@ where
             return;
         };
         let view = scroll_box.get_bounding_client_rect();
-        let (Some(row), Some(n)) = (row_height.try_get_untracked(), length.try_get_untracked()) else { return };
-        // Where the list starts, relative to what the scroller shows.
-        // Includes the padding standing in for the rows above, so it does
-        // not drift as the window moves.
-        let top = el.get_bounding_client_rect().top() - view.top();
-        let first = ((-top / row).floor() - OVERSCAN).max(0.0) as usize;
-        let last = (((view.height() - top) / row).ceil() + OVERSCAN).max(0.0) as usize;
-        let next = (first, last.min(n));
+        let Some(next) = starts.try_with_untracked(|s| {
+            // Where the list starts, relative to what the scroller shows.
+            // Includes the padding standing in for the rows above, so it does
+            // not drift as the window moves.
+            let top = el.get_bounding_client_rect().top() - view.top();
+            rows_in_window(s, -top, view.height())
+        }) else {
+            return;
+        };
         if range.try_get_untracked().is_some_and(|r| r != next) {
             let _ = range.try_set(next);
         }
     };
 
     Effect::new(move |_| {
-        row_height.track();
-        length.track();
+        starts.track();
         if !windowed.get() {
             return;
         }
@@ -469,15 +597,28 @@ where
         let (a, b) = range.get();
         (a.min(n.saturating_sub(1)), b.min(n))
     };
-    let padding = move |rows: usize| {
-        windowed.get().then(|| format!("{}px", rows as f64 * row_height.get()))
+    // The height standing in for the rows above the window and below it.
+    let pad_top = move || {
+        windowed.get().then(|| {
+            let (a, _) = bounds();
+            starts.with(|s| format!("{}px", s.get(a).copied().unwrap_or(0.0)))
+        })
+    };
+    let pad_bottom = move || {
+        windowed.get().then(|| {
+            let (_, b) = bounds();
+            starts.with(|s| {
+                let whole = s.last().copied().unwrap_or(0.0);
+                format!("{}px", whole - s.get(b).copied().unwrap_or(whole))
+            })
+        })
     };
     view! {
         <ul
             class=class
             node_ref=ul
-            style:padding-top=move || padding(bounds().0)
-            style:padding-bottom=move || padding(length.get().saturating_sub(bounds().1))
+            style:padding-top=pad_top
+            style:padding-bottom=pad_bottom
         >
             {move || {
                 let (first, last) = bounds();
@@ -692,5 +833,61 @@ where
                 </ul>
             </Show>
         </section>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_of_one_kind_lie_end_to_end_at_the_measured_height() {
+        let starts = row_starts([0, 0, 0].into_iter(), &[40.0]);
+        assert_eq!(starts, vec![0.0, 40.0, 80.0, 120.0]);
+        assert_eq!(row_starts(std::iter::empty(), &[40.0]), vec![0.0], "an empty list has no height");
+    }
+
+    #[test]
+    fn a_short_row_between_tall_ones_shifts_everything_after_it() {
+        // A note (kind 0, 60px) with two conversation rows (kind 1, 24px) under
+        // it, then another note.
+        let starts = row_starts([0, 1, 1, 0].into_iter(), &[60.0, 24.0]);
+        assert_eq!(starts, vec![0.0, 60.0, 84.0, 108.0, 168.0]);
+    }
+
+    #[test]
+    fn a_kind_not_measured_yet_borrows_the_first_kinds_height() {
+        let starts = row_starts([0, 2, 0].into_iter(), &[50.0]);
+        assert_eq!(starts, vec![0.0, 50.0, 100.0, 150.0]);
+        // With nothing measured at all there is still a guess to lay out by.
+        assert_eq!(row_starts([5].into_iter(), &[]), vec![0.0, GUESS_ROW]);
+    }
+
+    #[test]
+    fn the_window_is_the_rows_the_viewport_touches_plus_overscan() {
+        // 100 rows of 10px.
+        let starts = row_starts(std::iter::repeat(0).take(100), &[10.0]);
+        // The viewport 300..400 touches rows 30..40.
+        assert_eq!(rows_in_window(&starts, 300.0, 100.0), (30 - OVERSCAN, 40 + OVERSCAN));
+        // At the top the overscan above is cut off.
+        assert_eq!(rows_in_window(&starts, 0.0, 100.0), (0, 10 + OVERSCAN));
+        // Past the bottom it is cut off at the list's end.
+        assert_eq!(rows_in_window(&starts, 950.0, 400.0), (95 - OVERSCAN, 100));
+        // A viewport that starts above the list shows from row 0.
+        assert_eq!(rows_in_window(&starts, -30.0, 100.0).0, 0);
+    }
+
+    #[test]
+    fn mixed_heights_move_the_window_by_pixels_not_by_row_count() {
+        // Rows alternate 60px and 20px: 80px a pair, so row 2k starts at 80k.
+        let starts = row_starts((0..100).map(|i| i % 2), &[60.0, 20.0]);
+        assert_eq!(starts[2], 80.0);
+        // 800px in is row 20; an 80px viewport reaches 880 = row 22's start,
+        // which is not shown.
+        let (first, last) = rows_in_window(&starts, 800.0, 80.0);
+        assert_eq!((first, last), (20 - OVERSCAN, 22 + OVERSCAN));
+        // The row holding the top edge is found even when the edge is mid-row.
+        assert_eq!(rows_in_window(&starts, 830.0, 80.0).0, 20 - OVERSCAN, "row 20 spans 800..860");
+        assert_eq!(rows_in_window(&starts, 870.0, 80.0).0, 21 - OVERSCAN, "row 21 spans 860..880");
     }
 }
