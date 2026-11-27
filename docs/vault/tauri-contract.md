@@ -94,8 +94,8 @@ to look. Argument names are in the Rust signature in `commands.rs`.
 - **Reading the notebook (the model reads notes, the person decides):** `note_probe`, `note_styles`,
   `note_edits`, `note_simplify` (these four are no longer called by the UI), `note_instruct`, `note_edit_other`, `rate_note`, `rate_notes`, `coin_terms`, `accept_term`. **Chat grounded in notes:** `set_chat_notes`,
   `chat_notes` ([[chat-pipeline]]), and `note_conversations` ([[note-conversations]]). Argument and return shapes below.
-- **Make, Ask, book, helper:** (the `ask_*` commands now serve the chat's Ask mode, `ui/src/components/ask_card.rs`; the
-  Ask place is gone) `compose_load`, `compose_selectable`, `compose_select`, `compose_clear`,
+- **Make, Ask, book, helper:** (the `ask_*` commands have no caller now: the chat's Ask mode, and its card
+  `ask_card.rs`, were removed, and the Ask place went before that) `compose_load`, `compose_selectable`, `compose_select`, `compose_clear`,
   `compose_send`, `compose_save_output`, `compose_revise_output`, `ask_load`, `ask_clear`, `ask_send`,
   `make_outputs`, `make_output`, `update_make_output`, `delete_make_output`,
   `set_make_output_archived`, `clear_output_thread`, `export_composed`, `export_book`, `book_project`,

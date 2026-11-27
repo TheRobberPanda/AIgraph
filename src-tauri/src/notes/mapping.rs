@@ -90,7 +90,7 @@ fn collect(nodes: &[Node], in_ai: bool, person: &mut String, ai: &mut String) {
         match node {
             Node::Text(s) => into.push_str(&decode(s)),
             Node::Br => into.push(' '),
-            Node::Mark(m, children) => collect(children, in_ai || matches!(m, Mark::Ai), person, ai),
+            Node::Mark(m, children) => collect(children, in_ai || matches!(m, Mark::Ai(_)), person, ai),
         }
     }
 }

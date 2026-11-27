@@ -57,8 +57,9 @@ Conversation and reading:
 - `notes_list.rs` — the Notes list place (`Place::NoteList`): every note in the folder (a note made from a
   conversation wears the chat mark `nt-row-chat`). One ordering control, `FilterBubble` (a button in the head
   opening a speech bubble: Age newest/oldest/off, Ideas most/fewest/off, stacking, kept in local storage under
-  `rail.sortRules`, unknown or removed rules ignored on load), the archive toggle, the filter-by-name box; sections
-  (Recently opened, Notes (n), Likely repeated). One row menu for every note (`menu_items`, unfolds under the row as
+  `rail.sortRules`, unknown or removed rules ignored on load), the archive toggle, the filter-by-name box; one flat
+  list (no Recently opened, Notes (n) or Likely repeated sections), and a deleted row waits 8 s behind a bar that
+  drains (`DeletedNotice`, `.rail-deleted-bar`). One row menu for every note (`menu_items`, unfolds under the row as
   `RailMenu`: Rename first, Open the transcript (greyed, with a reason, for a note with no conversation), Set aside
   (hint "Archive"), Move to folder, Delete, repeat actions). The conversations had about a note are child rows under
   it (`Line::Conv`, `conv_row`, `conv_menu_items`); see [[note-conversations]]. No category, rating, reading-state or
@@ -110,19 +111,18 @@ Import:
 - `import_batches.rs` — past imports as batches. Was `ImportBatches.tsx`.
 
 Making and asking:
-- `mode_menu.rs` — `ModeMenu`: the composer's mode pill and the menu it opens above itself (Ask, Edit, Chat; number
+- `mode_menu.rs` — `ModeMenu`: the composer's mode pill and the small menu it opens above itself (Chat, Edit; number
   keys, Up/Down + Enter, Esc through the layer stack, an outside press). The keys are taken in the capture phase.
-- `ask_card.rs` — Ask mode: the answer card above the box. Ports what the Ask place did (`ask_load` once a folder,
-  `ask_send`, `ask:token` streaming, the reasoning-refusal retry, the stall watchdog) into one card at a time kept
-  in `Arc` signals so it survives leaving the chat. The question is never a turn.
+  (`ask_card.rs`, Ask mode's answer card, was deleted with Ask mode.)
 - `other_convs.rs` — `OtherConversations`: the bar under the box, "Other conversations (N)", with an upward menu of
   `chat_context::other_conversations`; a row picks the conversation back up.
 - `books.rs` — the Outputs place: `Outputs` (the three rooms: the shelf, the composer `Make`, one output's page
   `OutputFile`, with Back to the shelf; right-click a book for Rename, Re-try, Archive, Delete) and `BookShelf` (the
   grid of books, "Create new" first).
-- `notes.rs` — the editor `NoteEditor` (the Notes place; contenteditable page, selection menu, Continue,
-  **Merge changes** in the head, the right-click menu on yellow words (`AiMenu`: Accept changes, Revert
-  to my version), paragraph ids in the live page (`ensure_pids`, `block_by_pid`), the model naming an unnamed note a
+- `notes.rs` — the editor `NoteEditor` (the Notes place; contenteditable page, the selection bar and the three-dot
+  menu `SelectionMenu`, the Continue arrow, **Accept all changes** and the page-wide before/after flip in the head,
+  the page's right-click menu (`AiMenu`: How do I continue from here?; over the model's words also Accept changes,
+  Revert to my version), paragraph ids in the live page (`ensure_pids`, `block_by_pid`), the model naming an unnamed note a
   minute after the last edit or after opening it (`Ed::schedule_title` / `name_note`, `TITLE_QUIET_MS`, the title
   field's placeholder follows `auto_title`; [[notes-subsystem]] "Automatic titles"), and the tracked-change menu
   `ChangeMenu` for pages that still hold one; `instruct_note` is how the chat's Edit mode puts yellow changes
@@ -130,8 +130,15 @@ Making and asking:
   Simple layout's page that sets the list (passed in as children) beside it. Which note shows is `Shell::open_note`.
   A small muted line under the title says how much of the page is on the map (`nt-map-line`, from `Note.map_state`,
   read with the note and again on every `notes:changed`).
-  Its two submodules are in `ui/src/components/notes/` (they see `Ed`, the editor's shared handles, which is private
+  Its submodules are in `ui/src/components/notes/` (they see `Ed`, the editor's shared handles, which is private
   to `notes.rs`):
+  - `notes/changes.rs` — `ChangeLayer`: per paragraph with the model's ink, accept and deny in the left margin and a
+    before/after flip under it (`EditSpot`, `Ed::edits`, `Ed::before`); `accept_edit`, `deny_edit`, `accept_all`,
+    `flip_all`; the ink's colour and diff pieces as html (`page_hue`, `pieces_html`); the removed-word markers
+    (`mark_removed`, `decorate`, `decorate_all`). Pure parts are `shared/word_diff.rs`.
+  - `notes/selbar.rs` — `SelectionBar` (bold, underline, highlight, three dots) and `Ed::highlight` (`<mark>` wrap and
+    unwrap). The three dots open `SelectionMenu` in `notes.rs`; its two first questions come from
+    `shared/note_questions.rs`, edited in Settings (`NoteQuestions`).
   - `notes/editor_menu.rs` — `EditorMenu`: the accent-filled toolbar button, its panel (`EditorPanel`: scope line,
     four ticks remembered as `editor-tasks`, Rewrite / progress and Stop), and the run (`start_rewrite`,
     `run_rewrite`, `polish_one`, `apply_polished`): `POLISH_PARALLEL` requests in flight, each reply applied as it

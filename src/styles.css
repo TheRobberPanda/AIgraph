@@ -2639,18 +2639,13 @@ textarea.field:focus-visible { outline-offset: -3px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 .mic { display: inline-flex; align-items: center; gap: 0.35rem; }
-.mic-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--line); flex: none; }
-/* Red for the whole time the mic is open; it pulses while speech is heard. */
-.mic-dot.rec { background: var(--danger); }
-/* Recording: keep the icon at full foreground on a faint tint, so the glyph
-   never sinks into the accent. */
+/* The button is only a mic. While it is recording the whole button goes red. */
 .btn.mic.on {
-  color: var(--fg);
+  color: var(--danger);
   border-color: var(--danger);
-  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
 }
-.btn.mic.on svg { color: var(--fg); stroke: currentColor; }
-.mic-dot.live { background: var(--danger); animation: pulse 1.2s ease-in-out infinite; }
+.btn.mic.on svg { color: var(--danger); stroke: currentColor; }
 @keyframes pulse { 50% { transform: scale(1.5); opacity: 0.6; } }
 
 /* ---- Lists: ideas, chats, models ---- */
@@ -5212,7 +5207,6 @@ blockquote {
   background: color-mix(in srgb, var(--accent) 14%, transparent);
 }
 .resolve-mic:disabled { opacity: 0.5; cursor: default; }
-.resolve-mic .mic-dot { width: 0.4rem; height: 0.4rem; }
 .resolve-actions .spacer { margin-left: auto; }
 .resolve-actions { margin-top: 0.1rem; }
 
@@ -6431,9 +6425,6 @@ textarea.field.book-ch-plan { margin-top: 0.35rem; font-size: 0.8rem; color: var
   align-items: center;
   z-index: 2;
 }
-/* Bubik's dictate button is just the mic: no status dot — the bubble has no
-   room for recording states, and the red dot read as an error. */
-.helper-mic .mic-dot { display: none; }
 /* In the box it is an icon, not a button: no border, no padding, the box's
    own height, and no timeout picker — that lives in the composer's. */
 .btn.mic.compact {
@@ -6445,22 +6436,20 @@ textarea.field.book-ch-plan { margin-top: 0.35rem; font-size: 0.8rem; color: var
   border: 0;
 }
 .btn.mic.compact svg { width: 0.95rem; height: 0.95rem; }
-.btn.mic.compact .mic-dot { width: 5px; height: 5px; }
 .btn.mic.compact .spinner { width: 8px; height: 8px; }
 /* While dictation is live, Bubik's button steps up to the full look — the
    red-edged, tinted button the composer's mic wears — so a running mic is
-   never a quiet ghost icon. The dot comes back too: red, it is the point. */
+   never a quiet ghost icon. */
 .helper-mic .btn.mic.compact.on {
   width: auto;
   height: auto;
   padding: 0.2rem 0.45rem;
   border: 1px solid var(--danger);
   border-radius: 8px;
-  background: color-mix(in srgb, var(--danger) 10%, transparent);
-  color: var(--fg);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger);
 }
-.helper-mic .btn.mic.compact.on svg { color: var(--fg); stroke: currentColor; }
-.helper-mic .btn.mic.compact.on .mic-dot { display: block; background: var(--danger); }
+.helper-mic .btn.mic.compact.on svg { color: var(--danger); stroke: currentColor; }
 .helper-ghost { position: absolute; inset: 0; display: flex; align-items: center; gap: 0; padding: 0 var(--mic-slot, 2.35rem) 0 calc(0.6rem + 1px); color: var(--muted); pointer-events: none; white-space: pre; overflow: hidden; font-size: 0.82rem; z-index: 1; }
 .helper-ghost-typed { visibility: hidden; }
 .helper-ghost-run { display: inline-flex; align-items: center; white-space: pre; will-change: transform; }
@@ -6971,7 +6960,15 @@ mark.repeated-part {
 }
 
 /* A row just deleted, held in place with a way back. */
-.rail-item.rail-deleted { align-items: center; }
+.rail-item.rail-deleted { align-items: center; position: relative; isolation: isolate; overflow: hidden; }
+/* The time left to restore, drawn behind the row and draining to the left. */
+.rail-deleted-bar {
+  position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+  transform-origin: left center;
+  animation: rail-drain linear forwards;
+}
+@keyframes rail-drain { from { transform: scaleX(1); } to { transform: scaleX(0); } }
 .rail-item.rail-deleted .rail-name { text-decoration: line-through; color: var(--muted, inherit); opacity: 0.7; }
 .rail-restore { flex: none; padding: 0.15rem 0.6rem; font-size: 0.8rem; }
 

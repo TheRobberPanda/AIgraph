@@ -25,7 +25,7 @@ use super::{parse, write_nodes, Mark, Node};
 /// and is here: it is the accepted wording.
 pub fn edited_paragraphs(old_body: &str, new_body: &str) -> Vec<(String, String)> {
     // Most saves are of pages with no model text at all. This is the cheap way out.
-    if !old_body.contains("class=\"ai\"") {
+    if !old_body.contains("class=\"ai") {
         return Vec::new();
     }
     let mut was: HashMap<String, String> = HashMap::new();
@@ -56,7 +56,7 @@ pub fn edited_paragraphs(old_body: &str, new_body: &str) -> Vec<(String, String)
 /// Is there model text (`span.ai`) anywhere in these nodes?
 fn holds_ai(nodes: &[Node]) -> bool {
     nodes.iter().any(|n| match n {
-        Node::Mark(Mark::Ai, _) => true,
+        Node::Mark(Mark::Ai(_), _) => true,
         Node::Mark(_, children) => holds_ai(children),
         _ => false,
     })

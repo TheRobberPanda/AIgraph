@@ -92,8 +92,8 @@ Ported surfaces are listed in `ui/PORTING.md` and in [[ui-code-map]]. Reuse thes
   `FolderMark`, `BinSection`, `Tick`.
 - `components/markdown.rs` — `Markdown` (renders a model reply) and the recall hover card.
 - `components/definitions.rs` — `ModeLabels` (the ask / edit / chat pills on a conversation), `Addenda`, `NoIdeas`.
-- `components/mode_menu.rs`, `ask_card.rs`, `other_convs.rs` — the chat's box: the mode pill and menu, the answer card
-  Ask mode fills, the "Other conversations" bar. `components/books.rs` — the Outputs shelf.
+- `components/mode_menu.rs`, `other_convs.rs` — the chat's box: the mode pill and its small menu, the "Other
+  conversations" bar. `components/books.rs` — the Outputs shelf.
 - `components/folders.rs` — folder picker and the folder-mismatch question.
 - `components/deep.rs` — a conversation file and an idea file.
 - `components/source.rs` — click-to-source: the conversation with the quote highlighted in place.
@@ -102,21 +102,24 @@ Ported surfaces are listed in `ui/PORTING.md` and in [[ui-code-map]]. Reuse thes
 
 ## Chat modes (the composer's pill)
 
-The box does one of three things with what is sent, chosen from the pill in the composer bar (`ModeMenu`, state
-`Shell::mode: RwSignal<ChatMode>`, logic and tests in `shared/chat_mode.rs`). The default is Chat, the mode is not
-remembered across restarts, and it is kept while the person moves between conversations.
+The box does one of two things with what is sent, chosen from the pill in the composer bar (`ModeMenu`, a small
+menu of two names whose descriptions are on the hover; state `Shell::mode: RwSignal<ChatMode>`, logic and tests in
+`shared/chat_mode.rs`). The default is Chat, the mode is not remembered across restarts, and it is kept while the
+person moves between conversations.
 
 | Mode | Send does | Is it a turn? |
 |---|---|---|
 | **Chat** | `Shell::send`: the conversation, exactly as before | yes |
-| **Edit** | `send_edit` in `app/chat.rs`: `components::notes::instruct_note` changes the open note as tracked changes ([[notes-subsystem]]) | no |
-| **Ask** | `send_ask`: `ask_card::ask` puts the question to the folder (`ask_load` once a folder, then `ask_send`); the answer streams on `ask:token` into the card above the box, one at a time | no |
+| **Edit** | `send_edit` in `app/chat.rs`: `components::notes::instruct_note` changes the open note, only the words that are new in the model's ink ([[notes-subsystem]]) | no |
 
-Neither Edit nor Ask is journaled, sent to the chat model or written in the transcript ([[invariants]] #1, #12). The
-window tells the backend that one happened (`record_chat_mode("ask" | "edit")`), only so the filed conversation can
-carry a label for it ([[note-conversations]]). With no model, or the model busy with another answer, Ask puts the
-reason in the card and the question back in the box. The card is kept in `Arc` signals outside the component, so
-leaving the chat for another tab does not lose an answer on its way.
+There used to be a third, **Ask**, that put a question to the folder and showed the answer in a card above the box
+(`components/ask_card.rs`). It was removed: a question about a passage is asked from the selection menu in a note (the
+three dots). The backend commands `ask_load` / `ask_send` / `ask_clear` and the `ask:token` events remain with no
+caller, and an old conversation can still carry an `ask` label ([[note-conversations]]).
+
+Edit is not journaled, sent to the chat model or written in the transcript ([[invariants]] #1, #12). The window tells
+the backend that one happened (`record_chat_mode("edit")`), only so the filed conversation can carry a label for it
+([[note-conversations]]).
 
 **The open note is the chat's context.** `Shell::follow_open_note` (installed once, in `shell.rs`) keeps what is attached
 to the chat in step with `Shell::open_note`, through the same `set_chat_notes` path a person uses by hand, so the note
@@ -124,8 +127,8 @@ rides on the latest message only ([[chat-pipeline]], [[invariants]] #1). The rul
 (tested): the open note is attached and marked "auto" (`Shell::auto_note`; the chip says "open note"); the chat follows
 the page, so the auto note goes when another opens; a note attached by hand is never taken off; taking the auto note
 off keeps it off until a *different* note opens; past twelve notes nothing is attached. Looks are taken one at a time
-(`sync_context`) and what this window sets itself is told from what the person sets (`context_own`). Edit and Ask do
-not depend on it.
+(`sync_context`) and what this window sets itself is told from what the person sets (`context_own`). Edit does not
+depend on it.
 
 Under the box, `OtherConversations` lists the other conversations had about the chat's notes (newest first, the one
 being had left out) and picks one back up.
@@ -153,8 +156,11 @@ A conversation that has finished has exactly one note (`source_session_id`), so 
 with the chat mark on the ones that came from a chat. The conversations that were had *about* a note are drawn
 as child rows under it ([[note-conversations]]); a conversation with no note yet is a top-level row. Joining,
 ordering, searching and sectioning are plain logic in `shared/notes.rs` (`NoteRow`, `join_rows`, `sort_rows`,
-`find_rows`, `sections`: Recently opened, Notes, Likely repeated; there is no "Not read yet" section and no
-category filter). The one ordering control is a button that opens a speech bubble (`FilterBubble`); its rules are
+`find_rows`; `sections` still exists with its tests but the list no longer uses it). **The list is one flat list**: no
+Recently opened, Notes or Likely repeated headings and no copies of a row (a repeat keeps its own mark on its row; the
+"Assistant" talks with Bubik are still a folding section of their own, below). A deleted row stays in place for
+`HOLD_MS` (8 s) as a notice with Restore, over a bar that drains across it (`.rail-deleted-bar`, a CSS animation as long
+as the hold) so the time left to take it back is visible. The one ordering control is a button that opens a speech bubble (`FilterBubble`); its rules are
 remembered in local storage (`rail.sortRules`).
 
 The editor's page is a `contenteditable` that is never bound to a signal (the caret would be lost on every key):
@@ -163,18 +169,25 @@ on leaving. Anything that must act on the page goes through `Ed` (`flush`, `touc
 
 ### The model's help for notes
 
-All of it is shown for the writer to accept, or inserted as `<span class="ai">` ink (yellow); nothing is written over the
-writer's words except what they ask for in the Editor menu or the chat's Edit mode, which stands as yellow ink with the
-writer's paragraph kept as a version they can put back ([[invariants]] #11). Command wrappers are in `shared/notes.rs`, the Editor menu's pure logic in `shared/polish.rs`; the backend
-side is [[notes-subsystem]].
+All of it is shown for the writer to accept, or inserted as `<span class="ai">` ink; nothing is written over the
+writer's words except what they ask for in the Editor menu or the chat's Edit mode, which stands as ink with the
+writer's paragraph kept as a version they can put back ([[invariants]] #11). **Only the words that are new are ink**:
+`shared/word_diff.rs` `word_diff` sets a rewrite against the paragraph it replaced, so the words that were there stay the
+writer's plain text even when the model said the whole paragraph again. **Each edit has its own colour**: the ink's
+class is `ai` (yellow) or `ai ai-N` (N 1-5, `AI_HUES` = 6 in `word_diff.rs` and in `src-tauri/src/notes/mod.rs`, which
+keeps only those); `changes::page_hue` picks the one after the highest on the page. Command wrappers are in
+`shared/notes.rs`, the Editor menu's pure logic in `shared/polish.rs`; the backend side is [[notes-subsystem]].
 
 | Feature | Where it is wired | Commands |
 |---|---|---|
-| Editor menu: tick what to do, Rewrite, paragraph by paragraph in yellow | `notes/editor_menu.rs` `EditorMenu`, the toolbar's one accent-filled button and its `EditorPanel`. A run (`run_rewrite`) takes the paragraphs `shared::polish::plan` picks and sends `POLISH_PARALLEL` (3) `note_polish` requests at once through `buffer_unordered`; `apply_polished` keeps the original (`add_note_version`), then sets the block's content to one `span.ai` and keeps that as an `ai` version. State is on `Ed` (`run`, `stop`, `working`), so closing the note ends it | `note_polish`, `add_note_version`, `add_note_comment` |
+| Editor menu: tick what to do, Rewrite, paragraph by paragraph in ink | `notes/editor_menu.rs` `EditorMenu`, the toolbar's one accent-filled button and its `EditorPanel`. A run (`run_rewrite`) takes the paragraphs `shared::polish::plan` picks (not one that still holds any of the model's ink) and sends `POLISH_PARALLEL` (3) `note_polish` requests at once through `buffer_unordered`; `apply_polished` keeps the original (`add_note_version`), then sets the block's content to the plain words of the reply with only the new ones in `span.ai` (`changes::pieces_html`), keeps that as an `ai` version and marks the removed words (`changes::decorate`). State is on `Ed` (`run`, `stop`, `working`), so closing the note ends it | `note_polish`, `add_note_version`, `add_note_comment` |
+| Accept / deny an edit, before/after | `notes/changes.rs` `ChangeLayer`: an overlay like the editor's notes. Per paragraph with ink (`Ed::edits`, `EditSpot`): accept (`accept_edit`: the ink becomes the writer's) and deny (`deny_edit`: the kept original goes back, or with none the ink and an emptied paragraph go), stacked in the left margin and centred on it; and under it a flip between the edit and the paragraph as it was (`Ed::before`, a `<style>` rule keyed by `data-pid` that hides `span.ai` and makes the removed words plain). The head has the same flip for the page next to Accept all changes (`flip_all`). The removed words are empty `span.nt-del[data-del]` markers drawn red and struck through by `::before`; the backend drops them on save, and `decorate_all` finds them again when a note opens from the kept originals | none (reads `Ed::originals`, loaded with `list_note_versions`) |
+| The selection bar and its menu | `notes.rs` `capture_selection` → `SelectionBar` (`notes/selbar.rs`): selecting words shows a small bar (bold, underline, highlight, three dots) and asks nothing. Bold and underline are the browser's commands; highlight wraps text in `<mark>` (`toggle_highlight`; the backend keeps `u` and `mark`). The three dots open `SelectionMenu`: the words in an accent box with a close ×, the two questions (worded in Settings, `shared/note_questions.rs`, local storage `notes.defaultQuestions`; unchanged or empty is the built-in Ask / Reorganise action, reworded is a Custom prompt), the model's suggested prompts, and an input | `note_ai`, `note_suggest_prompts` |
+| Continue | `notes.rs`: no button with a word on it. An arrow after the last word of the active paragraph (`end_of_words`, `Ed::reposition`) and "How do I continue from here?" in the page's right-click menu (`AiMenu::block`, `continue_at`) | `note_ai` |
 | Version history, Restore | `notes/history.rs` `HistoryButton` (plain toolbar button) and its `Sheet`. Reads `list_note_versions` and the page's paragraphs when it opens and after each restore; `restore` keeps what it replaces (`add_note_version` kind `edited`), then puts the version in as plain words on the live editor (`live_editor`, after `Ed::flush`, then `touch` + `flush`) or on a detached copy of the stored body (`save`). Grouping and the restore plan are `shared/history.rs` | `list_note_versions`, `add_note_version`, `get_note`, `save_note` |
 | Editor notes | `notes/comments.rs` `CommentLayer`: an overlay beside `.nt-doc` with an icon per paragraph that has notes; open ones push the text below down by a `<style>` rule keyed by `data-pid`. Nothing is written into the page | `list_note_comments`, `delete_note_comment` |
-| Merge changes, Accept changes, Revert to my version | `notes.rs`: the head's button (`merge_changes`, shown while `Ed::ai_spans > 0`) and the right-click menu on `span.ai` (`AiMenu`, `ContextMenu`; `revert_to_original` reads `Ed::originals`, loaded with `list_note_versions`) | `list_note_versions` |
-| The chat's Edit mode | `notes.rs` `instruct_note` / `apply_instructed`: for each paragraph with a change, keeps the original, then `put_in_ink` replaces the phrase with a `span.ai`, then keeps the paragraph as an `ai` version | `note_instruct`, `add_note_version` |
+| Accept all changes, Accept changes, Revert to my version | `notes.rs`: the head's button (`merge_changes` → `changes::accept_all`, shown while `Ed::ai_spans > 0`) and the right-click menu on `span.ai` (`AiMenu`, `ContextMenu`; `revert_to_original` reads `Ed::originals`, loaded with `list_note_versions`) | `list_note_versions` |
+| The chat's Edit mode | `notes.rs` `instruct_note` / `apply_instructed`: for each paragraph with a change, keeps the original, then `put_in_ink` replaces the phrase with its new words (the diff's added words are `span.ai`, the rest plain text), then keeps the paragraph as an `ai` version | `note_instruct`, `add_note_version` |
 | Tracked-change menu | `notes.rs` `ChangeMenu`, a `position: fixed` menu over a `span[data-was]` the pointer rests on (or that is clicked): Accept change (`accept_change`), Suggest other (`note_edit_other`, shares `Ed::busy`), Revert to original (`revert_change`). `Hovered` is its anchor; `change_turn` is the counter that lets a later hover or leave call off an earlier one | `note_edit_other` |
 | "What am I describing?": thesis, direction, questions | **None in the UI.** The reading panel (`NoteReading`, `note_reading.rs`), the Notes list's "What is all this about?" button, `Shell::talk_about_notes` and `places::chat_callback` were all removed, with the `Probe` type, the `note_probe` wrapper, the `notes_reading_*` strings and the `nt-read*` rules. The backend command `note_probe` and `notes/reading.rs` stay, with no caller | `note_probe` (no caller) |
 | Chatting about notes | The open note is attached by `Shell::follow_open_note`; notes can also be attached by hand through `set_chat_notes`. The chip above the composer, `app/chat.rs` `ChatNotes`, reads `chat_notes` on mount, on `CHAT_NOTES_CHANGED` and when `rail_version` moves (a conversation was filed) | `set_chat_notes`, `chat_notes` |

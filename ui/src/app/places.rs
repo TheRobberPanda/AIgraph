@@ -8,8 +8,8 @@
 //! button that reaches it, because three different bars reach the same set and
 //! they used to be able to disagree about what a place was called.
 //!
-//! There is no Ask place any more: asking the notes is a mode of the chat's box
-//! (`components/ask_card.rs`), and an old layout that names "ask" opens the Chat.
+//! There is no Ask place any more, and no Ask mode of the chat's box either: an
+//! old layout that names "ask" opens the Chat.
 //! Make became Outputs, a shelf of books whose first book makes a new one.
 
 use leptos::prelude::*;

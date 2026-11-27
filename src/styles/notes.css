@@ -28,9 +28,11 @@
   }
   .nt-list-col { border-right: none; border-bottom: 1px solid var(--line); }
 }
-.nt-compact .nt-ed-head { padding-left: 0.8rem; padding-right: 0.8rem; }
+/* The left margin holds the accept and deny buttons of an edited paragraph, so it
+   is as wide as they are; the title and the map line follow it. */
+.nt-compact .nt-ed-head { padding-left: 1.3rem; padding-right: 0.8rem; }
 /* The right margin is wider by what an icon of the editor's notes needs. */
-.nt-compact .nt-scroll { padding-left: 0.8rem; padding-right: 1.6rem; }
+.nt-compact .nt-scroll { padding-left: 1.3rem; padding-right: 1.6rem; }
 
 /* ---- The list ---- */
 
@@ -130,7 +132,7 @@
   color: var(--muted);
 }
 .nt-map-line.none { color: var(--faint); }
-.nt-compact .nt-map-line { padding-left: 0.8rem; padding-right: 0.8rem; }
+.nt-compact .nt-map-line { padding-left: 1.3rem; padding-right: 0.8rem; }
 
 /* Quiet: nothing here wants to be looked at until it is needed. */
 .nt-toolbar {
@@ -232,32 +234,110 @@
   font-family: Georgia, "Times New Roman", serif;
   font-size: 1.05em;
 }
+/* Each edit the model makes has a colour of its own (`ai ai-N`, N from 1; a bare
+   `ai` is the yellow above), so two edits side by side can be told apart. The
+   colours are mixed with the theme's text colour, which keeps each readable on
+   a light page and on a dark one. They are set on the page, not the document,
+   so the buttons beside a paragraph can wear the same one. */
+.nt-page {
+  --ai-0: var(--gold);
+  --ai-1: color-mix(in srgb, #1fb89a 70%, var(--fg));
+  --ai-2: color-mix(in srgb, #a98bff 70%, var(--fg));
+  --ai-3: color-mix(in srgb, #ff8f6b 70%, var(--fg));
+  --ai-4: color-mix(in srgb, #4fa8ff 70%, var(--fg));
+  --ai-5: color-mix(in srgb, #8ccf4d 70%, var(--fg));
+}
+.nt-doc .ai-1 { color: var(--ai-1); }
+.nt-doc .ai-2 { color: var(--ai-2); }
+.nt-doc .ai-3 { color: var(--ai-3); }
+.nt-doc .ai-4 { color: var(--ai-4); }
+.nt-doc .ai-5 { color: var(--ai-5); }
+
+/* The writer's own marks. Underline and highlight are the writer's, so they are
+   not in the model's serif or colours; the highlight is the accent, tinted. */
+.nt-doc u { text-decoration: underline; text-underline-offset: 3px; }
+.nt-doc mark {
+  color: inherit;
+  background: color-mix(in srgb, var(--accent) 34%, transparent);
+  border-radius: 3px;
+  padding: 0 0.1em;
+}
+
+/* What an edit took out, struck through in red in the page's own font. The words
+   are not in the page: an empty marker, and the words in its `data-del`, which
+   nothing can select, count or send to the model. In the before view the same
+   words are plain (`notes/changes.rs` writes that rule). */
+.nt-doc .nt-del::before {
+  content: attr(data-del) " ";
+  color: var(--danger);
+  text-decoration: line-through;
+  font-family: inherit;
+  font-size: 1em;
+  font-style: normal;
+  font-weight: 400;
+  -webkit-user-select: none;
+  user-select: none;
+}
 
 /* ---- Floating pieces ---- */
 
 /* Above the editor; under the sheets and the top bar, which are 70. */
+/* "How do I continue from here?": a small right arrow just after the last word
+   of the paragraph. It is only an arrow; the question is on its hover. */
 .nt-continue {
   position: absolute;
   z-index: 5;
   display: inline-flex;
   align-items: center;
-  gap: 0.3rem;
-  height: 1.45rem;
-  padding: 0 0.6rem;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
   border: 1px solid var(--line);
   border-radius: 999px;
   background: var(--surface-lift);
   color: var(--accent);
-  font: inherit;
-  font-size: 0.7rem;
-  white-space: nowrap;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
-  opacity: 0.85;
+  opacity: 0.8;
   cursor: pointer;
 }
-.nt-continue svg { width: 12px; height: 12px; }
+.nt-continue svg { width: 13px; height: 13px; }
 .nt-continue:hover:not(:disabled), .nt-continue:focus-visible { opacity: 1; border-color: var(--accent); }
 .nt-continue:disabled { cursor: progress; color: var(--muted); }
+.nt-continue.busy svg { opacity: 0.45; }
+
+/* ---- The bar over a selection: bold, underline, highlight, three dots ---- */
+.nt-selbar {
+  position: fixed;
+  z-index: 60;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.1rem;
+  padding: 0.2rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-lift);
+  color: var(--fg);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.28);
+}
+.nt-selbar-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.8rem;
+  height: 1.8rem;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+.nt-selbar-btn:hover { color: var(--fg); background: var(--surface); }
+.nt-selbar-btn.on { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.nt-selbar-sep { flex: none; width: 1px; height: 1.1rem; margin: 0 0.2rem; background: var(--line); }
 
 .nt-menu {
   position: fixed;
@@ -273,15 +353,46 @@
   color: var(--fg);
   box-shadow: 0 10px 32px rgba(0, 0, 0, 0.3);
 }
-/* What was selected, since taking focus into the input hides the highlight. */
-.nt-menu-quote {
-  font-size: 0.72rem;
-  font-style: italic;
-  color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+/* What the questions are about: the selected words, in a box in the accent
+   colour with a cross at its top right. Taking focus into the input hides the
+   selection itself, so this is where it stays visible. */
+.nt-menu-context {
+  position: relative;
+  padding: 0.45rem 1.9rem 0.45rem 0.65rem;
+  border: 1px solid color-mix(in srgb, var(--accent) 60%, transparent);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--accent) 22%, var(--surface-lift));
+  color: var(--fg);
 }
+.nt-menu-context-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 0.78rem;
+  font-style: italic;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.nt-menu-x {
+  position: absolute;
+  top: 0.2rem;
+  right: 0.2rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.4rem;
+  height: 1.4rem;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg);
+  opacity: 0.75;
+  cursor: pointer;
+}
+.nt-menu-x:hover { opacity: 1; background: color-mix(in srgb, var(--accent) 30%, transparent); }
+.nt-menu-x svg { width: 12px; height: 12px; }
 .nt-menu-row { display: flex; gap: 0.4rem; }
 .nt-menu-btn {
   flex: 1;
@@ -569,6 +680,77 @@
 }
 .nt-merge:hover { background: color-mix(in srgb, var(--gold) 24%, transparent); }
 .nt-merge svg { width: 12px; height: 12px; }
+/* The flip for the whole page sits beside it, in the accent: it is a view, not a
+   decision. */
+.nt-merge.nt-compare {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent);
+}
+.nt-merge.nt-compare:hover { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.nt-merge.nt-compare[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 24%, transparent); }
+
+/* The buttons of the paragraphs the model wrote in: an overlay beside the page,
+   never in it, like the editor's notes below. Accept and deny are in the left
+   margin, stacked and centred on the paragraph; the before/after flip is under
+   it. Each wears the colour of its edit's ink (`--chg`). */
+.nt-chg-layer { position: absolute; inset: 0; pointer-events: none; }
+.nt-chg-side.h0, .nt-chg-flip.h0 { --chg: var(--ai-0); }
+.nt-chg-side.h1, .nt-chg-flip.h1 { --chg: var(--ai-1); }
+.nt-chg-side.h2, .nt-chg-flip.h2 { --chg: var(--ai-2); }
+.nt-chg-side.h3, .nt-chg-flip.h3 { --chg: var(--ai-3); }
+.nt-chg-side.h4, .nt-chg-flip.h4 { --chg: var(--ai-4); }
+.nt-chg-side.h5, .nt-chg-flip.h5 { --chg: var(--ai-5); }
+.nt-chg-side {
+  position: absolute;
+  right: calc(100% + 0.1rem);
+  width: 1.1rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.15rem;
+}
+.nt-chg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.1rem;
+  height: 1.1rem;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--chg, var(--gold)) 55%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--chg, var(--gold)) 10%, var(--bg));
+  color: var(--chg, var(--gold));
+  pointer-events: auto;
+  cursor: pointer;
+}
+.nt-chg-btn svg { width: 9px; height: 9px; stroke-width: 2.2; }
+.nt-chg-btn:hover { background: color-mix(in srgb, var(--chg, var(--gold)) 28%, var(--bg)); }
+.nt-chg-btn.yes:hover { color: var(--verdant); border-color: var(--verdant); }
+.nt-chg-btn.no:hover { color: var(--danger); border-color: var(--danger); }
+.nt-chg-flip {
+  position: absolute;
+  left: 0;
+  height: 1.1rem;
+  padding: 0 0.5rem;
+  border: 1px solid color-mix(in srgb, var(--chg, var(--gold)) 45%, transparent);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--chg, var(--gold));
+  font: inherit;
+  font-family: var(--mono);
+  font-size: 0.6rem;
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.nt-chg-flip:hover { background: color-mix(in srgb, var(--chg, var(--gold)) 16%, transparent); }
+.nt-chg-flip[aria-pressed="true"] { background: color-mix(in srgb, var(--chg, var(--gold)) 22%, transparent); }
+
+/* Settings: the two questions the selection menu offers first. */
+.note-questions { display: flex; flex-direction: column; gap: 0.4rem; width: min(22rem, 100%); }
 
 /* A paragraph with a request out looks busy. The rule that applies it is made
    in `notes/comments.rs`, keyed by the paragraph's id, so that nothing is ever

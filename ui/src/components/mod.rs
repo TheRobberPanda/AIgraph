@@ -13,7 +13,6 @@ pub mod review;
 pub mod wire_log;
 pub mod addenda;
 pub mod agents;
-pub mod ask_card;
 pub mod books;
 pub mod book_writer;
 pub mod boundary;

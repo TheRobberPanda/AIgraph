@@ -15,7 +15,6 @@ use leptos::prelude::*;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
-use crate::components::ask_card::{self, AskCard};
 use crate::components::conv_rail::ConvMiniRail;
 use crate::components::definitions::ModeLabels;
 use crate::components::folders::FolderMismatch;
@@ -145,10 +144,6 @@ pub(super) fn ChatPane(sh: Shell) -> impl IntoView {
                 </div>
 
                 <ForkMap turns=fork_turns disabled=fork_disabled on_show=fork_show />
-
-                // The answer to a question put to the notes, when the box is
-                // in Ask mode: shown here, never a turn of the conversation.
-                <AskCard folder=Signal::from(sh.folder_id) local=Signal::from(sh.local_model) />
 
                 {composer(sh_composer)}
 
@@ -1129,42 +1124,13 @@ pub(super) fn folder_banner(sh: &Shell) -> AnyView {
 }
 
 /// What Send and Enter do. In the conversation they say the draft. In Edit the
-/// draft is an instruction for the open note, and in Ask a question for the
-/// notes; neither becomes a turn, so the conversation stays the writer's own
-/// words.
+/// draft is an instruction for the open note; it does not become a turn, so the
+/// conversation stays the writer's own words.
 fn submit(sh: Shell) {
     match sh.mode.get_untracked() {
         ChatMode::Chat => leptos::task::spawn_local(async move { sh.send().await }),
         ChatMode::Edit => leptos::task::spawn_local(async move { send_edit(sh).await }),
-        ChatMode::Ask => send_ask(sh),
     }
-}
-
-/// Ask mode's send: put the draft to the notes as a question. The answer comes
-/// up in the card above the box. With no model, or the model busy with another
-/// answer, nothing is asked: the card says why and the question stays in the
-/// box.
-fn send_ask(sh: Shell) {
-    let question = sh.draft.get_untracked().trim().to_string();
-    if question.is_empty() {
-        return;
-    }
-    // An answer still being written is left alone: the question waits in the box.
-    if ask_card::is_busy() {
-        notify(t("chat_ask_busy"));
-        return;
-    }
-    let chat_busy = sh.streaming.get_untracked() || sh.answering.get_untracked().is_some();
-    let has_model = sh.provider.get_untracked().is_some();
-    if let Some(why) = ask_card::refusal(has_model, chat_busy) {
-        ask_card::refuse(question, why, sh.draft);
-        return;
-    }
-    sh.draft.set(String::new());
-    leptos::task::spawn_local(async {
-        let _ = record_chat_mode("ask").await;
-    });
-    ask_card::ask(question, sh.folder_id.get_untracked(), sh.draft);
 }
 
 /// Edit mode's send: have the model change the open note as the draft says.
@@ -1211,7 +1177,7 @@ async fn send_edit(sh: Shell) {
 }
 
 /// The composer: the box and the buttons, and the mode pill that turns the box
-/// from talking to asking the notes or editing the open note.
+/// from talking to editing the open note.
 fn composer(sh: Shell) -> AnyView {
     let sh_value = sh.clone();
     let sh_key = sh.clone();
@@ -1228,15 +1194,10 @@ fn composer(sh: Shell) -> AnyView {
         <div class="composer" data-mode=move || sh.mode.get().wire()>
             <ChatNotes reset=sh.rail_version auto=sh.auto_note />
             // In Edit the box changes the open note, and this row says so, or
-            // says why it cannot (no note open), or that the model is at it. In
-            // Ask it says the answer is shown, not said.
+            // says why it cannot (no note open), or that the model is at it.
             {move || {
                 match sh.mode.get() {
                     ChatMode::Chat => return ().into_any(),
-                    ChatMode::Ask => {
-                        return view! { <p class="composer-mode" role="status">{t("chat_ask_hint")}</p> }
-                            .into_any();
-                    }
                     ChatMode::Edit => {}
                 }
                 if sh.editing_note.get() {
@@ -1343,8 +1304,8 @@ fn composer(sh: Shell) -> AnyView {
                             });
                         })
                     />
-                    // What the box does with what is sent: ask the notes, change
-                    // the open note, or talk. The pill names the mode; its menu
+                    // What the box does with what is sent: change the open
+                    // note, or talk. The pill names the mode; its menu
                     // opens above it.
                     <ModeMenu
                         mode=sh.mode
@@ -1360,7 +1321,7 @@ fn composer(sh: Shell) -> AnyView {
                             let sh = sh_stop.clone();
                             view! {
                                 <button
-                                    class="btn grow"
+                                    class="btn"
                                     data-tip=move || t("chat_stop_tip")
                                     on:click=move |_| {
                                         let sh = sh.clone();
@@ -1376,7 +1337,7 @@ fn composer(sh: Shell) -> AnyView {
                             let sh_click = sh.clone();
                             view! {
                                 <button
-                                    class="btn btn-send grow"
+                                    class="btn btn-send"
                                     on:click=move |_| submit(sh_click)
                                     disabled=move || {
                                         let sh = sh.clone();
@@ -1386,7 +1347,6 @@ fn composer(sh: Shell) -> AnyView {
                                     }
                                     data-tip=move || match sh.mode.get() {
                                         ChatMode::Edit => t("chat_edit_send_tip"),
-                                        ChatMode::Ask => t("chat_ask_send_tip"),
                                         ChatMode::Chat => t("chat_send_tip"),
                                     }
                                 >

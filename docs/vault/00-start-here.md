@@ -45,7 +45,7 @@ in these notes are relative to it.
 | SQLite schema, migrations, row types, sync groundwork | [[store-and-schema]] |
 | The notebook (home screen), AI spans in notes | [[notes-subsystem]] |
 | Make note (the composer button), conversations about a note, the chat's minirail, the modes a conversation used | [[note-conversations]] |
-| The composer's mode pill (Ask / Edit / Chat), the open note as the chat's context, the Outputs shelf | [[ui-architecture]] ("Chat modes", "Outputs"), [[chat-pipeline]] |
+| The composer's mode pill (Chat / Edit), the open note as the chat's context, the Outputs shelf | [[ui-architecture]] ("Chat modes", "Outputs"), [[chat-pipeline]] |
 | Any Tauri command, event, or the JS/Rust argument convention | [[tauri-contract]] |
 | The MCP server (`aigraph --mcp`) | [[mcp-server]] |
 | Settings fields, API keys, data directory layout | [[settings-secrets-data]] |

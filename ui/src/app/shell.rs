@@ -1826,18 +1826,24 @@ impl Shell {
         let other = if side == Side::Left { Side::Right } else { Side::Left };
         let mut next = now;
         let displaced = if side == Side::Left { now.left } else { now.right };
-        // Dropping the chat here turns the table: it takes this panel and the
-        // place that lived there moves to the middle, so nothing is hidden
-        // behind the conversation being redrawn where the side panel was.
         if kind == Place::Chat {
+            let on_this_side = displaced == Place::Chat;
+            let on_other_side = (if other == Side::Left { now.left } else { now.right }) == Place::Chat;
+            // Already docked here: nothing to move.
+            if on_this_side {
+                return;
+            }
+            // The chat is in the middle only while `center_place` is `None`; a
+            // docked chat always has a place in the middle that is not it.
+            let leaves_middle = self.center_place.get_untracked().is_none();
             if side == Side::Left {
                 next.left = Place::Chat;
             } else {
                 next.right = Place::Chat;
             }
-            // Already chatting on the other side: the two trade places.
-            let other_is_chat = if other == Side::Left { now.left } else { now.right } == Place::Chat;
-            if other_is_chat {
+            // Docked on the other side: the two panels trade places and the
+            // middle stays as it is.
+            if on_other_side {
                 if other == Side::Left {
                     next.left = displaced;
                 } else {
@@ -1846,7 +1852,14 @@ impl Shell {
             }
             self.sides.set(next);
             save_sides(next);
-            self.center_place.set(if displaced == Place::Chat { None } else { Some(displaced) });
+            // Only a chat that was in the middle leaves it empty-handed: the
+            // place that lived in this panel moves there, so nothing is hidden
+            // behind the conversation being redrawn where the panel was. A chat
+            // that came from a panel, or from a button, leaves the middle alone;
+            // sending the displaced panel there put the Map where the Notes were.
+            if leaves_middle {
+                self.center_place.set(Some(displaced));
+            }
             self.expanded.set(None);
             self.popup.set(None);
             return;
@@ -3194,7 +3207,6 @@ impl Shell {
     pub(super) fn placeholder(&self) -> String {
         match self.mode.get() {
             ChatMode::Edit => return t("chat_edit_placeholder"),
-            ChatMode::Ask => return t("chat_ask_placeholder"),
             ChatMode::Chat => {}
         }
         if self.provider.get().is_some() {

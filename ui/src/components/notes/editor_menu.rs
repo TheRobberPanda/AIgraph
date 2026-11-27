@@ -18,9 +18,12 @@
 //! so it is done in a fixed order (invariant 11 in the vault): find the paragraph by its
 //! id and check it still says what the model was shown; keep its words as an
 //! `original` version, and stop there if that fails; then replace its content
-//! with the reply as one `<span class="ai">`, which is then kept in turn as an
-//! `ai` version (History shows the three stages of a paragraph). A note, if there
-//! is one, is added beside it. Undo (Ctrl+Z) may not take a rewrite back, since the page is changed
+//! with the reply, in which only the words that are new are `<span class="ai">`
+//! (the ones the writer had stay plain, however much of the paragraph the reply
+//! says again), which is then kept in turn as an `ai` version (History shows the
+//! three stages of a paragraph). The words that went are marked in the page, not
+//! stored (`changes::decorate`). A note, if there is one, is added beside it.
+//! Undo (Ctrl+Z) may not take a rewrite back, since the page is changed
 //! from outside the browser's editing commands; the kept original is what
 //! brings it back (right-click the yellow words, Revert to my version).
 
@@ -31,7 +34,7 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{Element, Node};
 
-use super::comments;
+use super::{changes, comments};
 use super::{
     block_at, block_by_pid, blocks, holds, keep_selection, partial, pid_of, read_infos, selection,
     Ed,
@@ -40,8 +43,9 @@ use crate::icons::IconSliders;
 use crate::local::{listen_dom, store, stored};
 use crate::shared::escape::use_escape_layer;
 use crate::shared::i18n::{t, tv};
-use crate::shared::notes::{add_note_comment, add_note_version, canonical_html, inline_html, note_polish, Polished};
+use crate::shared::notes::{add_note_comment, add_note_version, canonical_html, note_polish, Polished};
 use crate::shared::notice::{notify, warn};
+use crate::shared::word_diff::word_diff;
 use crate::shared::polish::{
     neighbours, plan, scope_len, selection_scope, tasks_from_stored, tasks_to_stored, Outcome,
     Tally, Task, POLISH_PARALLEL,
@@ -392,9 +396,13 @@ async fn apply_polished(ed: Ed, job: &Job, reply: Polished) -> Outcome {
         }
         // The page may have moved while it was being kept.
         let Some(block) = find() else { return Outcome::Skipped };
-        block.set_inner_html(&format!("<span class=\"ai\">{}</span>", inline_html(&reply.text)));
+        // Only the words that are new are the model's ink; the ones the writer
+        // had stay theirs, however much of the paragraph the reply says again.
+        let hue = ed.doc_el().map_or(0, |doc| changes::page_hue(&doc));
+        let pieces = word_diff(&job.text, &reply.text);
+        block.set_inner_html(&changes::pieces_html(&pieces, hue));
         let _ = ed.originals.try_update_value(|o| {
-            o.insert(job.pid.clone(), original);
+            o.insert(job.pid.clone(), original.clone());
         });
         rewrote = true;
         // What the paragraph says now is the editor's stage of it. Kept after the
@@ -407,6 +415,10 @@ async fn apply_polished(ed: Ed, job: &Job, reply: Polished) -> Outcome {
         if add_note_version(ed.id, &job.pid, "ai", &rewritten).await.is_err() {
             notify(t("notes_hist_ai_unsaved"));
         }
+        // What went is struck through in red where it stood, and the paragraph
+        // can now be flipped between the two.
+        changes::decorate(&block, &original);
+        comments::relayout(ed);
     }
     let mut commented = false;
     if !reply.comment.is_empty() && add_note_comment(ed.id, &job.pid, &reply.comment).await.is_ok() {

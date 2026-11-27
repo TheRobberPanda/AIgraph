@@ -27,11 +27,25 @@ is what has landed on `main` since.
   paragraph that opens under it. **History** keeps every stage of a paragraph
   (yours, the AI's, your edits of it) and restores any of them. The old Editor and
   Simplify windows are gone; the AI's text is yellow everywhere.
-- **Chat modes.** The composer's mode pill (Ask, Edit, Chat) replaces the Edit
-  note switch. Ask puts a question to your notes and shows the answer in a card
-  (not a turn); Edit changes the open note; Chat is the conversation. The Ask
-  place is gone, and conversations carry ask / edit / chat labels instead of tags.
-  An "Other conversations" menu sits under the chat.
+- **Chat modes.** The composer's mode pill (Chat, Edit) replaces the Edit note
+  switch. Edit changes the open note; Chat is the conversation. The Ask place is
+  gone, and so is Ask mode (a question about a passage is asked from the
+  three-dot menu on a selection in a note); conversations carry edit / chat
+  labels instead of tags. An "Other conversations" menu sits under the chat.
+- **Notes editing, tidied.** Only the words the model *adds* are coloured; what you
+  wrote stays yours even when it rewrites the whole paragraph, and what it took
+  out is shown struck through in red. Each edit has its own colour, with accept
+  and deny beside the paragraph, a Show before / Show after flip under it (and
+  one for the whole page), and **Accept all changes** at the top. Selecting words
+  shows a small bar (bold, underline, highlight, three dots) instead of opening
+  the questions at once; the three dots open them over the selected words, with
+  the first two questions editable in Settings. Continue is an arrow after the
+  last word of a paragraph, and "How do I continue from here?" is in the
+  right-click menu. The Notes list is one flat list, and a deleted note shows
+  a draining bar for the time left to restore it.
+- **Chat box.** The send button no longer animates, the dictate button is a plain
+  mic that turns red while it records, and the mode menu is smaller. Dragging the
+  chat to a side no longer puts the Map where the Notes were.
 - **Outputs.** Make is now Outputs: a shelf of books, with "Create new" first.
 - **The Notes list.** Notes only: conversations about a note are child rows under
   it, one filter bubble replaces the sort buttons, every row has the same

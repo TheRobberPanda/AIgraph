@@ -66,8 +66,7 @@ use crate::shared::note_convs::NoteConversation;
 use crate::shared::notes::{
     archive_note, create_note, delete_note, find_rows, join_rows, list_notes, map_note,
     map_state_key, mark_fresh, recent_rows, rename_note, row_haystack, row_name, row_preview,
-    rows_in_view, sections as split_sections, sort_rows, sync_session_notes, Metric, NoteRow,
-    Sections, NOTES_CHANGED,
+    rows_in_view, sort_rows, sync_session_notes, Metric, NoteRow, NOTES_CHANGED,
 };
 use crate::shared::notice::{notify, warn};
 use crate::shared::settings::setting;
@@ -385,12 +384,9 @@ struct TalkMenu {
     talk: Talk,
 }
 
-/// One folding section of the list, laid out before it is drawn.
+/// The list's lines, laid out before they are drawn.
 struct Section {
-    key: &'static str,
     lines: Vec<Line>,
-    open: bool,
-    head: Option<AnyView>,
 }
 
 /// One line of a section: a note, or one of the conversations had about it,
@@ -502,10 +498,7 @@ pub fn NotesList(
     let finding = RwSignal::new(false);
     let query = RwSignal::new(String::new());
     // Which sections are unfolded, remembered between visits and restarts.
-    let (rest_open, toggle_rest) = use_remembered_open("rail.restOpen", true);
     let (bubik_open, toggle_bubik) = use_remembered_open("rail.bubikOpen", false);
-    let (repeats_open, toggle_repeats) = use_remembered_open("rail.repeatsOpen", true);
-    let (recent_open, toggle_recent) = use_remembered_open("rail.recentOpen", true);
     let recent_entries = RwSignal::new(recently_read());
     // How many the recent section holds, from Settings. 0 keeps it out.
     let recent_count = setting(|s| s.rail_recent_count);
@@ -1598,87 +1591,18 @@ pub fn NotesList(
 
     // ── the sections, in order ──────────────────────────────────────────────
 
+    // One flat list: no Recently opened, Notes or Likely repeated headings. A
+    // note's conversations sit under it, and a repeat keeps its mark on its own
+    // row instead of a copy in a section of its own. A note being deleted takes
+    // its conversations out of sight with it.
     let sections = move || -> Vec<Section> {
         let found = found.get();
-        let recent = recent.get();
-        let Sections { rest: rest_list, repeats: repeats_list } =
-            repeats.with(|repeats| split_sections(&found, repeats));
-        let arrived_ids = arrived.get();
-        // Only the main section carries the conversations under their notes:
-        // Recent and Likely repeated are copies, and a note's conversations
-        // would be drawn again under each of its copies. A note being deleted
-        // takes its conversations out of sight with it.
         let gone = doomed.get();
-        let rest_lines = note_convs.with(|convs| lines_of(rest_list.clone(), Some(convs), &gone));
-        let alone = recent.is_empty() && repeats_list.is_empty();
-
-        let recent_head = view! {
-            <button
-                class="rail-section-head"
-                aria-expanded=recent_open.get().to_string()
-                on:click=move |_| toggle_recent.run(())
-            >
-                <IconChevron attr:class=if recent_open.get() { "flip" } else { "" } />
-                {tv("rail_recent", &[("n", &recent.len())])}
-            </button>
+        let lines = note_convs.with(|convs| lines_of(found, Some(convs), &gone));
+        if lines.is_empty() {
+            return Vec::new();
         }
-        .into_any();
-        // Alone, the notes have no heading to unfold them by.
-        let rest_head = (!alone).then(|| {
-            view! {
-                <button
-                    class="rail-section-head"
-                    aria-expanded=rest_open.get().to_string()
-                    on:click=move |_| toggle_rest.run(())
-                >
-                    <IconChevron attr:class=if rest_open.get() { "flip" } else { "" } />
-                    {tv("notes_list_section", &[("n", &rest_list.len())])}
-                </button>
-            }
-            .into_any()
-        });
-        let repeats_head = view! {
-            <button
-                class="rail-section-head"
-                aria-expanded=repeats_open.get().to_string()
-                data-tip=t("rail_repeats_tip")
-                on:click=move |_| toggle_repeats.run(())
-            >
-                <IconChevron attr:class=if repeats_open.get() { "flip" } else { "" } />
-                {tv("rail_repeats", &[("n", &repeats_list.len())])}
-            </button>
-        }
-        .into_any();
-
-        let mut out = vec![
-            Section {
-                key: "recent",
-                open: recent_open.get() || recent.iter().any(|r| arrived_ids.contains(&r.key())),
-                lines: lines_of(recent, None, &gone),
-                head: Some(recent_head),
-            },
-            Section {
-                key: "rest",
-                open: rest_open.get()
-                    || alone
-                    || rest_list.iter().any(|r| arrived_ids.contains(&r.key())),
-                lines: rest_lines,
-                head: rest_head,
-            },
-            Section {
-                key: "repeats",
-                open: repeats_open.get(),
-                lines: lines_of(repeats_list, None, &gone),
-                head: Some(repeats_head),
-            },
-        ];
-        // Likely-repeated conversations, again, as ghost copies: a category of
-        // their own to see at a glance what was flagged — without moving
-        // anything, so a wrongly flagged one (say, among many imports) is still
-        // where it always was, and waving the flag off here is the only thing
-        // that hides it.
-        out.retain(|s| !s.lines.is_empty());
-        out
+        vec![Section { lines }]
     };
 
     let talk_rows = move || -> Vec<AnyView> {
@@ -1938,24 +1862,14 @@ pub fn NotesList(
                 for sec in sections() {
                     blocks.push(
                         view! {
-                            <div class=if sec.key == "repeats" {
-                                "rail-section repeats"
-                            } else {
-                                "rail-section"
-                            }>
-                                {sec.head}
-                                {sec.open
-                                    .then(|| {
-                                        view! {
-                                            <WindowedList
-                                                scroller=scroller
-                                                class="rail-list"
-                                                list=Signal::stored(sec.lines)
-                                                kind=line_kind
-                                                row=line_row
-                                            />
-                                        }
-                                    })}
+                            <div class="rail-section">
+                                <WindowedList
+                                    scroller=scroller
+                                    class="rail-list"
+                                    list=Signal::stored(sec.lines)
+                                    kind=line_kind
+                                    row=line_row
+                                />
                             </div>
                         }
                         .into_any(),
@@ -2459,6 +2373,8 @@ fn DeletedNotice(
             (true, false) => "rail-item rail-deleted rail-child",
             (true, true) => "rail-item rail-deleted rail-child last",
         }>
+            // Drains over the hold, so the row says how long is left to take it back.
+            <span class="rail-deleted-bar" style=format!("animation-duration: {HOLD_MS}ms") />
             <span class="rail-row">
                 <span class="rail-name">{name}</span>
                 <span class="rail-meta">"Deleted"</span>

@@ -74,7 +74,7 @@ nothing in the transcript says they happened; a conversation carries **labels** 
 | `ConvMiniRail`: the chat's rail, one chip per conversation, showing its turns | `conv_rail.rs`, first child of `.think` in `ui/src/app/chat.rs` `ChatPane` |
 | CSS (`rail-child`, `has-kids`, `rail-conv-row`, `conv-mini*`; `mode-labels`, `mode-label` are in `styles.css`) | `src/styles/conv-rail.css`, imported by `src/main.ts` |
 
-**Child rows.** Only the main "Notes (n)" section draws them (Recent and Likely repeated are copies; a note
+**Child rows.** The list is one flat list now (it had Recent and Likely repeated copies of rows, which are gone); a note
 waiting behind its delete notice takes its rows out of sight). The note's own source conversation is not
 among them (above). Because a conversation that was filed also has a note of its own, a conversation about
 note X can appear twice: as X's child row and as the row of the note it became. Rename on a child row renames

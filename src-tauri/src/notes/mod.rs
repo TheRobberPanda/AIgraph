@@ -1,9 +1,11 @@
 //! The notebook: pages of rich text, some of it written by the model.
 //!
 //! A note's body is a small HTML subset and nothing else. Block elements are
-//! `p`, `h1`, `h2`, `h3` and `blockquote`; inline ones are `em`, `strong`, `br`
-//! and `<span class="ai">` for words the model wrote, which the editor draws in
-//! another colour. The one other span is a tracked change, which the Editor makes
+//! `p`, `h1`, `h2`, `h3` and `blockquote`; inline ones are `em`, `strong`, `u`
+//! (underline), `mark` (the writer's highlighter), `br` and `<span class="ai">`
+//! for words the model wrote, which the editor draws in another colour: `ai-N`
+//! after `ai` (N below [`AI_HUES`]) picks which, so each edit has its own. The
+//! one other span is a tracked change, which the Editor makes
 //! once the writer has ticked a proposal: `<span class="chg-KIND" data-was="…">`,
 //! the new words with the original they replaced in `data-was`, so the writer can
 //! accept the change or put the original back. It is the only place the model's
@@ -142,11 +144,21 @@ struct Change {
     was: String,
 }
 
+/// How many colours the model's ink comes in. Each edit it makes is drawn in
+/// the next one (`class="ai ai-N"`), so two edits side by side can be told
+/// apart; 0 is the original yellow and is written as a bare `ai`.
+pub const AI_HUES: u8 = 6;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Mark {
     Em,
     Strong,
-    Ai,
+    /// Underlined by the writer.
+    Under,
+    /// Highlighted by the writer. Not the model's ink, which is `Ai`.
+    Highlight,
+    /// The model's words, in the colour numbered here.
+    Ai(u8),
     Edit(Change),
 }
 
@@ -291,12 +303,12 @@ impl Builder {
     fn open_span(&mut self, t: &Tag) {
         let open = |m: fn(&Mark) -> bool| self.frames.iter().any(|f| matches!(&f.tag, Open::Mark(k) if m(k)));
         let in_edit = open(|m| matches!(m, Mark::Edit(_)));
-        let in_ai = open(|m| matches!(m, Mark::Ai));
+        let in_ai = open(|m| matches!(m, Mark::Ai(_)));
         if in_edit {
             return self.open_plain();
         }
         if t.ai {
-            return self.open_mark(Mark::Ai);
+            return self.open_mark(Mark::Ai(t.hue));
         }
         match (t.edit, t.was.as_deref()) {
             (Some(kind), Some(was)) if !was.is_empty() && !in_ai => {
@@ -340,8 +352,10 @@ impl Builder {
                 }
                 "em" | "i" => self.close(|o| matches!(o, Open::Mark(Mark::Em))),
                 "strong" | "b" => self.close(|o| matches!(o, Open::Mark(Mark::Strong))),
+                "u" => self.close(|o| matches!(o, Open::Mark(Mark::Under))),
+                "mark" => self.close(|o| matches!(o, Open::Mark(Mark::Highlight))),
                 "span" => self.close(|o| {
-                    matches!(o, Open::Plain | Open::Mark(Mark::Ai) | Open::Mark(Mark::Edit(_)))
+                    matches!(o, Open::Plain | Open::Mark(Mark::Ai(_)) | Open::Mark(Mark::Edit(_)))
                 }),
                 n if BREAKS.contains(&n) => self.end_block(),
                 _ => {}
@@ -364,6 +378,8 @@ impl Builder {
             "br" => self.br(),
             "em" | "i" => self.open_mark(Mark::Em),
             "strong" | "b" => self.open_mark(Mark::Strong),
+            "u" => self.open_mark(Mark::Under),
+            "mark" => self.open_mark(Mark::Highlight),
             "span" => self.open_span(t),
             n if BREAKS.contains(&n) => self.end_block(),
             _ => {}
@@ -443,6 +459,8 @@ struct Tag {
     closing: bool,
     /// Whether a `class` attribute names `ai`.
     ai: bool,
+    /// Which of the model's colours it names (`ai-N`), 0 when none or unknown.
+    hue: u8,
     /// The kind of tracked change a `class` attribute names, if one.
     edit: Option<edits::Kind>,
     /// What a `data-was` attribute says, in stored form: the original of a
@@ -490,6 +508,7 @@ fn lex(html: &str, at: usize) -> Option<Markup> {
     let name = html[name_start..i].to_ascii_lowercase();
 
     let mut ai = false;
+    let mut hue = 0u8;
     let mut edit = None;
     let mut was = None;
     let mut pid = None;
@@ -548,6 +567,14 @@ fn lex(html: &str, at: usize) -> Option<Markup> {
             if is_class {
                 let classes = String::from_utf8_lossy(&b[from..to]);
                 ai |= classes.split_ascii_whitespace().any(|c| c == "ai");
+                // A colour that is not one of ours is the first.
+                if let Some(n) = classes
+                    .split_ascii_whitespace()
+                    .find_map(|c| c.strip_prefix("ai-")?.parse::<u8>().ok())
+                    .filter(|n| *n < AI_HUES)
+                {
+                    hue = n;
+                }
                 edit = edit.or_else(|| classes.split_ascii_whitespace().find_map(edits::Kind::from_class));
             } else if is_was {
                 // Entities are kept to the allowed six, like any other text; a
@@ -562,7 +589,7 @@ fn lex(html: &str, at: usize) -> Option<Markup> {
             }
         }
     }
-    Some(Markup::Tag(Tag { name, closing, ai, edit, was, pid, end: i }))
+    Some(Markup::Tag(Tag { name, closing, ai, hue, edit, was, pid, end: i }))
 }
 
 /// Where the content of a `script` or `style` element ends, just past its
@@ -666,7 +693,10 @@ fn write_nodes(nodes: &[Node], out: &mut String) {
                 match m {
                     Mark::Em => out.push_str("<em>"),
                     Mark::Strong => out.push_str("<strong>"),
-                    Mark::Ai => out.push_str("<span class=\"ai\">"),
+                    Mark::Under => out.push_str("<u>"),
+                    Mark::Highlight => out.push_str("<mark>"),
+                    Mark::Ai(0) => out.push_str("<span class=\"ai\">"),
+                    Mark::Ai(n) => out.push_str(&format!("<span class=\"ai ai-{n}\">")),
                     Mark::Edit(c) => {
                         // `ingest` kept the six entities and left `"`, `<` and
                         // `>` as they came, which an attribute cannot hold.
@@ -681,7 +711,9 @@ fn write_nodes(nodes: &[Node], out: &mut String) {
                 out.push_str(match m {
                     Mark::Em => "</em>",
                     Mark::Strong => "</strong>",
-                    Mark::Ai | Mark::Edit(_) => "</span>",
+                    Mark::Under => "</u>",
+                    Mark::Highlight => "</mark>",
+                    Mark::Ai(_) | Mark::Edit(_) => "</span>",
                 });
             }
         }
@@ -897,7 +929,7 @@ fn plain_nodes_mine(nodes: &[Node], out: &mut String) {
         match node {
             Node::Text(s) => out.push_str(&decode(s)),
             Node::Br => out.push('\n'),
-            Node::Mark(Mark::Ai, _) => {}
+            Node::Mark(Mark::Ai(_), _) => {}
             Node::Mark(_, children) => plain_nodes_mine(children, out),
         }
     }
@@ -941,7 +973,9 @@ fn markdown_nodes(nodes: &[Node], out: &mut String) {
                 let (open, close) = match m {
                     Mark::Em => ("*", "*"),
                     Mark::Strong => ("**", "**"),
-                    Mark::Ai => ("<ai>", "</ai>"),
+                    Mark::Under => ("<u>", "</u>"),
+                    Mark::Highlight => ("==", "=="),
+                    Mark::Ai(_) => ("<ai>", "</ai>"),
                     Mark::Edit(_) => unreachable!("handled above"),
                 };
                 out.push_str(lead);
@@ -1387,6 +1421,40 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_models_ink_keeps_its_colour_and_an_unknown_one_is_the_first() {
+        assert_eq!(
+            sanitise("<p><span class=\"ai ai-3\">x</span><span class=\"ai-2 ai\">y</span></p>"),
+            "<p><span class=\"ai ai-3\">x</span><span class=\"ai ai-2\">y</span></p>"
+        );
+        assert_eq!(sanitise("<p><span class=\"ai ai-0\">x</span></p>"), "<p><span class=\"ai\">x</span></p>");
+        for odd in ["ai-6", "ai-99", "ai-x", "ai-", "ai--1", "ai-300"] {
+            assert_eq!(
+                sanitise(&format!("<p><span class=\"ai {odd}\">x</span></p>")),
+                "<p><span class=\"ai\">x</span></p>",
+                "{odd}"
+            );
+        }
+        // The colour is not words: the plain text and the markdown do not mind it.
+        assert_eq!(to_plain("<p>a <span class=\"ai ai-4\">b</span></p>"), "a b");
+        assert_eq!(to_plain_mine("<p>a <span class=\"ai ai-4\">b</span></p>"), "a");
+    }
+
+    #[test]
+    fn underline_and_highlight_are_kept_and_nest_with_the_rest() {
+        assert_eq!(
+            sanitise("<p><u>a</u> <mark>b <strong>c</strong></mark> <span class=\"ai ai-1\"><u>d</u></span></p>"),
+            "<p><u>a</u> <mark>b <strong>c</strong></mark> <span class=\"ai ai-1\"><u>d</u></span></p>"
+        );
+        // Nothing else a pasted page brings along: no style, no colour.
+        assert_eq!(
+            sanitise("<p><mark style=\"background:red\" onclick=\"x\">a</mark><u class=\"big\">b</u></p>"),
+            "<p><mark>a</mark><u>b</u></p>"
+        );
+        assert_eq!(to_plain("<p><u>a</u> <mark>b</mark></p>"), "a b");
+        assert_eq!(to_markdown("", "<p><u>a</u> <mark>b</mark></p>").trim_end(), "<u>a</u> ==b==");
+    }
+
     /// The closing tag of an unkept span must not close the kept one around it.
     #[test]
     fn a_plain_span_inside_an_ai_span_does_not_end_it_early() {
@@ -1488,7 +1556,7 @@ mod tests {
     #[test]
     fn other_tags_are_unwrapped_and_attributes_dropped() {
         assert_eq!(
-            sanitise("<p onclick=\"evil()\" class=\"x\">see <a href=\"javascript:evil()\">this <u>link</u></a></p>"),
+            sanitise("<p onclick=\"evil()\" class=\"x\">see <a href=\"javascript:evil()\">this <small>link</small></a></p>"),
             "<p>see this link</p>"
         );
         assert_eq!(sanitise("<p><font color=red>x</font></p>"), "<p>x</p>");

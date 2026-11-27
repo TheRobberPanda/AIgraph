@@ -94,8 +94,9 @@ words, the UI word is what the person sees and the code word is in parentheses.
   page as yellow ink in place of the phrase, with the paragraph's original kept first.
 - **Tracked change** — `<span class="chg-KIND" data-was="…">`, an older Editor's replacement that waited to be
   accepted or reverted. Still drawn and still has its hover menu; nothing makes a new one.
-- **Yellow** — pending AI text: every `<span class="ai">` is yellow (`--gold`) until the person takes it as their
-  own (Merge changes, or Accept changes on a right-click).
+- **Yellow** — pending AI text: every `<span class="ai">` is yellow (`--gold`), or in another colour (`ai ai-N`, one
+  per edit), until the person takes it as their own (Accept all changes, the accept button beside a paragraph, or
+  Accept changes on a right-click). Only the words that are new are ink; the ones that were there stay plain.
 - **Paragraph id (`pid`)** — the `data-pid` every block of a note carries (`notes::assign_pids`). Versions and
   editor's notes are tied to it.
 - **Version** — one kept stage of a paragraph (`note_versions`): `original` (what it said before the model's words went
@@ -123,8 +124,9 @@ words, the UI word is what the person sees and the code word is in parentheses.
   "Create new" book (`components/make.rs`). Outputs are `make_outputs`. Not part of the map.
 - **Outputs** — the place (it was Make) whose front page is a shelf of books, one per thing the folder has been
   made into, with "Create new" first (`components/books.rs`). Opening a book shows that output (`OutputFile`).
-- **Ask** — a question put to a folder's conversations, from the chat's Ask mode; the answer is read in a card
-  above the box, not filed and not a turn. It was a place of its own (`Place::Ask`) until the modes.
+- **Ask** — a question put to a folder's conversations. It was a place of its own (`Place::Ask`), then a mode of the
+  chat's box with an answer card; both are gone. A question about a passage is asked from the three-dot menu a
+  selection in a note offers.
 - **Book** — a folder's ideas set as a PDF (`book/`), or written chapter by chapter in
   the person's voice (`writer/`, "book writer, beta").
 - **Helper / Bubik** — the in-app helper character at the top left. Its talks are kept

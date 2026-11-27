@@ -22,6 +22,7 @@ use crate::shared::categories::{take_category_manager_request, OPEN_CATEGORY_MAN
 use crate::shared::hooks::use_no_wheel;
 use crate::shared::i18n::t;
 use crate::shared::imports::{learn_document, remember_import};
+use crate::shared::note_questions;
 use crate::shared::settings::{
     apply_accent, apply_theme, apply_ui_scale, embedded_status, get_settings, install_voice,
     reset_presets, reextract_all, save_settings, set_transcripts_dir, transcripts_dir, voice_list,
@@ -589,6 +590,7 @@ pub fn Settings() -> impl IntoView {
                             on=auto_title
                             on_change=Callback::new(move |v| update(s, error, |st| st.auto_title = v))
                         />
+                        <NoteQuestions />
                     </Show>
 
                     <Show when=move || category.get() == Category::Appearance>
@@ -1296,6 +1298,38 @@ pub fn Settings() -> impl IntoView {
                 }}
             </div>
         </Show>
+    }
+}
+
+/// The two questions the selection menu in a note offers first, worded here. They
+/// live in the window's own storage (`shared::note_questions`) and are saved as
+/// they are typed.
+#[component]
+fn NoteQuestions() -> impl IntoView {
+    let words = RwSignal::new(note_questions::custom());
+    let edit = move |i: usize, v: String| {
+        words.update(|w| w[i] = v);
+        note_questions::save(&words.get_untracked());
+    };
+    view! {
+        <SetRow name=t("notes_questions_title") desc=t("notes_questions_hint")>
+            <div class="note-questions">
+                <input
+                    class="field"
+                    placeholder=t("notes_ask_me")
+                    aria-label=t("notes_question_1")
+                    prop:value=move || words.with(|w| w[0].clone())
+                    on:input=move |e| edit(0, event_target_value(&e))
+                />
+                <input
+                    class="field"
+                    placeholder=t("notes_reorganise")
+                    aria-label=t("notes_question_2")
+                    prop:value=move || words.with(|w| w[1].clone())
+                    on:input=move |e| edit(1, event_target_value(&e))
+                />
+            </div>
+        </SetRow>
     }
 }
 

@@ -972,9 +972,15 @@ pub fn inline_html(paragraph: &str) -> String {
 
 /// What the model wrote, as paragraphs of AI ink. Empty when it wrote nothing.
 pub fn ai_html(text: &str) -> String {
+    ai_html_in(text, 0)
+}
+
+/// [`ai_html`] in the ink colour numbered `hue`, so each edit has its own.
+pub fn ai_html_in(text: &str, hue: u8) -> String {
+    let class = crate::shared::word_diff::ink_class(hue);
     paragraphs(text)
         .iter()
-        .map(|p| format!("<p><span class=\"ai\">{}</span></p>", inline_html(p)))
+        .map(|p| format!("<p><span class=\"{class}\">{}</span></p>", inline_html(p)))
         .collect()
 }
 

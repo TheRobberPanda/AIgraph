@@ -1,12 +1,12 @@
-//! The mode pill in the composer bar and the menu it opens: Ask, Edit or Chat.
+//! The mode pill in the composer bar and the menu it opens: Chat or Edit.
 //!
 //! Modelled on the permissions picker in Claude's own box. The pill names the
-//! mode the box is in; pressing it opens a panel *above* it (the composer is at
-//! the bottom of the window) with a header, then one row per mode: its name, a
-//! quiet line saying what it does, a check on the current one and its number
-//! key at the far right.
+//! mode the box is in; pressing it opens a small panel *above* it (the composer
+//! is at the bottom of the window) with a header, then one row per mode: its
+//! name (what it does is on the hover), a check on the current one and its
+//! number key at the far right.
 //!
-//! While the panel is open the number keys 1-3 choose, Up/Down move the
+//! While the panel is open the number keys 1-2 choose, Up/Down move the
 //! highlight and Enter chooses it. Escape closes it through the shared layer
 //! stack and so does a press outside it. The keys are taken on the way down to
 //! the box (`listen_capture`), so a digit pressed to choose a mode is never
@@ -129,12 +129,14 @@ fn ModePanel(
                             }
                             role="menuitemradio"
                             aria-checked=move || (mode.get() == m).to_string()
+                            // What the mode does is on the hover, so the menu can
+                            // stay a short list of names.
+                            data-tip=move || t(m.tip_key())
                             on:mouseenter=move |_| hot.set(m)
                             on:click=move |_| pick.run(m)
                         >
                             <span class="mode-item-main">
                                 <span class="mode-item-name">{move || t(m.name_key())}</span>
-                                <span class="mode-item-tip">{move || t(m.tip_key())}</span>
                             </span>
                             <span class="mode-item-check" aria-hidden="true">
                                 {move || (mode.get() == m).then(|| view! { <IconCheck /> })}

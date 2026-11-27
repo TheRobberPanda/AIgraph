@@ -309,23 +309,7 @@ pub fn Mic(
                     aria-busy=move || busy.get().to_string()
                 >
                     {move || {
-                        if busy.get() {
-                            view! { <span class="spinner" aria-hidden="true"></span> }.into_any()
-                        } else {
-                            view! {
-                                <span
-                                    class=move || {
-                                        format!(
-                                            "mic-dot{}{}",
-                                            if active.get() { " rec" } else { "" },
-                                            if speaking.get() { " live" } else { "" },
-                                        )
-                                    }
-                                    aria-hidden="true"
-                                ></span>
-                            }
-                                .into_any()
-                        }
+                        busy.get().then(|| view! { <span class="spinner" aria-hidden="true"></span> })
                     }}
                     <IconMic />
                 </button>
@@ -352,23 +336,7 @@ pub fn Mic(
                     aria-busy=move || busy.get().to_string()
                 >
                     {move || {
-                        if busy.get() {
-                            view! { <span class="spinner" aria-hidden="true"></span> }.into_any()
-                        } else {
-                            view! {
-                                <span
-                                    class=move || {
-                                        format!(
-                                            "mic-dot{}{}",
-                                            if active.get() { " rec" } else { "" },
-                                            if speaking.get() { " live" } else { "" },
-                                        )
-                                    }
-                                    aria-hidden="true"
-                                ></span>
-                            }
-                                .into_any()
-                        }
+                        busy.get().then(|| view! { <span class="spinner" aria-hidden="true"></span> })
                     }}
                     <IconMic />
                 </button>

@@ -82,13 +82,17 @@ pub(super) fn relayout(ed: Ed) {
     if ed.spots.try_get_untracked().as_ref() != Some(&spots) {
         let _ = ed.spots.try_set(spots);
     }
-    // The Continue button sits under a paragraph: when a note opens there it
-    // has to move down with the text, and nothing else tells it the page moved.
+    // The buttons of the paragraphs the model wrote in are placed from the same
+    // layout, and clear the notes that are open under them.
+    super::changes::relayout(ed);
+    // The Continue arrow follows the end of a paragraph's last line: when a note
+    // opens above it, or the text wraps, it has to move with it, and nothing
+    // else tells it the page moved.
     ed.reposition();
 }
 
 /// How far an open note reaches below its paragraph's own box, so that what is
-/// placed under the paragraph (the Continue button) clears the note.
+/// placed under the paragraph (the before/after button) clears the note.
 pub(super) fn room_below(ed: Ed, block: &web_sys::Element) -> f64 {
     let Some(pid) = block.get_attribute(PID_ATTR) else { return 0.0 };
     if !ed.open_notes.try_with_untracked(|o| o.contains(&pid)).unwrap_or(false) {

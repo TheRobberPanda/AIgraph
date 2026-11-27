@@ -8,12 +8,16 @@
 //! was asked about — and does not replace a word the writer put down, with two
 //! exceptions, both asked for: the Editor menu's Rewrite (`notes/editor_menu.rs`)
 //! and the chat's Edit mode (`instruct_note`). Each puts its new wording over a
-//! paragraph's own as yellow ink, and only after the writer's paragraph has been
-//! kept as an `original` version, so that it can be put back (right-click the
-//! yellow words) however the page has changed since. The writer takes yellow
-//! words as their own, one stretch at a time (right-click: Accept changes) or all
-//! at once (Merge changes in the head). To drop what the model wrote the writer
-//! deletes it, like any other text. Pages made before this may still hold a
+//! paragraph's own, and only after the writer's paragraph has been kept as an
+//! `original` version, so that it can be put back (the deny button beside the
+//! paragraph, or right-click the yellow words) however the page has changed
+//! since. Only the words that are new are ink; the ones the writer had stay
+//! their own. Each edit's ink has a colour of its own, and `notes/changes.rs`
+//! gives each edited paragraph its accept and deny buttons and a flip to the
+//! words as they were. The writer takes the model's words as their own, one
+//! paragraph at a time (the accept button), one stretch at a time (right-click:
+//! Accept changes) or all at once (Accept all changes in the head). To drop what
+//! the model wrote the writer deletes it, like any other text. Pages made before this may still hold a
 //! tracked change (`span.chg-KIND`, the original in `data-was`): hovering one
 //! offers to accept it, to ask for another, or to put the original back.
 //!
@@ -38,9 +42,11 @@
 //! straight away, from a snapshot kept as the writer types, so nothing waits
 //! on a timer that the screen outlived.
 
+mod changes;
 mod comments;
 mod editor_menu;
 mod history;
+mod selbar;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -55,13 +61,15 @@ use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Element, Node};
 
 use crate::components::lists::{ContextMenu, MenuItem};
-use crate::icons::{IconCheck, IconChats, IconPencil, IconPlus, IconRewind};
+use crate::icons::{IconCheck, IconChats, IconClose, IconPlus, IconRewind};
 use crate::local::{cb, on_cleanup, listen_dom, sleep};
 use crate::on_bus;
 use crate::shared::escape::use_escape_layer;
 use crate::shared::i18n::{t, tv};
+use crate::shared::note_questions;
+use crate::shared::word_diff::{ink_class, word_diff, Piece};
 use crate::shared::notes::{
-    add_note_version, ai_html, canonical_html, clip, create_note, edit_rows, get_note, join_blocks,
+    add_note_version, ai_html_in, canonical_html, clip, create_note, edit_rows, get_note, join_blocks,
     list_note_comments, list_note_versions, list_notes, map_state_key, mark_fresh, note_ai,
     note_auto_title, note_edit_other, note_instruct, note_suggest_prompts, paste_html, save_note,
     take_fresh, utf16_span, AiAction, EditKind, EditRow, NoteChange, NoteComment, NoteSummary,
@@ -72,9 +80,11 @@ use crate::shared::polish::{self, BlockInfo, PID_ATTR};
 use crate::shared::settings::{live_settings, setting};
 use crate::tauri::listen_scoped;
 
+use changes::{ChangeLayer, EditSpot};
 use comments::{CommentLayer, Spot};
 use editor_menu::EditorMenu;
 use history::HistoryButton;
+use selbar::SelectionBar;
 
 /// How long after the last keystroke the note is written.
 const AUTOSAVE_MS: i32 = 800;
@@ -88,6 +98,9 @@ const FRESH: &str = "<p data-nt-fresh=\"\"><br></p>";
 /// What the floating menu takes of the window, for placing it clear of the
 /// selection it belongs to.
 const MENU_ROOM: f64 = 230.0;
+/// The Continue arrow's size, and its gap from the last word, in pixels.
+const ARROW_SIZE: f64 = 22.0;
+const ARROW_GAP: f64 = 6.0;
 
 // ── the screen ──────────────────────────────────────────────────────────────
 
@@ -231,6 +244,7 @@ enum Status {
 struct Marks {
     bold: bool,
     italic: bool,
+    underline: bool,
     block: Block,
 }
 
@@ -297,12 +311,13 @@ struct Ed {
     ready: RwSignal<bool>,
     blank: RwSignal<bool>,
     marks: RwSignal<Marks>,
-    /// Where the Continue button hangs, in the page's own coordinates.
+    /// Where the Continue arrow hangs (just after the last word of the active
+    /// paragraph), in the page's own coordinates.
     cont: RwSignal<Option<(f64, f64)>>,
-    /// One request to the model at a time, from either the button or the menu.
+    /// One request to the model at a time, from either the arrow or the menu.
     busy: RwSignal<bool>,
     snap: StoredValue<Snap>,
-    /// The paragraph the Continue button hangs under.
+    /// The paragraph the Continue arrow hangs beside.
     active: StoredValue<Option<SendWrapper<Element>>>,
     /// Where the pointer is, vertically, while it is over the page.
     hover_y: StoredValue<Option<f64>>,
@@ -326,6 +341,11 @@ struct Ed {
     open_notes: RwSignal<HashSet<String>>,
     /// Where the paragraphs with notes are, for their icons and open notes.
     spots: RwSignal<Vec<Spot>>,
+    /// Where the paragraphs with the model's words in them are, for their
+    /// accept, deny and before/after buttons (`notes/changes.rs`).
+    edits: RwSignal<Vec<EditSpot>>,
+    /// The paragraphs shown as they were before the model's edit, by id.
+    before: RwSignal<HashSet<String>>,
     /// The writer's own words from before the model's went over them: for each
     /// paragraph (by id) the latest `original`, as the inside of the block.
     originals: StoredValue<HashMap<String, String>>,
@@ -505,6 +525,7 @@ impl Ed {
         let next = Marks {
             bold: command_on("bold"),
             italic: command_on("italic"),
+            underline: command_on("underline"),
             block: match block.tag_name().to_lowercase().as_str() {
                 "p" => Block::Text,
                 "h1" => Block::Title,
@@ -518,8 +539,9 @@ impl Ed {
         }
     }
 
-    /// Put the Continue button under the paragraph that is "active": the one
-    /// under the pointer, else the one the caret is in, else the last.
+    /// Put the Continue arrow just after the last word of the paragraph that is
+    /// "active": the one under the pointer, else the one the caret is in, else
+    /// the last.
     fn reposition(self) {
         if !self.ready.try_get_untracked().unwrap_or(false) {
             return;
@@ -534,10 +556,14 @@ impl Ed {
         let spot = if page_is_blank(&doc) {
             None
         } else {
-            active_block(&doc, hover).map(|block| {
-                let (b, p) = (block.get_bounding_client_rect(), page.get_bounding_client_rect());
-                let room = comments::room_below(self, &block);
-                (block, (b.left() - p.left(), b.bottom() - p.top() + room))
+            active_block(&doc, hover).and_then(|block| {
+                let p = page.get_bounding_client_rect();
+                let (right, top, height) = end_of_words(&block)?;
+                // Level with the line the words end on, and kept on the page
+                // when they end at its very edge.
+                let x = (right - p.left() + ARROW_GAP).min((p.width() - ARROW_SIZE).max(0.0));
+                let y = top - p.top() + (height - ARROW_SIZE) / 2.0;
+                Some((block, (x, y)))
             })
         };
         match spot {
@@ -565,7 +591,8 @@ impl Ed {
     /// gap between the two.
     fn insert_ai(self, block: &Element, text: &str) {
         let Some(doc) = self.doc_el() else { return };
-        let html = ai_html(text);
+        // Each thing the model writes has a colour of its own.
+        let html = ai_html_in(text, changes::page_hue(&doc));
         if html.is_empty() {
             notify(t("notes_ai_empty"));
             return;
@@ -596,7 +623,8 @@ impl Ed {
         }
         self.touch();
         self.refresh_marks();
-        self.reposition();
+        // Also where the new paragraph's accept and deny go.
+        comments::relayout(self);
     }
 }
 
@@ -616,8 +644,11 @@ fn Editor(
     // with the note, and again whenever the notes change: a save moves it, and
     // so does mapping the note from the list.
     let map_state = RwSignal::new(String::new());
+    // What is selected, offered a bar (bold, underline, highlight, three dots);
+    // and, once the three dots are pressed, the panel that asks the model.
+    let bar = RwSignal::new(None::<Captured>);
     let menu = RwSignal::new(None::<Captured>);
-    // The yellow words that were right-clicked, and the menu offered for them.
+    // A right-click on the page, and the menu offered for it.
     let ai_menu = RwSignal::new(None::<AiMenu>);
     // The tracked change the pointer is on, and the menu that is offered for it.
     let change = RwSignal::new(None::<Hovered>);
@@ -645,6 +676,8 @@ fn Editor(
         comments: RwSignal::new(Vec::new()),
         open_notes: RwSignal::new(HashSet::new()),
         spots: RwSignal::new(Vec::new()),
+        edits: RwSignal::new(Vec::new()),
+        before: RwSignal::new(HashSet::new()),
         originals: StoredValue::new(HashMap::new()),
         title_turn: StoredValue::new(0),
     };
@@ -720,6 +753,10 @@ fn Editor(
                                 o.insert(v.pid, v.html);
                             }
                         });
+                        // What each edit took out, struck through in red, and
+                        // the paragraphs that can be shown as they were.
+                        changes::decorate_all(ed);
+                        comments::relayout(ed);
                     }
                 });
                 leptos::task::spawn_local(async move {
@@ -786,40 +823,58 @@ fn Editor(
         }
         ed.refresh_marks();
         ed.reposition();
-        if menu.with_untracked(Option::is_some) && !ed.busy.get_untracked() {
-            // Clicking into the menu's own box takes the selection, and the
-            // menu must stay for that.
-            let in_menu = document()
+        // Clicking into the menu's own box takes the selection, and the menu
+        // must stay for that.
+        let in_menu = || {
+            document()
                 .active_element()
-                .is_some_and(|a| a.closest(".nt-menu").ok().flatten().is_some());
-            if !in_menu && !has_selection_in(&doc) {
+                .is_some_and(|a| a.closest(".nt-menu").ok().flatten().is_some())
+        };
+        if menu.with_untracked(Option::is_some) && !ed.busy.get_untracked() {
+            if !in_menu() && !has_selection_in(&doc) {
                 menu.set(None);
             }
         }
+        // The bar is for words that are selected: with none, it goes.
+        if bar.with_untracked(Option::is_some) && !has_selection_in(&doc) {
+            bar.set(None);
+        }
     });
 
+    // Selecting words offers the bar, not the model: the panel that asks is behind
+    // the bar's three dots. While that panel is open a new selection leaves it be.
     let check_selection = move || {
         let Some(doc) = ed.doc_el() else { return };
-        let Some(now) = capture_selection(&doc) else { return };
-        if menu.with_untracked(|m| m.as_ref().is_some_and(|m| m.same_as(&now))) {
+        if menu.with_untracked(Option::is_some) {
             return;
         }
-        menu.set(Some(now));
+        let Some(now) = capture_selection(&doc) else { return };
+        if bar.with_untracked(|b| b.as_ref().is_some_and(|b| b.same_as(&now))) {
+            return;
+        }
+        bar.set(Some(now));
     };
     let close_menu = Callback::new(move |()| menu.set(None));
+    let close_bar = Callback::new(move |()| bar.set(None));
+    // The three dots: the bar gives way to the panel, for the same words.
+    let open_panel = Callback::new(move |()| {
+        if let Some(cap) = bar.get_untracked() {
+            bar.set(None);
+            menu.set(Some(cap));
+        }
+    });
 
-    let on_continue = move || {
+    // "How do I continue from here?": from the arrow after a paragraph, or from
+    // a right-click in it. The model reads the page up to the end of the
+    // paragraph and writes what comes next, in ink of its own colour.
+    let continue_at = move |block: Element| {
         if ed.busy.get_untracked() || !ed.ready.get_untracked() {
             return;
         }
         let Some(doc) = ed.doc_el() else { return };
-        // The paragraph the button is shown under, not whatever is active now.
-        let shown = ed
-            .active
-            .get_value()
-            .map(|b| (*b).clone())
-            .filter(|b| holds(&doc, b) && !is_doc(&doc, b));
-        let Some(block) = shown.or_else(|| active_block(&doc, None)) else { return };
+        if !holds(&doc, &block) || is_doc(&doc, &block) {
+            return;
+        }
         let (before, after) = continue_context(&doc, &block);
         ed.busy.set(true);
         leptos::task::spawn_local(async move {
@@ -838,61 +893,99 @@ fn Editor(
             }
         });
     };
-    let show_continue = Memo::new(move |_| ed.cont.get().is_some() && menu.get().is_none());
+    let on_continue = move || {
+        let Some(doc) = ed.doc_el() else { return };
+        // The paragraph the arrow is shown beside, not whatever is active now.
+        let shown = ed
+            .active
+            .get_value()
+            .map(|b| (*b).clone())
+            .filter(|b| holds(&doc, b) && !is_doc(&doc, b));
+        if let Some(block) = shown.or_else(|| active_block(&doc, None)) {
+            continue_at(block);
+        }
+    };
+    let show_continue = Memo::new(move |_| {
+        ed.cont.get().is_some() && menu.get().is_none() && bar.get().is_none()
+    });
 
-    // Right-clicking yellow words offers to take them as the writer's own, or to
-    // put the writer's paragraph back. A right-click anywhere else on the page is
-    // left to the browser. Listened for on the document and checked against the
-    // page, as the selection is, because the page is only there once it has loaded.
+    // A right-click on the page offers to continue from there, and over the
+    // model's words, to take them as the writer's own or put the paragraph
+    // back. Listened for on the document and checked against the page, as the
+    // selection is, because the page is only there once it has loaded.
     listen_dom(&document(), "contextmenu", None, move |e| {
         let Some(doc) = ed.doc_el() else { return };
         let Some(pointer) = e.dyn_ref::<web_sys::MouseEvent>() else { return };
-        let Some(span) = e
-            .target()
-            .and_then(|t| t.dyn_into::<Node>().ok())
-            .and_then(|n| ai_of(&doc, &n))
-        else {
+        let Some(node) = e.target().and_then(|t| t.dyn_into::<Node>().ok()) else { return };
+        if !holds(&doc, &node) {
             return;
-        };
+        }
         e.prevent_default();
-        let can_revert = top_block(&doc, &span)
-            .and_then(|b| pid_of(&b))
+        let span = ai_of(&doc, &node);
+        let block = top_block(&doc, &node)
+            .or_else(|| active_block(&doc, Some(f64::from(pointer.client_y()))));
+        let can_revert = block
+            .as_ref()
+            .and_then(pid_of)
             .is_some_and(|pid| ed.originals.with_value(|o| o.contains_key(&pid)));
         ai_menu.set(Some(AiMenu {
             x: f64::from(pointer.client_x()),
             y: f64::from(pointer.client_y()),
-            span: SendWrapper::new(span),
+            span: span.map(SendWrapper::new),
+            block: block.map(SendWrapper::new),
             can_revert,
         }));
     });
     let ai_items = move |at: &AiMenu| {
-        let (accept, revert) = (at.span.clone(), at.span.clone());
-        let mut items = vec![MenuItem::new(
-            t("notes_ai_accept"),
-            cb(move |()| {
-                accept_change(&accept);
-                ai_menu.set(None);
-                ed.touch();
-                ed.reposition();
-                comments::relayout(ed);
-            }),
-        )
-        .icon(|| view! { <IconCheck /> })];
-        if at.can_revert {
+        let mut items = Vec::new();
+        if let Some(span) = at.span.clone() {
+            let revert = span.clone();
             items.push(
                 MenuItem::new(
-                    t("notes_ai_revert"),
+                    t("notes_ai_accept"),
                     cb(move |()| {
+                        accept_change(&span);
                         ai_menu.set(None);
-                        revert_to_original(ed, &revert);
+                        ed.touch();
+                        ed.reposition();
+                        comments::relayout(ed);
                     }),
                 )
-                .icon(|| view! { <IconRewind /> }),
+                .icon(|| view! { <IconCheck /> }),
             );
+            if at.can_revert {
+                items.push(
+                    MenuItem::new(
+                        t("notes_ai_revert"),
+                        cb(move |()| {
+                            ai_menu.set(None);
+                            revert_to_original(ed, &revert);
+                        }),
+                    )
+                    .icon(|| view! { <IconRewind /> }),
+                );
+            }
+        }
+        if let Some(block) = at.block.clone() {
+            items.push(MenuItem::new(
+                t("notes_continue_from"),
+                cb(move |()| {
+                    ai_menu.set(None);
+                    continue_at((*block).clone());
+                }),
+            ));
         }
         items
     };
     let merge = move |_| merge_changes(ed);
+    let compare = move |_| changes::flip_all(ed);
+    // The head's flip is offered while some paragraph can be shown as it was.
+    let can_compare = Memo::new(move |_| ed.edits.with(|all| all.iter().any(|s| s.has_before)));
+    let all_before = Memo::new(move |_| {
+        ed.before.track();
+        ed.edits.track();
+        changes::all_before(ed)
+    });
 
     // The menu of a tracked change comes a moment after the pointer settles on
     // it, and goes a moment after the pointer has left both the words and the
@@ -988,7 +1081,21 @@ fn Editor(
                         Status::Failed => t("notes_save_failed"),
                     }}
                 </span>
-                // Only while some of the page is the model's, in yellow.
+                // Only while some of the page can be shown as it was: the same
+                // flip a paragraph has under it, for the whole page.
+                {move || can_compare.get().then(|| view! {
+                    <button
+                        type="button"
+                        class="nt-merge nt-compare"
+                        aria-pressed=move || all_before.get().to_string()
+                        data-tip=move || t("notes_compare_tip")
+                        on:mousedown=keep_selection
+                        on:click=compare
+                    >
+                        {move || if all_before.get() { t("notes_compare_after") } else { t("notes_compare_before") }}
+                    </button>
+                })}
+                // Only while some of the page is the model's, in colour.
                 {move || (ed.ai_spans.get() > 0).then(|| view! {
                     <button
                         type="button"
@@ -1114,6 +1221,9 @@ fn Editor(
                     if menu.with_untracked(Option::is_some) && !ed.busy.get_untracked() {
                         menu.set(None);
                     }
+                    if bar.with_untracked(Option::is_some) {
+                        bar.set(None);
+                    }
                     if change.with_untracked(Option::is_some) && !ed.busy.get_untracked() {
                         close_change.run(());
                     }
@@ -1208,25 +1318,35 @@ fn Editor(
                         }
                     ></div>
                     <CommentLayer ed=ed />
+                    <ChangeLayer ed=ed />
+                    // A right arrow just after the last word of the paragraph.
                     <Show when=move || show_continue.get()>
                         <button
                             type="button"
-                            class="nt-continue"
+                            class=move || if ed.busy.get() { "nt-continue busy" } else { "nt-continue" }
                             style=move || {
                                 let (x, y) = ed.cont.get().unwrap_or_default();
                                 format!("left: {x}px; top: {y}px;")
                             }
                             disabled=move || ed.busy.get()
-                            data-tip=move || t("notes_continue_tip")
+                            aria-label=move || t("notes_continue_from")
+                            data-tip=move || {
+                                if ed.busy.get() { t("notes_thinking") } else { t("notes_continue_from") }
+                            }
                             on:mousedown=keep_selection
                             on:click=move |_| on_continue()
                         >
-                            <IconPencil />
-                            {move || if ed.busy.get() { t("notes_thinking") } else { t("notes_continue") }}
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M5 12h14M13 6l6 6-6 6" />
+                            </svg>
                         </button>
                     </Show>
                 </div>
             </div>
+
+            {move || bar.get().map(|cap| view! {
+                <SelectionBar ed=ed cap=cap on_more=open_panel on_close=close_bar />
+            })}
 
             {move || menu.get().map(|cap| view! {
                 <SelectionMenu ed=ed cap=cap on_close=close_menu />
@@ -1295,6 +1415,10 @@ struct Captured {
     x: f64,
     y: f64,
     above: bool,
+    /// The selection's own top and bottom edge in the window, which the bar over
+    /// it is placed from.
+    rect_top: f64,
+    rect_bottom: f64,
 }
 
 impl Captured {
@@ -1335,7 +1459,12 @@ fn SelectionMenu(ed: Ed, cap: Captured, on_close: Callback<()>) -> impl IntoView
     // tell it is not wanted.
     let alive = RwSignal::new(());
     let style = menu_style(&cap);
-    let quote = clip(&cap.text.split_whitespace().collect::<Vec<_>>().join(" "), 70);
+    let quote = clip(&cap.text.split_whitespace().collect::<Vec<_>>().join(" "), 220);
+    // The two questions offered first, as the person worded them in Settings.
+    let questions = note_questions::questions(
+        &note_questions::custom(),
+        [t("notes_ask_me"), t("notes_reorganise")],
+    );
     let cap = StoredValue::new(cap);
 
     // Each opening of the menu is a new component, so an answer to a
@@ -1405,26 +1534,40 @@ fn SelectionMenu(ed: Ed, cap: Captured, on_close: Callback<()>) -> impl IntoView
                 }
             }
         >
-            <div class="nt-menu-quote">"“" {quote} "”"</div>
+            // The words this is about, as the context of what is asked: a box in
+            // the accent colour with a cross to put it away.
+            <div class="nt-menu-context">
+                <span class="nt-menu-context-text">"“" {quote} "”"</span>
+                <button
+                    type="button"
+                    class="nt-menu-x"
+                    data-tip=move || t("notes_menu_close")
+                    aria-label=move || t("notes_menu_close")
+                    on:mousedown=keep_selection
+                    on:click=move |_| on_close.run(())
+                >
+                    <IconClose />
+                </button>
+            </div>
+            // The two questions that are there from the start, side by side.
             <div class="nt-menu-row">
-                <button
-                    type="button"
-                    class="nt-menu-btn"
-                    disabled=move || ed.busy.get()
-                    on:mousedown=keep_selection
-                    on:click=move |_| run(AiAction::Ask, None)
-                >
-                    {move || t("notes_ask_me")}
-                </button>
-                <button
-                    type="button"
-                    class="nt-menu-btn"
-                    disabled=move || ed.busy.get()
-                    on:mousedown=keep_selection
-                    on:click=move |_| run(AiAction::Reorganise, None)
-                >
-                    {move || t("notes_reorganise")}
-                </button>
+                {questions
+                    .into_iter()
+                    .map(|q| {
+                        let (action, prompt) = (q.action, q.prompt.clone());
+                        view! {
+                            <button
+                                type="button"
+                                class="nt-menu-btn"
+                                disabled=move || ed.busy.get()
+                                on:mousedown=keep_selection
+                                on:click=move |_| run(action, prompt.clone())
+                            >
+                                {q.label}
+                            </button>
+                        }
+                    })
+                    .collect_view()}
             </div>
             <div class="nt-chips">
                 {move || match suggestions.get() {
@@ -1540,24 +1683,6 @@ fn block_by_pid(doc: &Element, pid: &str) -> Option<Element> {
     blocks(doc).into_iter().find(|b| b.get_attribute(PID_ATTR).as_deref() == Some(pid))
 }
 
-/// Is every word of the block yellow? A block with no words is not.
-fn is_all_ai(block: &Element) -> bool {
-    let mut texts = Vec::new();
-    text_nodes(block, &mut texts);
-    let mut any = false;
-    for text in texts {
-        if text.text_content().unwrap_or_default().trim().is_empty() {
-            continue;
-        }
-        any = true;
-        let yellow = text.parent_element().is_some_and(|p| p.closest("span.ai").ok().flatten().is_some());
-        if !yellow {
-            return false;
-        }
-    }
-    any
-}
-
 /// The page as a run of the Editor menu reads it, block by block.
 fn read_infos(doc: &Element) -> Vec<BlockInfo> {
     blocks(doc)
@@ -1565,9 +1690,16 @@ fn read_infos(doc: &Element) -> Vec<BlockInfo> {
         .map(|b| BlockInfo {
             tag: b.tag_name().to_lowercase(),
             text: b.text_content().unwrap_or_default(),
-            all_ai: is_all_ai(b),
+            // Any of the model's words in it: until they are taken or put back, a
+            // paragraph is left out of a run, so that edits do not stack.
+            all_ai: has_ai(b),
         })
         .collect()
+}
+
+/// Is any of the paragraph the model's?
+fn has_ai(block: &Element) -> bool {
+    block.query_selector("span.ai").ok().flatten().is_some()
 }
 
 /// Every stretch of the model's words (yellow) on the page, in order.
@@ -1600,31 +1732,27 @@ fn ai_of(doc: &Element, node: &Node) -> Option<Element> {
     None
 }
 
-/// The yellow words that were right-clicked, and where the menu for them goes.
+/// A right-click on the page, and where the menu for it goes.
 #[derive(Clone)]
 struct AiMenu {
     x: f64,
     y: f64,
-    span: SendWrapper<Element>,
+    /// The model's words that were right-clicked, if they were.
+    span: Option<SendWrapper<Element>>,
+    /// The paragraph that was right-clicked, which "How do I continue from
+    /// here?" goes on from.
+    block: Option<SendWrapper<Element>>,
     /// The paragraph they are in has an original to go back to.
     can_revert: bool,
 }
 
-/// Take all the model's yellow words as the writer's own. Keeps no version of
-/// anything and removes none: the originals stay where they are kept.
+/// Take all the model's words as the writer's own: Accept all changes. Keeps no
+/// version of anything and removes none: the originals stay where they are kept.
 fn merge_changes(ed: Ed) {
-    let Some(doc) = ed.doc_el() else { return };
-    let spans = ai_spans(&doc);
-    if spans.is_empty() {
+    let n = changes::accept_all(ed);
+    if n == 0 {
         return;
     }
-    let n = spans.len();
-    for span in &spans {
-        accept_change(span);
-    }
-    ed.touch();
-    ed.reposition();
-    comments::relayout(ed);
     leptos::task::spawn_local(async move { ed.flush().await });
     notify(if n == 1 { t("notes_merged_one") } else { tv("notes_merged", &[("n", &n)]) });
 }
@@ -1716,26 +1844,39 @@ fn has_phrase(block: &Element, row: &EditRow) -> bool {
 }
 
 /// Replace the first plain appearance of `row.was` in `block` with the model's
-/// `row.now`, as yellow ink. False when it is not there as plain words in one
-/// piece.
-fn put_in_ink(block: &Element, row: &EditRow) -> bool {
+/// `row.now`. Only the words that are new are ink, in colour `hue`: the ones the
+/// phrase already had stay the writer's plain words, and the ones that went are
+/// gone. False when it is not there as plain words in one piece.
+fn put_in_ink(block: &Element, row: &EditRow, hue: u8) -> bool {
     let mut texts = Vec::new();
     plain_text(block, &mut texts);
     for text in texts {
         let words = text.text_content().unwrap_or_default();
         let Some((start, end)) = utf16_span(&words, &row.was) else { continue };
-        // Cut the text node in three and put the ink where the middle was.
+        // Cut the text node in three and put the new wording where the middle was.
         let Ok(middle) = text.split_text(start) else { return false };
         if middle.split_text(end - start).is_err() {
             return false;
         }
-        let (Ok(span), Some(parent)) = (document().create_element("span"), middle.parent_node())
+        let (fragment, Some(parent)) = (document().create_document_fragment(), middle.parent_node())
         else {
             return false;
         };
-        span.set_class_name("ai");
-        span.set_text_content(Some(&row.now));
-        return parent.replace_child(&span, &middle).is_ok();
+        for piece in word_diff(&row.was, &row.now) {
+            match piece {
+                Piece::Kept(words) => {
+                    let _ = fragment.append_child(&document().create_text_node(&words));
+                }
+                Piece::Added(words) => {
+                    let Ok(span) = document().create_element("span") else { return false };
+                    span.set_class_name(&ink_class(hue));
+                    span.set_text_content(Some(&words));
+                    let _ = fragment.append_child(&span);
+                }
+                Piece::Removed(_) => {}
+            }
+        }
+        return parent.replace_child(&fragment, &middle).is_ok();
     }
     false
 }
@@ -1780,6 +1921,10 @@ async fn apply_instructed(
             skipped = true;
             continue;
         };
+        // Words an earlier edit took out are marked in the page, not part of the
+        // writer's paragraph: the original is kept without them, and they are
+        // marked again against it afterwards.
+        changes::clear_removed(&block);
         let original = canonical_html(&block.inner_html());
         if add_note_version(id, &pid, "original", &original).await.is_err() {
             skipped = true;
@@ -1795,8 +1940,11 @@ async fn apply_instructed(
             });
         }
         let before = done;
+        // One colour for what the model did to this paragraph, the next one the
+        // page has not used.
+        let hue = changes::page_hue(doc);
         for row in &para_rows {
-            if put_in_ink(&block, row) {
+            if put_in_ink(&block, row, hue) {
                 done += 1;
             } else {
                 skipped = true;
@@ -1808,6 +1956,10 @@ async fn apply_instructed(
         // cannot be written to does not undo the change: the original is kept.
         if done > before && add_note_version(id, &pid, "ai", &canonical_html(&block.inner_html())).await.is_err() {
             notify(t("notes_hist_ai_unsaved"));
+        }
+        // On the live page, what went is struck through in red where it stood.
+        if done > before && live.is_some() {
+            changes::decorate(&block, &original);
         }
     }
     (done, skipped)
@@ -2163,6 +2315,30 @@ fn active_block(doc: &Element, hover_y: Option<f64>) -> Option<Element> {
         .or_else(|| all.last().cloned())
 }
 
+/// Where the last word of `block` ends, in the window: the right edge of its
+/// last letter, and the top and height of the line it is on. None for a block
+/// with no words in it.
+fn end_of_words(block: &Element) -> Option<(f64, f64, f64)> {
+    let mut texts = Vec::new();
+    text_nodes(block, &mut texts);
+    let last = texts
+        .into_iter()
+        .rev()
+        .find(|t| !t.text_content().unwrap_or_default().trim().is_empty())?;
+    let words = last.text_content().unwrap_or_default();
+    // Not past the space the caret may have left at the end, nor beyond a
+    // letter that is not there.
+    let end = js_sys::JsString::from(words.trim_end()).length();
+    if end == 0 {
+        return None;
+    }
+    let range = document().create_range().ok()?;
+    range.set_start(&last, end - 1).ok()?;
+    range.set_end(&last, end).ok()?;
+    let r = range.get_bounding_client_rect();
+    (r.height() > 0.0).then(|| (r.right(), r.top(), r.height()))
+}
+
 /// The words before the end of `active`, and the words after it, each as
 /// paragraphs separated by a blank line.
 fn continue_context(doc: &Element, active: &Element) -> (String, String) {
@@ -2228,6 +2404,8 @@ fn capture_selection(doc: &Element) -> Option<Captured> {
         x: rect.left() + rect.width() / 2.0,
         y: y.max(8.0),
         above,
+        rect_top: rect.top(),
+        rect_bottom: rect.bottom(),
     })
 }
 

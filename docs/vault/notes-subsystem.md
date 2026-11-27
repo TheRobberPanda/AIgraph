@@ -173,7 +173,10 @@ Exactly this HTML subset, enforced **on save in the backend** (`sanitise`), and 
 everything (`to_plain`, `to_markdown`, previews, model context):
 
 - blocks: `p`, `h1`, `h2`, `h3`, `blockquote`, each with an optional `data-pid` (see Paragraph ids below)
-- inline: `em`, `strong`, `br`, `<span class="ai">` for words the model wrote, and the tracked change
+- inline: `em`, `strong`, `u` (underline) and `mark` (the writer's highlighter; both are the writer's marks and
+  plain text and word counts ignore them; the markdown copy writes `<u>` and `==…==`), `br`, `<span class="ai">` for
+  words the model wrote (`ai ai-N` in colour N, 1 to 5, `AI_HUES` = 6 in `notes/mod.rs`; a bare `ai` or an unknown N
+  is colour 0, the yellow; `Mark::Ai(u8)`), and the tracked change
   `<span class="chg-KIND" data-was="ORIGINAL">NEW</span>` (KIND is `fix`, `clear`, `tighten` or `polish`),
   which an older Editor wrote for words that replaced the person's once they ticked them (nothing writes a new one
   now; a page that holds one still draws it). `class`, `data-was` and `data-pid` are the only
@@ -190,14 +193,18 @@ The editor (`contenteditable`) writes and reads exactly this subset, driven thro
 ## Yellow: one rule for the model's words
 
 Every `<span class="ai">` is yellow (`.nt-doc .ai { color: var(--gold) }`) in every note, whatever put it there
-(Continue, the selection menu, a conversation made into a note, the Editor menu, the chat's Edit mode).
-Yellow means *pending AI text*: it stays yellow until the person takes it as their own. `nt-doc.from-chat` is
+(Continue, the selection menu, a conversation made into a note, the Editor menu, the chat's Edit mode). Each edit the
+model makes after the first is drawn in another colour (`ai-1` to `ai-5`, `.nt-page { --ai-N }`), so two edits can be
+told apart; the colour is not words. A rewrite marks **only the words that are new** (`shared/word_diff.rs`): what the
+person had stays their plain text, and what was taken out is shown, never stored, as a struck-through red marker.
+Coloured means *pending AI text*: it stays so until the person takes it as their own. `nt-doc.from-chat` is
 still set on a page made of a conversation, but no rule depends on it for the colour any more. Taking it is the
 person's act and nothing else does it:
 
-- **Merge changes** (a button in the editor head, shown only while the page holds at least one `span.ai`): unwraps
-  every `span.ai`, keeping its inner markup, flushes, and says "Merged N changes". It deletes no version row. It
-  also takes older yellow text such as Continue's output.
+- **Accept all changes** (a button in the editor head, shown only while the page holds at least one `span.ai`; it was
+  called Merge changes): unwraps every `span.ai`, keeping its inner markup, clears the removed-word markers and the
+  before/after view, flushes, and says "Accepted N changes". It deletes no version row. It also takes older yellow text
+  such as Continue's output. Per paragraph there is an accept and a deny button in the margin (`notes/changes.rs`).
 - **Right-click on yellow text** (`ContextMenu`, a `contextmenu` listener from `listen_dom`; a right-click anywhere
   else is the browser's): **Accept changes** unwraps just that span; **Revert to my version**, offered when the
   paragraph has an `original` version, puts the latest `original` html of the paragraph's id back as the
@@ -308,7 +315,8 @@ and **Stop**.
 - **Applying a reply** (`apply_polished`), in this order, and [[invariants]] #11 depends on it: flush; find the
   block by its id and check its text still equals what was sent (the writer may have edited it: skip); keep its
   inner html with `add_note_version(note, pid, "original", html)` and **change nothing if that fails**; find the
-  block again; replace its content with `<span class="ai">escaped text</span>`; keep that as an `ai` version
+  block again; replace its content with the reply's escaped words, **only the new ones** (against the paragraph as
+  sent, `word_diff`) in `<span class="ai ai-N">` and the rest plain; keep that as an `ai` version
   (`add_note_version(note, pid, "ai", html)`: a failure is a notice, and the rewrite stands); add the comment, if there is one
   (`add_note_comment`); mark the editor dirty so the usual autosave writes it. A paragraph with only **Editor
   notes** ticked is not changed, only commented. Ctrl+Z may not take a rewrite back (the page is changed from
@@ -328,15 +336,13 @@ is in the page's document: `components/notes/comments.rs` draws an overlay (`.nt
 `<style>` element keyed by `data-pid`. Positions are read back (`relayout`) on input, on resize (the editor's
 `ResizeObserver`, which is inert once the page is gone) and when a note is opened, dismissed or added.
 
-## Modes (the chat's pill): Edit, Ask and Chat
+## Modes (the chat's pill): Chat and Edit
 
 The composer's **mode pill** (`ModeMenu`, `Shell::mode: ChatMode`, never remembered; default Chat) picks what Send and
-Enter do. **Chat** is the conversation. **Ask** puts the draft to the folder's conversations as a question and shows the
-answer in a card above the box (`components/ask_card.rs`; the wrappers are `ask_load` / `ask_send`, the stream
-`ask:token`); it is not a turn and writes nothing to a note. **Edit**, below, changes the open note. The chat also
-uses the open note as context (it is attached for the person, `shared/chat_context.rs`); Edit and Ask do not depend on
-that. Both Edit and Ask tell the backend they happened (`record_chat_mode`) so the filed conversation can carry the
-label ([[note-conversations]]).
+Enter do. **Chat** is the conversation. **Edit**, below, changes the open note. (**Ask**, which put a question to the
+folder in a card above the box, is gone; the `ask_*` commands stay with no caller.) The chat also uses the open note as
+context (it is attached for the person, `shared/chat_context.rs`); Edit does not depend on that. Edit tells the backend
+it happened (`record_chat_mode`) so the filed conversation can carry the label ([[note-conversations]]).
 
 ### Edit
 
