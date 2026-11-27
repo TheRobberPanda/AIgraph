@@ -87,7 +87,8 @@ backend fills them from the `session_modes` table; until it does the field is em
 are drawn on child rows, the open conversation's head in the chat, a conversation's file header
 (`deep.rs`) and the Ideas tab's conversation rows. They replace the computed marks (Imported, Short, No
 model: `ConvTag`), which are gone, and the conversation's topic tags and read subtags are no longer shown
-on any conversation row or header.
+on any conversation row or header (nor in an idea's file head, which used to list the tags of the conversations the
+idea came from).
 
 `ConvMiniRail` is **per chat**: it shows the conversations about the notes attached to this chat now
 and, when a filed conversation was picked back up, those about the notes *that* conversation was about

@@ -723,22 +723,6 @@ const handlers: Record<string, (a: Args) => unknown> = {
     return ["What is the strongest objection?", "Say it more simply", "Give me an example"];
   },
 
-  // What the model makes of the notes. Canned, after a pause like a model's.
-  note_probe: async (a) => {
-    await wait(500);
-    const ids = (a.noteIds as number[]) ?? [];
-    findNote(ids[0]);
-    return {
-      thesis: "That rest is not the opposite of work but the part of it that makes the rest of it last.",
-      conclusion: "A way of planning your week in which the easy days are as deliberate as the hard ones.",
-      questions: [
-        "What would a rest day have to contain for you to count it as part of the work?",
-        "Where did you first notice that the days you pushed through cost you the days after?",
-        "Is discipline, for you, about starting or about stopping?",
-        "Who else works the way you describe, and what do they do on their off days?",
-      ],
-    };
-  },
   // The Editor menu, one paragraph at a time. The mock cannot edit, so it applies a
   // small rule per ticked task after a pause like a model's. A rewrite that is the
   // paragraph again comes back with no text, as the backend sends it, and a

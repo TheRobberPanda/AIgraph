@@ -3548,7 +3548,7 @@ pub fn Graph(
                                         })
                                         .collect::<Vec<_>>()}
                                 </div>
-                                <p class="graph-arrange-head">"Conversations"</p>
+                                <p class="graph-arrange-head">"Notes"</p>
                                 <div class="graph-arrange-row">
                                     <button
                                         type="button"
@@ -3568,7 +3568,7 @@ pub fn Graph(
                                     <button
                                         type="button"
                                         class=move || by_tag.get().then_some("on")
-                                        title="Put conversations of the same category together"
+                                        title="Put notes of the same category together"
                                         on:click={
                                             let shared = map_handle.get_value();
                                             move |_| {
@@ -3583,7 +3583,7 @@ pub fn Graph(
                                     </button>
                                 </div>
                                 <Show when=move || by_tag.get()>
-                                    <p class="graph-arrange-head">"Other conversations' ideas"</p>
+                                    <p class="graph-arrange-head">"Other notes' ideas"</p>
                                     <div class="graph-arrange-row">
                                         {MAP_FAMILY_REPULSIONS
                                             .iter()
@@ -3766,10 +3766,11 @@ pub fn Graph(
 
                 <div class=move || if legend_all.get() { "graph-key all" } else { "graph-key" }>
                     <span class="conv-key">
-                        // A conversation is drawn hollow, so its key swatch is
-                        // too.
+                        // A note (its source session, kind "conversation" in
+                        // the map's data) is drawn hollow, so its key swatch
+                        // is too.
                         <i style="background: transparent; border: 2px solid var(--accent)"></i>
-                        " conversation"
+                        " note"
                     </span>
                     // Every category can be reached, but only the first few are
                     // listed until asked — a pinned one always stays in view.

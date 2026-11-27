@@ -18,7 +18,9 @@ words, the UI word is what the person sees and the code word is in parentheses.
   title, an extraction state, a note once filed.
 - **Source session (of a note)** — the hidden session (`sessions.kind = 'note'`) that logs what has been
   mapped of one note: its turns are the note's mapped paragraphs. Not a conversation; the reading pipeline
-  hangs on it. `note_maps`, `store/note_maps.rs`.
+  hangs on it. `note_maps`, `store/note_maps.rs`. The UI calls it the note: the Ideas panel groups "By note",
+  the map's hollow node is keyed "note", and a quote's tooltip says "Go to this in the note". A group that is
+  still a real conversation (ideas read before notes were mapped) keeps the word "conversation".
 - **Mapped / mapped out** — a paragraph is mapped when its id is in `note_map_paras` with the same hash of the
   person's words; a note's `map_state` ("mapped out", "mostly…", "partly…", "slightly…", "not mapped out")
   says how much of the person's own words is. `notes/mapping.rs`.
@@ -83,7 +85,8 @@ words, the UI word is what the person sees and the code word is in parentheses.
   marked as AI and only inserted. (`notes` table, `notes/`.) A finished conversation is also a note
   (`source_session_id`), kept in step with it.
 - **Probe / reading** — what the model says a few notes seem to be about: a thesis, a conclusion and
-  questions (`note_probe`, `notes/reading.rs`). Shown, not stored.
+  questions (`note_probe`, `notes/reading.rs`). Shown, not stored. No screen calls it any more: the "What is
+  all this about?" panel was removed; the backend command and module stay.
 - **Style hint** — a proposed role (title, heading, quote, text) and phrases to italicise for one
   paragraph of a page (`note_styles`, `StyleHint`). The phrases are checked verbatim. No window asks for it now.
 - **Edit hint** — a proposed replacement of one exact phrase (`EditHint`, `notes/edits.rs`), of kind `fix`, `clear`,

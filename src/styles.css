@@ -1474,11 +1474,9 @@ input, textarea {
   .deep-aside { position: static; }
 }
 
-/* A conversation row: the row itself, its subjects, and its actions. */
+/* A conversation row: the row itself and its actions. */
 .chat-line { display: flex; align-items: center; gap: 0.3rem; }
 .chat-line .row-btn { flex: 1; min-width: 0; }
-/* Inline with the title, a beat after it ends. */
-.chat-tags { display: inline-flex; gap: 0.25rem; align-items: center; margin-left: 0.5rem; vertical-align: middle; }
 .chat-actions { display: flex; gap: 0.2rem; flex: none; opacity: 0; transition: opacity 100ms ease; }
 .chat-line:hover .chat-actions, .chat-line:focus-within .chat-actions { opacity: 1; }
 .chat-actions .icon-btn { width: 1.7rem; height: 1.7rem; border-color: transparent; }
@@ -6706,7 +6704,6 @@ textarea.field.book-ch-plan { margin-top: 0.35rem; font-size: 0.8rem; color: var
   vertical-align: middle;
   background: var(--faint);
 }
-.chat-file .chat-tags { flex: none; }
 /* An import is marked by its tag beside the title, not by the accent rules a
    lived conversation's head and turns carry. */
 .chat-file.imported .chat-file-title { border-left: none; padding-left: 0; }

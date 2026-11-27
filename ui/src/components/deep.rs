@@ -1079,8 +1079,10 @@ fn IdeaFileBody(
 ) -> impl IntoView {
     let view_ = RwSignal::new(None::<IdeaView>);
     let error = RwSignal::new(None::<String>);
-    // The tags of the conversations this idea came from.
-    let tags = RwSignal::new(Vec::<String>::new());
+    // Which of its sources are a note's log, once the sessions are known: an
+    // idea read from a note says "note", one read before notes were mapped
+    // still says "conversation". (A conversation's own tags are not shown.)
+    let note_logs = RwSignal::new(None::<HashSet<i64>>);
 
     let load = move || {
         leptos::task::spawn_local(async move {
@@ -1103,16 +1105,14 @@ fn IdeaFileBody(
             return;
         };
         leptos::task::spawn_local(async move {
-            let mut seen: Vec<String> = list_all_sessions(None)
+            let logs: HashSet<i64> = list_all_sessions(None)
                 .await
                 .unwrap_or_default()
                 .into_iter()
-                .filter(|s| from.contains(&s.id))
-                .flat_map(|s| s.tags)
+                .filter(|s| s.is_note_log() && from.contains(&s.id))
+                .map(|s| s.id)
                 .collect();
-            seen.sort();
-            seen.dedup();
-            let _ = tags.try_set(seen);
+            let _ = note_logs.try_set(Some(logs));
         });
     });
 
@@ -1162,23 +1162,15 @@ fn IdeaFileBody(
         <div class="pane-inner">
             <header class="head">
                 <button class="btn" on:click=move |_| on_close.run(())>"← Back"</button>
-                <Show when=move || !tags.with(Vec::is_empty)>
-                    <span class="chat-tags idea-tags">
-                        <For each=move || tags.get() key=|t| t.clone() let:tag>
-                            <span
-                                class="tag"
-                                style=format!("color: {}; border-color: currentColor", label_color(&tag))
-                            >
-                                {tag.clone()}
-                            </span>
-                        </For>
-                    </span>
-                </Show>
                 {move || {
                     view_.with(|v| {
                         let v = v.as_ref().filter(|v| v.evidence.len() > 1)?;
-                        let n = v.evidence.iter().map(|e| e.session_id).collect::<HashSet<_>>().len();
-                        Some(view! { <span class="muted">"across " {n} " conversations"</span> })
+                        let from = v.evidence.iter().map(|e| e.session_id).collect::<HashSet<_>>();
+                        // Said once the sessions are known, rather than guessed.
+                        let logs = note_logs.get()?;
+                        let n = from.len();
+                        let notes = from.iter().filter(|id| logs.contains(id)).count();
+                        Some(view! { <span class="muted">"across " {n} " " {sources_word(n, notes)}</span> })
                     })
                 }}
             </header>
@@ -1235,7 +1227,11 @@ fn IdeaFileBody(
                                     <blockquote
                                         role="link"
                                         tabindex="0"
-                                        data-tip="Go to this in the conversation"
+                                        data-tip=move || match note_logs.get() {
+                                            Some(logs) if logs.contains(&session) => "Go to this in the note",
+                                            Some(_) => "Go to this in the conversation",
+                                            None => "Go to these words",
+                                        }
                                         on:click=move |_| go()
                                         on:keydown=move |ev: ev::KeyboardEvent| {
                                             if ev.key() == "Enter" || ev.key() == " " {
@@ -1313,6 +1309,19 @@ fn IdeaFileBody(
             }
             .into_any()
         }}
+    }
+}
+
+/// What `n` sources of an idea are called, `notes` of them being a note's log:
+/// notes where they all are, conversations (ideas read before notes were
+/// mapped) where none is, and both words where they are mixed.
+fn sources_word(n: usize, notes: usize) -> &'static str {
+    match (notes, n - notes) {
+        (_, 0) if n == 1 => "note",
+        (_, 0) => "notes",
+        (0, 1) => "conversation",
+        (0, _) => "conversations",
+        _ => "notes and conversations",
     }
 }
 
@@ -1572,5 +1581,14 @@ mod tests {
         let sentences = format!("{}. {}", "a".repeat(100), "b".repeat(500));
         assert_eq!(clip_reply(&sentences, 420).0, format!("{}.", "a".repeat(100)));
         assert_eq!(clip_reply("short", 420), ("short".to_string(), false));
+    }
+
+    #[test]
+    fn an_idea_says_note_where_its_sources_are_notes() {
+        assert_eq!(sources_word(1, 1), "note");
+        assert_eq!(sources_word(3, 3), "notes");
+        assert_eq!(sources_word(1, 0), "conversation");
+        assert_eq!(sources_word(2, 0), "conversations");
+        assert_eq!(sources_word(3, 1), "notes and conversations");
     }
 }

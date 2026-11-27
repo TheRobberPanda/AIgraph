@@ -259,8 +259,8 @@ always resolve. `Kinds` (`Chats` / `Notes` / `All`) is how a listing says which 
 | MCP `get_conversation` / `map` / `search_ideas` | by id / graph / ideas: a log is readable by id, its ideas are on the map |
 
 Known and left alone: `idea_threads` counts a conversation and the note it became as two sources of an
-idea read from both, and the Ideas panel's "By conversation" shows a note's log titled by the note (a
-"By note" wording is a follow-up).
+idea read from both. (The Ideas panel's grouping reads "By note": a note's log is titled by the note, and
+the words "note" / "conversation" are chosen by `SessionSummary::is_note_log` / `ConversationView.kind`.)
 
 ## Tests
 

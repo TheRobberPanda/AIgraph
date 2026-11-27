@@ -340,11 +340,6 @@
 /* Notes is home: the middle belongs to the page, with no title bar over it. */
 .center-place.is-home > .center-place-head { display: none; }
 
-/* ---- The head: what the page is about ---- */
-
-.nt-head-btn { width: 1.75rem; height: 1.75rem; border-color: transparent; }
-.nt-head-btn svg { width: 14px; height: 14px; }
-
 /* ---- The Notes list's head ---- */
 
 /* A head too wide for the list wraps rather than clipping the search button off
@@ -380,36 +375,7 @@
 .nt-wait { margin: 0; font-size: 0.84rem; color: var(--muted); }
 .nt-hint { margin: 0; font-size: 0.76rem; color: var(--faint); }
 
-/* The model's own words keep their own colour and type here as on the page: yellow. */
-.nt-read { display: flex; flex-direction: column; gap: 0.3rem; }
-.nt-read-label {
-  margin: 0;
-  font-family: var(--mono);
-  font-size: 0.62rem;
-  font-weight: 500;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
-.nt-read-text, .nt-question-text {
-  margin: 0;
-  color: var(--gold);
-  font-family: Georgia, "Times New Roman", serif;
-  font-size: 1.02rem;
-  line-height: 1.55;
-}
-.nt-questions { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.6rem; }
-.nt-question {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  padding: 0.6rem 0.75rem;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface);
-}
-.nt-question-btns { display: flex; flex-wrap: wrap; gap: 0.4rem; }
-.nt-question-btns .btn svg, .sheet-head .btn svg { width: 13px; height: 13px; }
+.sheet-head .btn svg { width: 13px; height: 13px; }
 
 .nt-term { display: flex; flex-direction: column; gap: 0.35rem; padding-bottom: 0.9rem; border-bottom: 1px solid var(--line); }
 .nt-term:last-child { border-bottom: none; padding-bottom: 0; }

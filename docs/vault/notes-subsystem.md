@@ -19,7 +19,7 @@ note ([[invariants]] #11, #24).
 | Piece | Where |
 |---|---|
 | Body grammar, sanitiser, paragraph ids (`assign_pids`, `valid_pid`, `new_pid`), plain-text and markdown views, AI prompts and reply cleaning (`note_ai`, suggested prompts) | `src-tauri/src/notes/mod.rs` |
-| What a handful of notes seem to be about: prompt, `Probe`, labelled-line parser | `src-tauri/src/notes/reading.rs` |
+| What a handful of notes seem to be about: prompt, `Probe`, labelled-line parser (no UI calls it any more: the reading panel was removed) | `src-tauri/src/notes/reading.rs` |
 | A look for a page: prompt, `StyleHint`, validator (no window asks for it any more) | `src-tauri/src/notes/styles.rs` |
 | Phrase-level changes to a page's words: prompt, `Kind`, `EditHint`, validator, "suggest other" prompt and reply cleaning. The chat's Edit mode (`note_instruct`) and the old tracked changes' menu (`note_edit_other`) still use it | `src-tauri/src/notes/edits.rs` |
 | The Editor menu's request: one paragraph rewritten or commented on: `Task`, prompt, labelled-line parser, the checks on a rewrite, `Polished` | `src-tauri/src/notes/polish.rs` |
@@ -66,7 +66,9 @@ Every one is in the "Notes" section at the end of `commands.rs`, registered in `
   `note_edit_other(kind, was, now, before, after) -> String`,
   `rate_note(note_id) -> NoteSummary`, `rate_notes(folder) -> usize`,
   `coin_terms(folder) -> Vec<TermProposal>`, `accept_term(term, definition, note_ids, quote)`.
-  **The UI no longer calls `note_styles`, `note_edits` or `note_simplify`** (the Editor and Simplify windows
+  **The UI no longer calls `note_probe`** (the "What is all this about?" reading panel and its `shared`
+  wrapper and `Probe` type are gone; the command and `notes/reading.rs` stay, registered and tested, for a
+  future host), **nor `note_styles`, `note_edits` or `note_simplify`** (the Editor and Simplify windows
   are gone, the Editor menu replaced them); they stay registered and tested. `note_instruct` (the chat's Edit
   note) and `note_edit_other` (the old tracked changes' "Suggest other") are still called.
 - **Chat:** `set_chat_notes(note_ids)`, `chat_notes() -> Vec<NoteSummary>`.

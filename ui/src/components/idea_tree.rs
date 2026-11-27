@@ -54,8 +54,9 @@ impl IdeasView {
     }
 }
 
-/// "By conversation | Hierarchy". Drawn in the head of both views, so the way
-/// back is where the way in was.
+/// "By note | Hierarchy". Drawn in the head of both views, so the way back is
+/// where the way in was. The by-note variant is still named `ByConversation`,
+/// and remembered as "conversation", so a stored choice keeps working.
 #[component]
 pub fn ViewSwitch(mode: RwSignal<IdeasView>) -> impl IntoView {
     let pick = move |next: IdeasView| {

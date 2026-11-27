@@ -251,21 +251,9 @@ pub async fn note_suggest_prompts(selection: &str, context: &str) -> R<Vec<Strin
 
 // ── what the model makes of the notes ───────────────────────────────────────
 //
-// None of this is written into a note. A reading, a style, a rating and a
-// coined term are each shown for the writer to take or leave, or are marked as
-// the model's own when they do go onto the page.
-
-/// What a few notes seem to describe together: the larger thing the fragments
-/// point at, where they seem to be heading, and what the writer might ask next.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-pub struct Probe {
-    #[serde(default)]
-    pub thesis: String,
-    #[serde(default)]
-    pub conclusion: String,
-    #[serde(default)]
-    pub questions: Vec<String>,
-}
+// None of this is written into a note. A style, a rating and a coined term are
+// each shown for the writer to take or leave, or are marked as the model's own
+// when they do go onto the page.
 
 /// A word the writer's notes keep reaching for, with what they seem to mean by
 /// it and the notes and words it was drawn from.
@@ -278,11 +266,6 @@ pub struct TermProposal {
     pub note_ids: Vec<i64>,
     #[serde(default)]
     pub quotes: Vec<String>,
-}
-
-/// What the notes seem to be about. One to twelve notes.
-pub async fn note_probe(note_ids: &[i64]) -> R<Probe> {
-    invoke("note_probe", json!({ "noteIds": note_ids })).await
 }
 
 // ── the Editor menu: a paragraph at a time ──────────────────────────────────

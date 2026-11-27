@@ -44,7 +44,7 @@ Windows' 100–200% scaling. `32x32.png`, `128x128.png` and `256x256.png` are La
 
 ## Class names the notes code owns (`notes.css`)
 
-Markup that uses them: `ui/src/components/notes.rs` (and its `notes/editor_menu.rs`, `notes/comments.rs`, `notes/history.rs`), `notes_list.rs`, `note_reading.rs`, `coin_terms.rs`,
+Markup that uses them: `ui/src/components/notes.rs` (and its `notes/editor_menu.rs`, `notes/comments.rs`, `notes/history.rs`), `notes_list.rs`, `coin_terms.rs`,
 `definitions.rs`, `ui/src/app/chat.rs`.
 
 | Classes | What they style |
@@ -57,10 +57,8 @@ Markup that uses them: `ui/src/components/notes.rs` (and its `notes/editor_menu.
 | `nt-cmt-layer`, `nt-cmt-icon` (`.open`), `nt-cmt-panel`, `nt-cmt-note`, `nt-cmt-label`, `nt-cmt-text`, `nt-cmt-dismiss` | The editor's notes (`notes/comments.rs`): an overlay in `.nt-page` beside `.nt-doc` (pointer-events off, back on for the icons and panels). The room an open note takes under its paragraph, and the busy look of a paragraph with a request out (`@keyframes nt-working`), are `<style>` rules generated per `data-pid`, not classes |
 | `chg-fix`, `chg-clear`, `chg-tighten`, `chg-polish`, `nt-kind`, `nt-change-menu`, `nt-change-head`, `nt-change-was` | The old tracked changes, drawn for a page that still holds one. The `chg-KIND` classes are stored in note bodies and read by the backend sanitiser (`edits::Kind::class`): never rename one. They set `--chg`; `.nt-doc span[data-was]` draws the tint and underline from it, `.nt-kind` is the chip. No yellow: `--gold` is the model's ink |
 | `nt-continue`, `nt-menu*`, `nt-chip*` | Continue button and the floating selection menu |
-| `nt-head-btn` | The editor head's "what am I describing?" button (the rating chip `nt-quality` was removed with ratings) |
 | `nt-row-chat`, `nt-row-btn` | The Notes list: the chat mark (on a note made from a conversation, and on a conversation's child row) and the second button on a row in the Chat tab. `notes.css` also lets `.rail-head` wrap. Removed with ratings and the head's two buttons: `nt-list-tools`, `rail-strong`, `nt-quality` |
-| `nt-sheet` (on `Sheet`), `nt-sheet-body`, `nt-sheet-foot`, `nt-sheet-note`, `nt-wait`, `nt-hint` | The small windows (Reading, Terms): content-height, not the fixed sheet height |
-| `nt-read*`, `nt-questions`, `nt-question*` | The Reading sheet (its model text is `--gold` too, as on the page). The Styles sheet's classes (`nt-styles-list`, `nt-style-*`, `nt-role`, `nt-italic`) and `nt-edit-*` were deleted with the Editor window |
+| `nt-sheet` (on `Sheet`), `nt-sheet-body`, `nt-sheet-foot`, `nt-sheet-note`, `nt-wait`, `nt-hint` | The small windows (Terms, History): content-height, not the fixed sheet height. Deleted: the Reading sheet's classes (`nt-read*`, `nt-questions`, `nt-question*`) and the editor head's `nt-head-btn` with the reading panel; the Styles sheet's classes (`nt-styles-list`, `nt-style-*`, `nt-role`, `nt-italic`) and `nt-edit-*` with the Editor window |
 | `nt-term*` | One proposal in the Terms sheet |
 | `nt-from-notes` | The "from notes" mark on a coined definition |
 | `nt-chat-line`, `nt-chat-chip`, `nt-chat-chip-text`, `nt-chat-chip-x` | The chip above the chat composer |
@@ -103,7 +101,7 @@ Markup that uses them: `ui/src/components/idea_tree.rs`, `main_idea.rs`, `deep.r
 
 | Classes | What they style |
 |---|---|
-| `hy-head`, `hy-head-gap`, `hy-switch` (`button.on`) | The head of the Ideas tab: the "By conversation / Hierarchy" switch and, in the hierarchy, the two action buttons |
+| `hy-head`, `hy-head-gap`, `hy-switch` (`button.on`) | The head of the Ideas tab: the "By note / Hierarchy" switch and, in the hierarchy, the two action buttons |
 | `hy-list`, `hy-row` (`.main`, `.picked`, `.hy-section`) | The rows. **A row is one height and never wraps**: `WindowedList` measures the first one and does arithmetic with it. The heading is set apart by a border, not a margin, for the same reason. Depth is the inline `--hy-depth` |
 | `hy-toggle`, `hy-check`, `hy-ring`, `hy-title` (`.muted`), `hy-star`, `hy-by` (`.you`), `hy-count`, `hy-also`, `hy-more`, `hy-none` | One row's parts. `hy-ring` is the gold ring that marks a main idea (also drawn on the map); `hy-star` is the gold star on a strongly rated idea; `hy-by` says who made a main idea; `hy-also` is "also under N". The chevron reuses `tree-toggle` and `tree-caret` from `styles.css` |
 | `hy-bar`, `hy-bar-count` | The bar that floats at the foot of the list while ideas are ticked (sticky inside the pane that scrolls) |

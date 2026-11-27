@@ -1734,24 +1734,6 @@ impl Shell {
         self.show_notes();
     }
 
-    /// Take the writer from their notes to the chat. A question they picked is
-    /// left in the box for them to send or change; it is never sent for them.
-    pub(super) fn talk_about_notes(&self, question: Option<String>) {
-        self.show_chat();
-        let Some(question) = question.filter(|q| !q.trim().is_empty()) else { return };
-        self.draft.update(|d| {
-            if d.trim().is_empty() {
-                *d = question;
-            } else {
-                d.push_str("\n\n");
-                d.push_str(&question);
-            }
-        });
-        // The chat may only now be on its way onto the screen.
-        let sh = *self;
-        crate::local::frame(move || sh.focus_input());
-    }
-
     pub(super) fn toggle_expand(&self, which: Side) {
         self.expanded.update(|e| *e = if *e == Some(which) { None } else { Some(which) });
     }
@@ -2895,7 +2877,7 @@ impl Shell {
                 self.reading_turn.set(None);
                 self.rail_version.update(|v| *v += 1);
             }
-            Err(e) => self.set_error(format!("Could not file this conversation: {e}")),
+            Err(e) => self.set_error(format!("Could not make a note of this conversation: {e}")),
         }
         self.ending.set(false);
         self.focus_input();

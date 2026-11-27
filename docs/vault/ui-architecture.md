@@ -97,7 +97,7 @@ Ported surfaces are listed in `ui/PORTING.md` and in [[ui-code-map]]. Reuse thes
 - `components/folders.rs` — folder picker and the folder-mismatch question.
 - `components/deep.rs` — a conversation file and an idea file.
 - `components/source.rs` — click-to-source: the conversation with the quote highlighted in place.
-- `components/notes.rs`, `notes_list.rs`, `note_reading.rs`, `coin_terms.rs` — the notebook; see below.
+- `components/notes.rs`, `notes_list.rs`, `coin_terms.rs` — the notebook; see below.
 - `components/idea_tree.rs`, `main_idea.rs` — the idea hierarchy; see "The idea hierarchy" below.
 
 ## Chat modes (the composer's pill)
@@ -145,11 +145,9 @@ Two places, not one: `Place::Notes` is the editor (`NoteEditor`) and `Place::Not
 note the editor shows; anything that lists notes sets it, and the editor sets it back to `None` when its note has
 gone. The Simple layout has no side panels, so its Notes tab is the `Notes` wrapper in `notes.rs`: the list
 (handed in as children) beside a `NoteEditor`. `Shell::show_notes()` brings the editor up in any layout;
-`Shell::show_note(id)` sets `open_note` and does that; `Shell::show_chat()` is its counterpart for the chat, and
-`Shell::talk_about_notes(question)` is "show the chat and leave this question in the composer draft" (it is never
-sent for the writer). Components outside `app/` never see `Shell`: it reaches them as callbacks built in
-`app/places.rs` (`note_callback`, and `on_open_note` on the list; `chat_callback` is there too, with no caller
-until something hosts the reading panel again).
+`Shell::show_note(id)` sets `open_note` and does that; `Shell::show_chat()` is its counterpart for the chat.
+Components outside `app/` never see `Shell`: it reaches them as callbacks built in `app/places.rs`
+(`note_callback`, and `on_open_note` on the list).
 
 A conversation that has finished has exactly one note (`source_session_id`), so the list shows one row per note,
 with the chat mark on the ones that came from a chat. The conversations that were had *about* a note are drawn
@@ -178,8 +176,8 @@ side is [[notes-subsystem]].
 | Merge changes, Accept changes, Revert to my version | `notes.rs`: the head's button (`merge_changes`, shown while `Ed::ai_spans > 0`) and the right-click menu on `span.ai` (`AiMenu`, `ContextMenu`; `revert_to_original` reads `Ed::originals`, loaded with `list_note_versions`) | `list_note_versions` |
 | The chat's Edit mode | `notes.rs` `instruct_note` / `apply_instructed`: for each paragraph with a change, keeps the original, then `put_in_ink` replaces the phrase with a `span.ai`, then keeps the paragraph as an `ai` version | `note_instruct`, `add_note_version` |
 | Tracked-change menu | `notes.rs` `ChangeMenu`, a `position: fixed` menu over a `span[data-was]` the pointer rests on (or that is clicked): Accept change (`accept_change`), Suggest other (`note_edit_other`, shares `Ed::busy`), Revert to original (`revert_change`). `Hovered` is its anchor; `change_turn` is the counter that lets a later hover or leave call off an earlier one | `note_edit_other` |
-| "What am I describing?": thesis, direction, questions | `note_reading.rs` `NoteReading`, kept but with **no host now**: the Notes list's "What is all this about?" button (and `newest_note_ids`) was removed, and the editor has no button for it. `on_chat` / `chat_callback` wait for the next host | `note_probe` |
-| Chatting about notes | "Answer in chat" and "Talk about it" call `set_chat_notes`, then `on_chat` (the shell's `talk_about_notes`). The chip above the composer, `app/chat.rs` `ChatNotes`, reads `chat_notes` on mount, on `CHAT_NOTES_CHANGED` and when `rail_version` moves (a conversation was filed) | `set_chat_notes`, `chat_notes` |
+| "What am I describing?": thesis, direction, questions | **None in the UI.** The reading panel (`NoteReading`, `note_reading.rs`), the Notes list's "What is all this about?" button, `Shell::talk_about_notes` and `places::chat_callback` were all removed, with the `Probe` type, the `note_probe` wrapper, the `notes_reading_*` strings and the `nt-read*` rules. The backend command `note_probe` and `notes/reading.rs` stay, with no caller | `note_probe` (no caller) |
+| Chatting about notes | The open note is attached by `Shell::follow_open_note`; notes can also be attached by hand through `set_chat_notes`. The chip above the composer, `app/chat.rs` `ChatNotes`, reads `chat_notes` on mount, on `CHAT_NOTES_CHANGED` and when `rail_version` moves (a conversation was filed) | `set_chat_notes`, `chat_notes` |
 | Ratings | **None in the UI.** The list's "Rate notes" button, the star, the rating sort and the editor head's chip were all removed; the backend commands `rate_note` / `rate_notes` and the `quality` fields stay ([[notes-subsystem]]). `STRONG_QUALITY`, `is_strong`, `quality_score` and `quality_tip` in `shared/notes.rs` remain, used by the ideas' ratings | `rate_note`, `rate_notes` (no caller) |
 | Coined terms | Definitions page: "Coin terms" opens `coin_terms.rs` `CoinTerms`. A kept term (`accept_term`) is a `Definition` with `origin == "coined"`; its row opens its first note | `coin_terms`, `accept_term` |
 
@@ -210,7 +208,7 @@ idea for the windows.
 
 | Where | What |
 |---|---|
-| `components/ideas.rs` | The view switch in the head (`IdeasView`, remembered in local storage under `ideas.view`): **By conversation** (the existing view, now skipping `kind == "main"`; it keeps its own `ViewSwitch` row) and **Hierarchy** (`IdeaTree`). Opening a file from either uses the same `panel` sheet |
+| `components/ideas.rs` | The view switch in the head (`IdeasView`, remembered in local storage under `ideas.view`): **By note** (the existing view, `IdeasView::ByConversation`, now skipping `kind == "main"`; it keeps its own `ViewSwitch` row) and **Hierarchy** (`IdeaTree`). Opening a file from either uses the same `panel` sheet |
 | `components/idea_tree.rs` | `IdeaTree`: nested collapsible rows in a `WindowedList` (fixed row height, so `.hy-row` must stay one line), a checkbox per row, a bottom bar for the selection ("Make a main idea…", "Suggest from these…", "Clear"), the head's "Suggest main ideas" and "Rate ideas", and the row menu (Detach from each parent, "Add under…", and for a main idea "Edit claim" and "Delete"). "Not yet gathered" is a folded heading over extracted ideas with no parent. `ViewSwitch` is drawn in the head of both views |
 | `components/main_idea.rs` | `GatherSheet` (the person writes title and claim; `madeBy` "person"), `SuggestSheet` (proposals shown as dashed cards, nothing stored until "Make main idea", then `madeBy` "model"), `IdeaPicker` (a filtered list, for "Add under…" and "Add spark…"), `EditClaimSheet`, and `attach` / `detach`. All take `depth` to stack over a file. None adds an Escape handler (they sit in `Sheet`) |
 | `components/deep.rs` | `IdeaFile` is a wrapper that opens other ideas in place (a trail, so Back walks the way you came before it closes). `IdeaFileBody` is the old extracted-idea page, untouched. A main idea is told apart by its file coming back with no evidence: only then is `list_ideas(None)` read, and if the idea is main, `MainIdeaFile` replaces the page (claim, made by, rating with reason, Sparks and Part of, each with Detach, "Add spark…", "Add under…", "Edit claim"). It follows `ideas:changed` |

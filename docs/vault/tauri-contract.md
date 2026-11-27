@@ -92,7 +92,7 @@ to look. Argument names are in the Rust signature in `commands.rs`.
   **The Editor menu:** `note_polish`, `add_note_version`, `list_note_versions`, `add_note_comment`,
   `list_note_comments`, `delete_note_comment`.
 - **Reading the notebook (the model reads notes, the person decides):** `note_probe`, `note_styles`,
-  `note_edits`, `note_simplify` (these three are no longer called by the UI), `note_instruct`, `note_edit_other`, `rate_note`, `rate_notes`, `coin_terms`, `accept_term`. **Chat grounded in notes:** `set_chat_notes`,
+  `note_edits`, `note_simplify` (these four are no longer called by the UI), `note_instruct`, `note_edit_other`, `rate_note`, `rate_notes`, `coin_terms`, `accept_term`. **Chat grounded in notes:** `set_chat_notes`,
   `chat_notes` ([[chat-pipeline]]), and `note_conversations` ([[note-conversations]]). Argument and return shapes below.
 - **Make, Ask, book, helper:** (the `ask_*` commands now serve the chat's Ask mode, `ui/src/components/ask_card.rs`; the
   Ask place is gone) `compose_load`, `compose_selectable`, `compose_select`, `compose_clear`,
@@ -126,7 +126,7 @@ be shown.
 | `add_note_comment` | `note_id`, `pid`, `text` (needs a word; cut to 1,000 characters) | the comment's id | none; not an edit of the note |
 | `list_note_comments` | `note_id` | `Vec<NoteComment { id, pid, text, created_at }>`, oldest first | none |
 | `delete_note_comment` | `id: i64` | `()` (one already gone is fine) | none |
-| `note_probe` | `note_ids: Vec<i64>` (1 to 12; more, or none that has text, is an error) | `Probe { thesis, conclusion, questions: [string] }` | none; not stored |
+| `note_probe` | `note_ids: Vec<i64>` (1 to 12; more, or none that has text, is an error) | `Probe { thesis, conclusion, questions: [string] }` | none; not stored; no UI wrapper or caller (the reading panel was removed) |
 | `note_styles` | `paragraphs: Vec<String>` (the plain text of the page's blocks in order; first 80 used) | `Vec<StyleHint { para: usize, block: "title"\|"heading"\|"quote"\|"text", italic: [string] }>`, in page order, possibly empty | none |
 | `note_edits` | `paragraphs: Vec<String>` (as for `note_styles`) | `Vec<EditHint { para: usize, kind: "fix"\|"clear"\|"tighten"\|"polish", was: string, now: string }>`, in page order, possibly empty; every `was` is in its paragraph word for word | none |
 | `note_simplify` | `para: usize` (the paragraph's place in the page), `paragraph: String` (its plain text; the model is shown this and nothing else) | `Vec<EditHint>`, every `kind` `"tighten"`, every `para` the one given, at most 6, in paragraph order, possibly empty (a paragraph under 8 words is not sent to the model); every `was` is in the paragraph word for word and every `now` is no longer than its `was` | none |

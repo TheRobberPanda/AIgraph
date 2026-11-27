@@ -23,8 +23,7 @@ Read the module's `//!` comment for why it is the way it is. Find a symbol with 
 
 - `app/shell.rs` — the window's state and loops. Was the top of `App.tsx`. `mode` (a `ChatMode`) is what the composer
   does; `auto_note` and `context*` are the open-note-as-context state. Where-you-are helpers sit together:
-  `show_notes`, `show_chat`, `show_note(id)` (open it in the editor and bring the editor up) and
-  `talk_about_notes(question)` (to the chat, the question left in the composer draft, never sent).
+  `show_notes`, `show_chat` and `show_note(id)` (open it in the editor and bring the editor up).
 - `app/chat.rs` — the conversation pane, the composer, the Notes list beside it. Was `chatPane`.
   `ChatNotes` is the chip above the composer naming the notes the chat is grounded in (`chat_notes`); it names the
   note attached for the person because it is open first, with a small "open note" label (`Shell::auto_note`).
@@ -37,9 +36,7 @@ Read the module's `//!` comment for why it is the way it is. Find a symbol with 
 - `app/overlays.rs` — everything that opens over the window.
 - `app/places.rs` — the places (`Place`: Notes, NoteList, Chat, Outputs, Map, Ideas, Definitions, Archive, Trash)
   and what each draws (the Map is `MapPlace`: the Map ideas strip, `MapStrip`, above the map); `note_list` wires the Notes
-  list to the shell; `chat_callback` / `note_callback` turn
-  `talk_about_notes` / `show_note` into the callbacks the components take (`chat_callback` has no caller now: the
-  list no longer hosts the reading panel; it is kept, `#[allow(dead_code)]`, for a host in the editor). Was the
+  list to the shell; `note_callback` turns `show_note` into the callback the components take.
   There is no Ask place: the slug `ask` parses as Chat (and `Tab::from_slug("ask")` as the Chat tab), `make` as
   Outputs, so an old layout or a saved address still opens something sensible. `Shell::follow_open_note`
   (in `shell.rs`) keeps the chat's attached notes following the open note, by `shared/chat_context.rs`.
@@ -82,8 +79,11 @@ Conversation and reading:
   "Notes waiting to be mapped"); the moment reading is agreed to. Set-aside archives the note. Was `Queue.tsx`.
 - `review.rs` — what the engine would not settle alone (Review). Was `Review.tsx`.
 - `resolve.rs` — settling a contradiction. Was `Resolve.tsx`.
-- `ideas.rs` — the ideas panel: By conversation (grouped by first conversation, subject filter, repeat nudges) or
-  Hierarchy, chosen by the switch in its head (`IdeasView`, remembered). The conversation view skips main ideas.
+- `ideas.rs` — the ideas panel: **By note** (grouped by the note's log that first said the idea, subject filter,
+  repeat nudges; `IdeasView::ByConversation`, i18n key `ideas_tree_by_conversation`, keep their old names) or
+  Hierarchy, chosen by the switch in its head (`IdeasView`, remembered). The by-note view skips main ideas. A group
+  that is a real conversation (ideas read before notes were mapped) still says "conversation": the wording is
+  chosen by `SessionSummary::is_note_log`.
 - `idea_tree.rs` — the Hierarchy view: `IdeaTree` (nested collapsible rows, selection bar, row menu), `ViewSwitch`,
   `IdeasView`. Rows are one height for `WindowedList`.
 - `main_idea.rs` — the windows that make or change a main idea: `GatherSheet`, `SuggestSheet`, `IdeaPicker`,
@@ -146,8 +146,6 @@ Making and asking:
     the stored body via `detached`) and `list_note_versions`; `restore` keeps what it replaces and what it puts in as
     `edited` rows, then replaces the paragraph with plain words (or appends a gone one) and saves, on the live editor
     or the stored body. Logic is in `shared/history.rs`.
-- `note_reading.rs` — `NoteReading`, the "Reading" sheet: what one or several notes seem to describe, and its questions.
-  Hosts say what "Add to page" and "Answer in chat" do (`on_insert`, `on_chat`).
 - `make.rs` — make something out of a folder: the composer behind the Outputs place's "Create new" book, with a Back
   control to the shelf and an optional output to ask again (Re-try). Was `Make.tsx`.
 - `outputs.rs` — one output's page (`OutputFile`) and the pieces the shelf and the composer share (`DocThumb`,
@@ -216,7 +214,8 @@ Data and logic, no drawing (except pure text helpers).
   `NOTES_CHANGED`, `NOTE_CHANGED`, `CHAT_NOTES_CHANGED` (the chat chip) and `OPEN_NOTE` (a panel asks the window
   to open a note). The map is made from notes: `NoteSummary.map_state`, `map_state_key` (the string key that says
   it, none for an empty note), and the wrappers `map_notes` / `map_note`. The model's help lives here too, as
-  types, wrappers and pure logic: `Probe`, `TermProposal` → `note_titles`, `set_chat_notes` / `chat_notes`.
+  types, wrappers and pure logic: `TermProposal` → `note_titles`, `set_chat_notes` / `chat_notes` (there is no
+  `Probe` or `note_probe` wrapper: nothing in the UI asks for a reading of the notes).
   `is_strong`, `quality_score` and `quality_tip` stay for the ideas' ratings (a note's rating has no UI: no
   `Metric::Quality`, no `rate_notes` wrapper). The Editor menu's commands are here too (`note_polish`, `add_note_version`, `list_note_versions`, `add_note_comment`,
   `list_note_comments`, `delete_note_comment`, with `Polished`, `NoteVersion`, `NoteComment`), `note_auto_title`,

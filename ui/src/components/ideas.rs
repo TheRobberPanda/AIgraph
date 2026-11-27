@@ -1,6 +1,7 @@
-//! The ideas panel: every idea, grouped under the conversation that first
-//! said it, with the subject filter, the repeat nudges and the two files that
-//! open over the list. Was `Ideas.tsx`.
+//! The ideas panel: every idea, grouped under the note that first said it (or,
+//! for an idea read before notes were mapped, the conversation), with the
+//! subject filter, the repeat nudges and the two files that open over the
+//! list. Was `Ideas.tsx`.
 //!
 //! A plain list where the graph will go, but a useful one: it shows the claim,
 //! the exact words it came from and the nudges, which is everything the graph
@@ -9,7 +10,7 @@
 //!
 //! A switch in the head swaps this list for the hierarchy (`idea_tree.rs`):
 //! main ideas with the ideas that sparked them nested beneath. This list only
-//! ever shows what was read out of a conversation, so it skips main ideas.
+//! ever shows what was read out of a note, so it skips main ideas.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
@@ -68,7 +69,7 @@ fn short_title(text: &str, max: usize) -> String {
 /// What a read in flight is doing, in words.
 fn phase_label(phase: &str) -> &'static str {
     match phase {
-        "asking" => "reading the conversation",
+        "asking" => "reading the note",
         "verifying" => "checking quotes against what was said",
         "retrying" => "some quotes didn’t match — asking again",
         _ => "saving",
@@ -100,26 +101,34 @@ fn earliest_session<'a>(evidence: impl Iterator<Item = &'a Evidence>) -> Option<
     evidence.min_by_key(|e| e.id).map(|e| e.session_id)
 }
 
-/// The name a conversation is listed under.
+/// The name a note or a conversation is listed under.
 fn label_of(session: &SessionSummary) -> String {
     if !session.title.is_empty() {
         session.title.clone()
     } else if !session.opening.is_empty() {
         session.opening.clone()
     } else {
-        format!("Conversation {}", session.id)
+        let what = if session.is_note_log() { "Note" } else { "Conversation" };
+        format!("{what} {}", session.id)
     }
 }
 
-/// The date, the turn count and how many ideas: what the head says on hover.
+/// The date, how much was read and how many ideas: what the head says on
+/// hover. A note's log holds one turn per paragraph mapped, so it counts
+/// paragraphs; a conversation counts turns.
 fn head_tip(session: &SessionSummary, ideas: usize) -> String {
     let when = if session.started_at.is_empty() {
         String::new()
     } else {
         format!("{} · ", long_date(&session.started_at))
     };
+    let unit = match (session.is_note_log(), session.turn_count) {
+        (true, 1) => "paragraph",
+        (true, _) => "paragraphs",
+        (false, _) => "turns",
+    };
     format!(
-        "{when}{} turns · {ideas} idea{}",
+        "{when}{} {unit} · {ideas} idea{}",
         session.turn_count,
         if ideas == 1 { "" } else { "s" },
     )
@@ -978,7 +987,7 @@ pub fn Ideas(
                     <div class="row filters">
                         <input
                             class="field filter-input"
-                            placeholder="Filter conversations"
+                            placeholder="Filter notes"
                             prop:value=move || query.get()
                             on:input=move |e| query.set(event_target_value(&e))
                         />
@@ -1483,5 +1492,29 @@ pub fn Ideas(
                     })
             }}
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(kind: &str, turns: i64) -> SessionSummary {
+        SessionSummary { id: 7, kind: kind.to_string(), turn_count: turns, ..Default::default() }
+    }
+
+    #[test]
+    fn a_notes_log_counts_paragraphs_and_a_conversation_counts_turns() {
+        assert_eq!(head_tip(&session("note", 3), 2), "3 paragraphs · 2 ideas");
+        assert_eq!(head_tip(&session("note", 1), 1), "1 paragraph · 1 idea");
+        assert_eq!(head_tip(&session("chat", 4), 1), "4 turns · 1 idea");
+    }
+
+    #[test]
+    fn an_unnamed_group_is_called_by_what_it_is() {
+        assert_eq!(label_of(&session("note", 1)), "Note 7");
+        assert_eq!(label_of(&session("chat", 1)), "Conversation 7");
+        let named = SessionSummary { title: "Rest".into(), ..session("note", 1) };
+        assert_eq!(label_of(&named), "Rest");
     }
 }

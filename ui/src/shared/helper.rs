@@ -1175,7 +1175,7 @@ pub fn describe_action(a: &HelperAction) -> String {
         "open_trash" => "Open the trash".into(),
         "open_folders" => "Open the folder window".into(),
         "file_conversation" => "Make a note of this conversation".into(),
-        "new_conversation" => "File this conversation and start a new one".into(),
+        "new_conversation" => "Make a note of this conversation and start a new one".into(),
         "write_draft" => format!("Put \"{}\" in the chat box", clip(&t("text"), 60)),
         "import_files" => "Import files…".into(),
         "import_folder" => "Import a folder…".into(),

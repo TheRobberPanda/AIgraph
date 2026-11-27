@@ -43,7 +43,6 @@ pub mod mic;
 pub mod mode_menu;
 pub mod models;
 pub mod no_ideas;
-pub mod note_reading;
 pub mod notes;
 pub mod notes_list;
 pub mod other_convs;

@@ -157,16 +157,6 @@ impl Place {
     }
 }
 
-/// What "answer in chat" does wherever it is offered: bring the chat up and
-/// leave the question in its box. No place offers it at the moment: the Notes
-/// list used to host the reading panel (`NoteReading`) and passed this to it,
-/// and the panel is kept for a host in the editor.
-#[allow(dead_code)]
-pub(super) fn chat_callback(sh: &Shell) -> Callback<Option<String>> {
-    let sh = sh.clone();
-    cb(move |question: Option<String>| sh.talk_about_notes(question))
-}
-
 /// What a note named in the Definitions page does: open it in the editor.
 pub(super) fn note_callback(sh: &Shell) -> Callback<i64> {
     let sh = sh.clone();

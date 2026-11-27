@@ -198,7 +198,7 @@ pub const MAP_FAMILY_REPULSIONS: [FamilyRepulsion; 4] = [
     FamilyRepulsion {
         value: "gentle",
         label: "Gentle",
-        blurb: "A slight push between conversations.",
+        blurb: "A slight push between notes.",
         charge: 2.0,
         link: 0.6,
     },
@@ -212,7 +212,7 @@ pub const MAP_FAMILY_REPULSIONS: [FamilyRepulsion; 4] = [
     FamilyRepulsion {
         value: "strong",
         label: "Strong",
-        blurb: "Other conversations stay well apart.",
+        blurb: "Other notes stay well apart.",
         charge: 8.0,
         link: 0.15,
     },
