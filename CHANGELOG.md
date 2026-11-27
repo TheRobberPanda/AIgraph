@@ -14,24 +14,35 @@ is what has landed on `main` since.
   one tab among the others. The model's words are marked and only ever inserted
   into a page, never written over yours, and every finished conversation
   becomes a note once and is not rewritten afterwards.
-- **The rest of the notebook.** "What am I describing?" reads your fragments
-  back and asks questions; the chat can be grounded in attached notes (off
-  unless you turn it on, never stored); notes and ideas can be rated; terms
-  coined from several notes are kept as definitions.
-- **The Editor.** Proposes changes to a page's words (correction, clarity,
-  concise, polish) as tracked changes you accept, replace or revert. A change
-  may not add a fact, name, number or claim, and every phrase it replaces must
-  be in the page word for word.
-- **Simplify.** A toolbar button beside the Editor that asks the model to say
-  the same thing in plainer, shorter words, one paragraph at a time: each
-  paragraph is its own model call, so the model never sees the rest of the page.
-  The proposals are concise changes, ticked and applied like the Editor's.
-- **Edit note.** A switch in the chat's composer turns the box from talking to
-  changing the note you have open: say what you want ("make this more formal",
-  "fix the second paragraph") and the model's changes go into the page as
-  tracked changes you accept or revert. What you type in this mode is never a
-  turn of the conversation. The "This conversation goes in" folder row moved to
-  the bottom of the Notes list.
+- **The rest of the notebook.** The chat can be grounded in notes (the note you
+  have open is attached automatically; never stored); terms coined from several
+  notes are kept as definitions. Ratings and "What am I describing?" no longer
+  have screens.
+- **The Editor is a menu.** An accent-coloured button in the note's toolbar opens
+  a checklist: punctuation, simplify wording, remove repetition, editor notes.
+  Rewrite sends one request per paragraph (three at a time) and the changes
+  appear in yellow as they arrive. Your original paragraph is saved before the AI
+  touches it. **Merge changes** (top of the note) or right-click > Accept changes
+  makes the yellow text yours; Editor notes appear as a speech bubble beside the
+  paragraph that opens under it. **History** keeps every stage of a paragraph
+  (yours, the AI's, your edits of it) and restores any of them. The old Editor and
+  Simplify windows are gone; the AI's text is yellow everywhere.
+- **Chat modes.** The composer's mode pill (Ask, Edit, Chat) replaces the Edit
+  note switch. Ask puts a question to your notes and shows the answer in a card
+  (not a turn); Edit changes the open note; Chat is the conversation. The Ask
+  place is gone, and conversations carry ask / edit / chat labels instead of tags.
+  An "Other conversations" menu sits under the chat.
+- **Outputs.** Make is now Outputs: a shelf of books, with "Create new" first.
+- **The Notes list.** Notes only: conversations about a note are child rows under
+  it, one filter bubble replaces the sort buttons, every row has the same
+  right-click menu (Rename first), "Not read yet", ratings and categories are gone,
+  and a note with no words is previewed by its conversation.
+- **Notes look after themselves.** Empty notes are deleted when the app closes;
+  an unnamed note is titled by the model after a quiet minute (Settings can turn
+  it off); the Read button became **Map ideas** in the Map place.
+- **The map is made from notes.** Mapping a note reads its words (through a hidden
+  source log per note); conversations are no longer read on their own. Each note
+  says how mapped out it is: mapped out, mostly, partly, slightly, or not.
 - **Main ideas.** A curated idea with no quote of its own, held over the ideas
   that sparked it. You make them, or the model proposes groupings and you
   accept. They are never merged, re-read or archived by the pipeline, and show
