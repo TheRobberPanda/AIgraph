@@ -82,6 +82,22 @@ pub(super) fn relayout(ed: Ed) {
     if ed.spots.try_get_untracked().as_ref() != Some(&spots) {
         let _ = ed.spots.try_set(spots);
     }
+    // The Continue button sits under a paragraph: when a note opens there it
+    // has to move down with the text, and nothing else tells it the page moved.
+    ed.reposition();
+}
+
+/// How far an open note reaches below its paragraph's own box, so that what is
+/// placed under the paragraph (the Continue button) clears the note.
+pub(super) fn room_below(ed: Ed, block: &web_sys::Element) -> f64 {
+    let Some(pid) = block.get_attribute(PID_ATTR) else { return 0.0 };
+    if !ed.open_notes.try_with_untracked(|o| o.contains(&pid)).unwrap_or(false) {
+        return 0.0;
+    }
+    ed.spots
+        .try_with_untracked(|all| all.iter().find(|s| s.pid == pid).map(|s| s.panel + PANEL_GAP))
+        .flatten()
+        .unwrap_or(0.0)
 }
 
 /// Read the page's notes in again, and place them.

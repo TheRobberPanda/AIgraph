@@ -670,6 +670,19 @@ impl Store {
         }
         let text = text.chars().take(MAX_COMMENT_CHARS).collect::<String>();
         self.require_note(note_id)?;
+        // The same remark on the same paragraph is one remark: running the Editor
+        // twice must not stack its own repeat.
+        let same: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM note_comments WHERE note_id = ?1 AND pid = ?2 AND text = ?3",
+                params![note_id, pid, text],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(id) = same {
+            return Ok(id);
+        }
         self.conn.execute(
             "INSERT INTO note_comments (note_id, pid, text, created_at) VALUES (?1, ?2, ?3, ?4)",
             params![note_id, pid, text, Utc::now().to_rfc3339()],
@@ -1526,6 +1539,18 @@ mod tests {
         store.delete_folder(b).unwrap();
         assert_eq!(store.get_note(in_a).unwrap().folder_id, ROOT_FOLDER);
         assert_eq!(store.get_note(in_b).unwrap().folder_id, ROOT_FOLDER);
+    }
+
+    #[test]
+    fn the_same_remark_on_the_same_paragraph_is_kept_once() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = store.create_note(None).unwrap().id;
+        let first = store.add_note_comment(id, "abcdef12", "This runs long.").unwrap();
+        let again = store.add_note_comment(id, "abcdef12", "This runs long.").unwrap();
+        assert_eq!(first, again);
+        store.add_note_comment(id, "abcdef12", "A different remark.").unwrap();
+        store.add_note_comment(id, "abcdef34", "This runs long.").unwrap();
+        assert_eq!(store.list_note_comments(id).unwrap().len(), 3);
     }
 
     // -- a note with no words is previewed by a conversation about it --------

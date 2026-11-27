@@ -536,7 +536,8 @@ impl Ed {
         } else {
             active_block(&doc, hover).map(|block| {
                 let (b, p) = (block.get_bounding_client_rect(), page.get_bounding_client_rect());
-                (block, (b.left() - p.left(), b.bottom() - p.top()))
+                let room = comments::room_below(self, &block);
+                (block, (b.left() - p.left(), b.bottom() - p.top() + room))
             })
         };
         match spot {
