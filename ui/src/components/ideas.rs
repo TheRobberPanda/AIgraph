@@ -31,15 +31,17 @@ use crate::icons::{IconArchive, IconPlus, IconRewind, IconTrash};
 use crate::local::now_ms;
 use crate::on_bus;
 use crate::shared::chat::{
-    delete_session, list_sessions, rename_session, set_session_archived, SessionSummary,
+    delete_session, list_all_sessions, rename_session, set_session_archived, SessionSummary,
 };
 use crate::shared::folders::{Folder, ROOT_FOLDER};
+use crate::shared::i18n::t;
 use crate::shared::ideas::{
     extraction_progress, keep_progress, list_ideas, on_ideas_changed, reextract_session, Evidence,
     ExtractionProgress, Idea, EXTRACTION_PROGRESS,
 };
 use crate::shared::imports::is_import_conversation;
 use crate::shared::labels::label_color;
+use crate::shared::notes::OPEN_NOTE;
 use crate::shared::similarity::{
     dismissed_repeats, later_repeats, repeated_among, REPEATS_CHANGED,
 };
@@ -123,13 +125,36 @@ fn head_tip(session: &SessionSummary, ideas: usize) -> String {
     )
 }
 
-/// Reading the conversation again, for ideas.
+/// Reading a note's words again, for ideas. Only a note's log is read: a
+/// conversation reaches the map through the note it became.
 fn reread(id: i64, reload: Callback<()>) {
     leptos::task::spawn_local(async move {
         if reextract_session(id).await.is_ok() {
             reload.run(());
         }
     });
+}
+
+/// What a group with no ideas under it says. A note that has not been read
+/// waits for the read, and offers it; one that has been says nothing came of
+/// it. A conversation is never read on its own, so one with nothing under it
+/// says where its ideas would come from.
+fn nothing_under(session: &SessionSummary, reload: Callback<()>) -> AnyView {
+    let sid = session.id;
+    let unread = session.digested_turns < session.turn_count || session.extract_state != "done";
+    if !unread {
+        "No ideas came out of it.".into_any()
+    } else if session.is_note_log() {
+        view! {
+            "Not read yet."
+            <button class="btn" on:click=move |_| reread(sid, reload)>
+                "Digest now"
+            </button>
+        }
+        .into_any()
+    } else {
+        "Not on the map: a conversation is mapped through its note.".into_any()
+    }
 }
 
 /// One group: a conversation and the ideas filed under it.
@@ -304,8 +329,7 @@ fn CurrentGroup(
     let label = label_of(&session);
     let tip = head_tip(&session, count);
     let modes = session.modes.clone();
-    let needs_digest =
-        session.digested_turns < session.turn_count || session.extract_state != "done";
+    let empty_line = nothing_under(&session, reload);
     // Held rather than captured: the right-click handler owns it for longer
     // than the row is being built.
     let for_menu = StoredValue::new(session.clone());
@@ -348,24 +372,7 @@ fn CurrentGroup(
                         })
                 }}
             </div>
-            {(count == 0)
-                .then(|| {
-                    view! {
-                        <div class="tree-undigested">
-                            {if needs_digest {
-                                view! {
-                                    "Not digested yet."
-                                    <button class="btn" on:click=move |_| reread(sid, reload)>
-                                        "Digest now"
-                                    </button>
-                                }
-                                    .into_any()
-                            } else {
-                                "No ideas came out of it.".into_any()
-                            }}
-                        </div>
-                    }
-                })}
+            {(count == 0).then(|| view! { <div class="tree-undigested">{empty_line}</div> })}
             {(count > 0)
                 .then(|| {
                     view! {
@@ -403,8 +410,6 @@ fn GroupRow(
     let label = label_of(&session);
     let tip = head_tip(&session, count);
     let modes = session.modes.clone();
-    let needs_digest =
-        session.digested_turns < session.turn_count || session.extract_state != "done";
     let for_menu = StoredValue::new(session.clone());
     let collapsed = Signal::derive(move || !opened.with(|o| o.contains(&sid)));
     let is_renaming =
@@ -529,17 +534,7 @@ fn GroupRow(
 
             <Show when=move || !collapsed.get() && count == 0>
                 <div class="tree-undigested">
-                    {if needs_digest {
-                        view! {
-                            "Not digested yet."
-                            <button class="btn" on:click=move |_| reread(sid, reload)>
-                                "Digest now"
-                            </button>
-                        }
-                            .into_any()
-                    } else {
-                        "No ideas came out of it.".into_any()
-                    }}
+                    {move || nothing_under(&for_menu.get_value(), reload)}
                 </div>
             </Show>
             <Show when=move || !collapsed.get()>
@@ -601,7 +596,9 @@ pub fn Ideas(
             if let Ok(list) = list_ideas(at).await {
                 let _ = ideas.try_set(list);
             }
-            if let Ok(list) = list_sessions(at).await {
+            // Conversations and the notes' source sessions: an idea read from a
+            // note is filed under it, titled by the note.
+            if let Ok(list) = list_all_sessions(at).await {
                 let _ = sessions.try_set(list);
             }
         });
@@ -722,7 +719,12 @@ pub fn Ideas(
     on_bus!(REPEATS_CHANGED, move |()| {
         let _ = dismissed.try_set(dismissed_repeats());
     });
-    let session_repeats = Memo::new(move |_| later_repeats(&sessions.get(), &dismissed.get()));
+    // Between conversations: a note's log repeats its note, not the person.
+    let session_repeats = Memo::new(move |_| {
+        let talked: Vec<SessionSummary> =
+            sessions.with(|all| all.iter().filter(|s| !s.is_note_log()).cloned().collect());
+        later_repeats(&talked, &dismissed.get())
+    });
 
     // Group ideas under the conversation that first produced them.
     //
@@ -764,6 +766,9 @@ pub fn Ideas(
             .iter()
             .filter(|s| {
                 s.archived == archived_view
+                    // A note's log is archived with its note, and comes back
+                    // with it: it is not a conversation to list in the archive.
+                    && !(archived_view && s.is_note_log())
                     && (q.is_empty()
                         || s.title.to_lowercase().contains(&q)
                         || s.opening.to_lowercase().contains(&q))
@@ -814,8 +819,13 @@ pub fn Ideas(
         // current view only — the archive is the conversations themselves, so
         // there they are already listed — and only ones the filter keeps, so
         // the drawer narrows with the list above it.
-        let mut empty: Vec<SessionSummary> =
-            visible.iter().filter(|s| !by_session.contains_key(&s.id)).cloned().collect();
+        // Conversations only: a note with nothing read from it yet is waiting
+        // to be mapped, not a conversation that came to nothing.
+        let mut empty: Vec<SessionSummary> = visible
+            .iter()
+            .filter(|s| !s.is_note_log() && !by_session.contains_key(&s.id))
+            .cloned()
+            .collect();
 
         // The conversation in the chat goes first, listed even before anything
         // has been read out of it.
@@ -1207,13 +1217,6 @@ pub fn Ideas(
                                                                     </span>
                                                                 </button>
                                                                 <span class="chat-actions">
-                                                                    <button
-                                                                        class="icon-btn"
-                                                                        data-tip="Re-read this conversation for ideas"
-                                                                        on:click=move |_| reread(sid, reload)
-                                                                    >
-                                                                        <IconRewind />
-                                                                    </button>
                                                                     <ArmedButton
                                                                         tip=if archived { "Unarchive" } else { "Archive" }
                                                                         once=archived
@@ -1308,7 +1311,27 @@ pub fn Ideas(
                                 let archived = session.archived;
                                 let known_title = session.title.clone();
                                 let known_opening = session.opening.clone();
-                                let items = vec![
+                                // A note's log is not a conversation: it is
+                                // named, filed and set aside through the note.
+                                // What it has is the note, and a read.
+                                let items = if session.is_note_log() {
+                                    let mut log = Vec::new();
+                                    if let Some(note) = session.note_id {
+                                        log.push(MenuItem::new(
+                                            t("note_open_source"),
+                                            Callback::new(move |()| OPEN_NOTE.with(|b| b.emit(note))),
+                                        ));
+                                    }
+                                    log.push(
+                                        MenuItem::new(
+                                            "Re-read for ideas",
+                                            Callback::new(move |()| reread(sid, reload)),
+                                        )
+                                        .icon(|| view! { <IconRewind /> }),
+                                    );
+                                    log
+                                } else {
+                                    vec![
                                     MenuItem::new(
                                         "Rename",
                                         Callback::new(move |()| {
@@ -1344,11 +1367,6 @@ pub fn Ideas(
                                         Callback::new(move |()| moving.set(Some(sid))),
                                     ),
                                     MenuItem::new(
-                                        "Re-read for ideas",
-                                        Callback::new(move |()| reread(sid, reload)),
-                                    )
-                                        .icon(|| view! { <IconRewind /> }),
-                                    MenuItem::new(
                                         "Delete",
                                         Callback::new(move |()| {
                                             leptos::task::spawn_local(async move {
@@ -1360,7 +1378,8 @@ pub fn Ideas(
                                     )
                                         .danger()
                                         .confirm("Yes, delete it"),
-                                ];
+                                    ]
+                                };
                                 view! {
                                     <ContextMenu
                                         over=box_

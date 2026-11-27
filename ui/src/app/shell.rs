@@ -56,7 +56,7 @@ use crate::shared::ideas::{
     EXTRACTION_PROGRESS,
 };
 use crate::shared::imports::{import_conversation, is_import_conversation};
-use crate::shared::notes::{chat_notes, set_chat_notes, CHAT_NOTES_CHANGED};
+use crate::shared::notes::{chat_notes, map_notes, set_chat_notes, CHAT_NOTES_CHANGED};
 use crate::shared::notice::{
     enable_reasoning_for, notify, warn, CONTENT_REFUSED, REASONING_TURNED_ON,
 };
@@ -752,7 +752,18 @@ impl Shell {
             local_model,
             pending_read,
             digest_running,
-            open_queue: Callback::new(move |()| show_queue.set(true)),
+            // The map is made from notes, so what waits to be read is the notes'
+            // words not yet mapped. Opening the page is the person asking to map
+            // and read, so the folder's notes are mapped first (no model is
+            // called: that is the read this page then confirms) and the page
+            // lists what that put on the list.
+            open_queue: Callback::new(move |()| {
+                let folder = folder_id.get_untracked();
+                leptos::task::spawn_local(async move {
+                    let _ = map_notes(Some(folder)).await;
+                    let _ = show_queue.try_set(true);
+                });
+            }),
             // The recall hover card, deep inside a reply, links to the
             // conversation its quote came from.
             open_conversation: Callback::new(move |(id, quote): (i64, String)| {
@@ -1272,6 +1283,9 @@ impl Shell {
         on_bus!(crate::components::markdown::OPEN_CONVERSATION, move |(id, flash): (i64, Option<i64>)| {
             deep.set(Some(Deep::Conversation { id, flash, quote: None }));
         });
+        // The log of what was mapped of a note says "Open the note".
+        let sh = self.clone();
+        on_bus!(crate::shared::notes::OPEN_NOTE, move |id: i64| sh.show_note(id));
         let layout = self.layout;
         Effect::new(move |_| {
             if let Some(root) = document().document_element() {

@@ -489,7 +489,7 @@ struct Row {
 /// The archive's sections: (kind, heading, what putting it back does — ideas
 /// cannot be put back).
 const ARCHIVE_KINDS: [(&str, &str, Option<&str>); 4] = [
-    ("session", "Conversations", Some("Put it back in the waiting list")),
+    ("session", "Conversations", Some("Put it back with the other conversations")),
     ("idea", "Ideas", None),
     ("output", "Outputs", Some("Put it back with the other outputs")),
     ("definition", "Terms", Some("Put it back in the definitions")),

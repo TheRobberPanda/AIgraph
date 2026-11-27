@@ -2091,13 +2091,30 @@ pub async fn session_idle(state: State<'_, AppState>) -> Result<bool, String> {
     Ok(is_session_idle(&state).await)
 }
 
+/// The person's conversations. `kinds` is `"chat"` (the default), `"note"` (the
+/// source sessions of notes: what waits to be read) or `"all"` (the places that
+/// name where an idea came from, which may be either). A note's source session
+/// is a log of what was mapped of it, never a conversation, so only a caller that
+/// asks for it gets it.
 #[tauri::command]
 pub async fn list_sessions(
     state: State<'_, AppState>,
     folder: Option<i64>,
+    kinds: Option<String>,
 ) -> Result<Vec<SessionSummary>, String> {
+    let kinds = match kinds.as_deref() {
+        None | Some("chat") => crate::store::Kinds::Chats,
+        Some("note") => crate::store::Kinds::Notes,
+        Some("all") => crate::store::Kinds::All,
+        Some(other) => return Err(format!("{other:?} is not a kind of session")),
+    };
     // Every one: a cap here hid conversations past the hundredth from the rail.
-    state.store.lock().await.list_sessions(i64::MAX, folder).map_err(|e| e.to_string())
+    state
+        .store
+        .lock()
+        .await
+        .list_sessions_of(i64::MAX, folder, kinds)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -2488,6 +2505,7 @@ pub async fn extract_session(
     *state.stop_drain.lock().await = false;
     let n = extract_session_inner(&app, &state, session_id).await?;
     let _ = app.emit("ideas:changed", ());
+    let _ = app.emit("notes:changed", ());
     Ok(n)
 }
 
@@ -2548,7 +2566,8 @@ pub fn wire_log() -> crate::llm::wire::Snapshot {
     crate::llm::wire::snapshot()
 }
 
-/// The conversations waiting to be read, in the order they will be.
+/// The notes waiting to be read (each as its source session, titled by the
+/// note), in the order they will be.
 ///
 /// The queue is invisible otherwise: the count in the corner says how many are
 /// waiting and nothing says *which*, so the only way to stop one being read is
@@ -2561,7 +2580,7 @@ pub async fn pending_sessions(
     let ids = store.pending_extraction().map_err(|e| e.to_string())?;
     // Indexed once instead of a linear search through the whole list per pending id.
     let mut by_id: std::collections::HashMap<i64, crate::store::SessionSummary> = store
-        .list_sessions(i64::MAX, None)
+        .list_sessions_of(i64::MAX, None, crate::store::Kinds::Notes)
         .map_err(|e| e.to_string())?
         .into_iter()
         .map(|s| (s.id, s))
@@ -2573,8 +2592,9 @@ pub async fn pending_sessions(
 ///
 /// Archiving is how a conversation is kept but not digested — the alternative
 /// to deleting something whose ideas have not been made yet. They are shown
-/// under Archived on the waiting-to-be-read page, and putting one back returns
-/// it to the queue.
+/// under Archived, and putting one back returns it to the list. Conversations
+/// only: a note set aside is in the Notes list's set-aside view, and its hidden
+/// source session is not a conversation to file.
 #[tauri::command]
 pub async fn archived_sessions(
     state: State<'_, AppState>,
@@ -2607,18 +2627,7 @@ pub async fn drain_pending_in(app: &tauri::AppHandle, state: &AppState, folder: 
     // Serialized: one extraction at a time, whoever asked for it.
     let _guard = state.drain_lock.lock().await;
 
-    let pending = {
-        let store = state.store.lock().await;
-        store.pending_extraction().and_then(|ids| match folder {
-            None => Ok(ids),
-            Some(f) => {
-                // A set, so each pending id is one lookup rather than a scan.
-                let here: std::collections::HashSet<i64> =
-                    store.list_sessions(i64::MAX, Some(f))?.into_iter().map(|s| s.id).collect();
-                Ok(ids.into_iter().filter(|id| here.contains(id)).collect())
-            }
-        })
-    };
+    let pending = state.store.lock().await.pending_extraction_in(folder);
     let pending = match pending {
         Ok(p) => p,
         Err(e) => {
@@ -2704,6 +2713,8 @@ pub async fn drain_pending_in(app: &tauri::AppHandle, state: &AppState, folder: 
         let _ = app.emit("extraction:progress", snapshot);
     }
     let _ = app.emit("ideas:changed", ());
+    // Each note's idea count and state have moved with the read.
+    let _ = app.emit("notes:changed", ());
     release_model_if_asked(state).await;
 
     // The drain changed what is in the pool. Re-check the ideas it touched
@@ -3872,7 +3883,15 @@ pub async fn reextract_session(
     state: State<'_, AppState>,
     session_id: i64,
 ) -> Result<(), String> {
-    state.store.lock().await.queue_reread_one(session_id).map_err(|e| e.to_string())?;
+    let store = state.store.lock().await;
+    // A conversation is not read on its own, so queueing one would leave it
+    // flagged for a read that never comes. Say so; the note it became is mapped.
+    if store.session_kind(session_id).map_err(|e| e.to_string())?.as_deref() == Some("chat") {
+        return Err(
+            "Conversations are read through their notes now. Open the note and map it.".into(),
+        );
+    }
+    store.queue_reread_one(session_id).map_err(|e| e.to_string())?;
     let _ = app.emit("ideas:changed", ());
     Ok(())
 }
@@ -7658,6 +7677,40 @@ pub async fn delete_note(
     let _ = app.emit("notes:changed", ());
     let _ = app.emit("ideas:changed", ());
     Ok(())
+}
+
+/// Put the words of every note in a folder (every folder for none) that are not
+/// yet on the map on the list to be read, and say how many notes now wait.
+///
+/// The map is made from notes, not from conversations. Mapping appends each
+/// note's unmapped paragraphs to the note's hidden source session and leaves it
+/// `pending`; it calls no model, and nothing is read until the person starts the
+/// read (`extract_now`, which the Map ideas button does next). A note set aside
+/// is left out.
+#[tauri::command]
+pub async fn map_notes(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    folder: Option<i64>,
+) -> Result<usize, String> {
+    let waiting = state.store.lock().await.map_notes(folder).map_err(|e| e.to_string())?;
+    // Each note's wording ("mapped out") has moved, and the queue has grown.
+    let _ = app.emit("notes:changed", ());
+    let _ = app.emit("ideas:changed", ());
+    Ok(waiting)
+}
+
+/// [`map_notes`] for one note: how many of its paragraphs were put on the list.
+#[tauri::command]
+pub async fn map_note(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    note_id: i64,
+) -> Result<usize, String> {
+    let appended = state.store.lock().await.map_note(note_id).map_err(|e| e.to_string())?;
+    let _ = app.emit("notes:changed", ());
+    let _ = app.emit("ideas:changed", ());
+    Ok(appended)
 }
 
 /// Make a note of every finished conversation that has none, and say how many.

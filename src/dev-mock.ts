@@ -30,11 +30,17 @@ const session = (id: number, title: string, over: Args = {}) => ({
   reread_queued: false,
   digested_turns: 4,
   text_chars: 900,
+  kind: "chat",
+  note_id: null as number | null,
   ...over,
 });
 
 // The conversations the Notes list joins to its notes (`source_session_id`).
 const sessions = [session(9, "On rest"), session(10, "Habits", { idea_count: 0 })];
+
+// A mapped note has a hidden source session, titled by the note. It is listed
+// only when asked for (`kinds: "note" | "all"`), never as a conversation.
+const noteLogs = [session(30, "Reading list", { kind: "note", note_id: 3, turn_count: 2, idea_count: 1 })];
 
 const state = {
   folders: [
@@ -51,10 +57,11 @@ const state = {
     { id: 2, term: "Freedom", definition: "Choosing your own constraints.", quote: "freedom is choosing your own constraints", session_id: 9, started_at: iso(6), session_title: "On rest", origin: "said", note_ids: [] as number[] },
     { id: 3, term: "discipline", definition: "A habit that survives a bad mood.", quote: "a habit that survives a bad mood", session_id: 10, started_at: iso(2), session_title: "Habits", origin: "said", note_ids: [] as number[] },
   ],
+  // What waits to be read: notes' source sessions, titled by the note.
   pending: [
-    session(20, "", { extract_state: "pending", idea_count: 0 }),
-    session(21, "Why I stopped planning", { extract_state: "pending", idea_count: 0 }),
-    session(22, "Read me again", { reread_queued: true }),
+    session(20, "", { kind: "note", note_id: 1, extract_state: "pending", idea_count: 0 }),
+    session(21, "Why I stopped planning", { kind: "note", note_id: 5, extract_state: "pending", idea_count: 0 }),
+    session(22, "Read me again", { kind: "note", note_id: 6, reread_queued: true }),
   ],
   review: [
     { id: 1, idea_a: 5, idea_b: 6, claim_a: "Rest is part of the work.", claim_b: "Resting is a kind of working.", title_a: "Rest is work", title_b: "", kind: "duplicate", confidence: 0.82, reason: "Both say rest belongs to work.", merged_claim: null, votes: JSON.stringify([{ judge: "llm", verdict: "duplicate", confidence: 0.8 }, { judge: "nli", verdict: "entails", confidence: 0 }]), created_at: iso(1) },
@@ -147,6 +154,13 @@ const comments: { id: number; note_id: number; pid: string; text: string; create
 let chatNotes: number[] = [];
 
 const plainText = (html: string) => new DOMParser().parseFromString(html.replace(/<\/(p|h[1-3]|blockquote)>/g, " "), "text/html").body.textContent ?? "";
+// How much of each note is on the map. A note with words and no entry here has
+// not been mapped; one with none of the person's words has no label.
+const mapped: Record<number, string> = { 2: "mapped", 4: "partly" };
+const mapState = (n: MockNote) => {
+  const words = plainText(n.body).trim();
+  return words ? (mapped[n.id] ?? "none") : "empty";
+};
 const noteSummary = (n: MockNote) => {
   const text = plainText(n.body).replace(/\s+/g, " ").trim();
   return {
@@ -160,6 +174,7 @@ const noteSummary = (n: MockNote) => {
     words: text ? text.split(" ").length : 0,
     archived: n.archived,
     updated_at: n.updated_at,
+    map_state: mapState(n),
   };
 };
 const findNote = (id: unknown) => {
@@ -452,8 +467,10 @@ const handlers: Record<string, (a: Args) => unknown> = {
   conversation_view: (a) => ({
     session_id: a.sessionId,
     started_at: iso(5),
-    title: "On rest",
-    model: "local/model",
+    title: a.sessionId === 30 ? "Reading list" : "On rest",
+    model: a.sessionId === 30 ? "note/3" : "local/model",
+    kind: a.sessionId === 30 ? "note" : "chat",
+    note_id: a.sessionId === 30 ? 3 : null,
     turns,
     contradictions: [{ relation_id: 1, idea_id: 5, idea_claim: "Rest is part of the work.", idea_title: "Rest is work", other_id: 7, other_claim: "Only output counts.", other_title: "Output only", reasoning: "One counts rest, the other excludes it.", resolved: false, resolution: null }],
     walkbacks: [],
@@ -549,7 +566,26 @@ const handlers: Record<string, (a: Args) => unknown> = {
     emit("ideas:changed");
     return null;
   },
-  list_sessions: (a) => sessions.filter((s) => a.folder == null || s.folder_id === a.folder),
+  // Conversations unless asked otherwise: a note's source session is not one.
+  list_sessions: (a) =>
+    (a.kinds === "all" ? [...sessions, ...noteLogs] : a.kinds === "note" ? noteLogs : sessions).filter(
+      (s) => a.folder == null || s.folder_id === a.folder,
+    ),
+  // Put the words of the notes that are not on the map on the list to be read.
+  map_notes: (a) => {
+    for (const n of notes) {
+      if (!n.archived && (a.folder == null || n.folder_id === a.folder) && mapState(n) !== "empty") mapped[n.id] = "mapped";
+    }
+    emit("notes:changed");
+    return state.pending.length;
+  },
+  map_note: (a) => {
+    const n = findNote(a.noteId);
+    const todo = mapState(n) !== "empty" && mapState(n) !== "mapped";
+    if (todo) mapped[n.id] = "mapped";
+    emit("notes:changed");
+    return todo ? 1 : 0;
+  },
   explain_contradiction: () => "One says rest counts as work; the other says only what is produced counts.",
   deepen_contradiction: () => "A longer account: the two disagree about what is measured.",
   helper_suggest: () => "Rest counts when it serves the output.",
@@ -606,7 +642,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
       .filter((n) => n.archived === Boolean(a.archived) && (a.folder == null || n.folder_id === a.folder))
       .sort((x, y) => y.updated_at.localeCompare(x.updated_at))
       .map(noteSummary),
-  get_note: (a) => ({ ...findNote(a.noteId) }),
+  get_note: (a) => ({ ...findNote(a.noteId), map_state: mapState(findNote(a.noteId)) }),
   create_note: (a) => {
     const n = mockNote(nextNote++, "", "", { folder_id: typeof a.folder === "number" ? a.folder : 1, updated_at: iso(0) });
     notes.push(n);
@@ -625,6 +661,8 @@ const handlers: Record<string, (a: Args) => unknown> = {
     n.archived = Boolean(a.archived);
     const s = sessions.find((s) => s.id === n.source_session_id);
     if (s) s.archived = n.archived;
+    // Its hidden log leaves the queue with it.
+    if (n.archived) state.pending = state.pending.filter((p) => p.note_id !== n.id);
     emit("notes:changed");
   },
   rename_note: (a) => {

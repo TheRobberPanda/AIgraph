@@ -6,8 +6,11 @@
 //! JSON-RPC over stdin/stdout. No window opens and no model is loaded. It opens
 //! the same SQLite file the app does; WAL lets both be open at once.
 //!
-//! Anything an agent adds is filed the way an import is — waiting to be read,
-//! never digested on its own. What becomes an idea is still the person's call.
+//! Anything an agent adds is filed the way an import is, as a conversation, which
+//! the app makes into a note the next time it runs. The map is made from notes, and
+//! a note is mapped only when the person asks, so nothing is digested on its own.
+//! What becomes an idea is still the person's call. (`list_conversations` lists
+//! conversations only; a note's hidden source session is not one.)
 
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -157,7 +160,7 @@ fn tools() -> Value {
         },
         {
             "name": "add_note",
-            "description": "File the user's own words as a new conversation. It waits in AIgraph until the user has it read into ideas. Only pass text the user wrote or dictated — ideas are attributed to them.",
+            "description": "File the user's own words in AIgraph, where they become a note. The note waits until the user maps it into ideas. Only pass text the user wrote or dictated — ideas are attributed to them.",
             "inputSchema": { "type": "object", "properties": {
                 "text": { "type": "string" },
                 "source": { "type": "string", "description": "Where it came from, e.g. the agent's name" }
@@ -173,7 +176,7 @@ fn tools() -> Value {
         },
         {
             "name": "import_conversation",
-            "description": "File a whole chat transcript (turns labelled like 'User:' / 'Assistant:') as a conversation waiting to be read.",
+            "description": "File a whole chat transcript (turns labelled like 'User:' / 'Assistant:') as a conversation. It becomes a note, which waits until the user maps it into ideas.",
             "inputSchema": { "type": "object", "properties": {
                 "transcript": { "type": "string" },
                 "source": { "type": "string" }
@@ -286,7 +289,7 @@ fn call(store: &mut Store, dir: &Path, name: &str, args: &Value) -> Result<Value
             let sid = store
                 .archive_session(&rendered, &source("note"), chrono::Utc::now(), Some(md_dir))
                 .map_err(s)?;
-            json!({ "conversation_id": sid, "status": "waiting to be read in AIgraph" })
+            json!({ "conversation_id": sid, "status": "filed in AIgraph; it becomes a note and waits to be mapped" })
         }
         "import_conversation" => {
             let parsed = crate::session::import::parse(args["transcript"].as_str().unwrap_or(""));
@@ -299,7 +302,7 @@ fn call(store: &mut Store, dir: &Path, name: &str, args: &Value) -> Result<Value
             let sid = store
                 .archive_session(&rendered, &source("imported"), chrono::Utc::now(), Some(md_dir))
                 .map_err(s)?;
-            json!({ "conversation_id": sid, "turns": parsed.turns.len(), "status": "waiting to be read in AIgraph" })
+            json!({ "conversation_id": sid, "turns": parsed.turns.len(), "status": "filed in AIgraph; it becomes a note and waits to be mapped" })
         }
         "use_as_model" => {
             let kind = match args["agent"].as_str().unwrap_or("") {

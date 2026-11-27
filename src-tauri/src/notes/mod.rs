@@ -31,6 +31,8 @@
 //! [`reading`] (what the notes seem to be about), [`styles`] (a look for a
 //! page), [`edits`] (changes to a page's words, to make it fit to publish),
 //! [`polish`] (one paragraph rewritten or commented on, for the Editor menu),
+//! [`mapping`] (what of a page has been put on the map: the idea map is made from
+//! notes, and this says which paragraphs of one have been read),
 //! [`rating`] (how good a note is), [`terms`] (names for recurring ideas) and
 //! [`title`] (a name for a note that has none).
 //! [`text`] is what they share. None of them stores anything or writes into a
@@ -40,6 +42,7 @@
 //! words, so that the store can keep each stage of them.
 
 pub mod edits;
+pub mod mapping;
 pub mod polish;
 pub mod rating;
 pub mod reading;

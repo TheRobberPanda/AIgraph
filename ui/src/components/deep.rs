@@ -18,7 +18,7 @@ use crate::format::{date_time, plain_date};
 use crate::icons::IconChevron;
 use crate::on_bus;
 use crate::shared::categories::{category_of, CATEGORIES_CHANGED};
-use crate::shared::chat::list_sessions;
+use crate::shared::chat::list_all_sessions;
 use crate::shared::hierarchy::{is_strong, parent_choices, refs_for, spark_choices, Forest, IdeaRef};
 use crate::shared::ideas::{
     extract_session, extraction_progress, list_ideas, on_ideas_changed, rate_idea, unresolve_relation,
@@ -27,7 +27,7 @@ use crate::shared::ideas::{
 use crate::shared::imports::is_import_conversation;
 use crate::shared::i18n::t;
 use crate::shared::labels::label_color;
-use crate::shared::notes::{quality_score, quality_tip};
+use crate::shared::notes::{quality_score, quality_tip, OPEN_NOTE};
 use crate::shared::notice::warn;
 use crate::shared::recall::recall_sentences;
 use crate::shared::similarity::{mark_words, repeated_sentences};
@@ -807,6 +807,23 @@ pub fn ConversationFile(
                         })
                     })
                 }}
+                // The log of what was mapped of a note reads as a transcript, as
+                // it is. The words themselves are in the note, so it says so.
+                {move || {
+                    view_.with(|v| {
+                        let v = v.as_ref()?;
+                        let id = v.note_id.filter(|_| v.kind == "note")?;
+                        Some(view! {
+                            <button
+                                class="btn open-note"
+                                data-tip=t("note_source_tip")
+                                on:click=move |_| OPEN_NOTE.with(|b| b.emit(id))
+                            >
+                                {t("note_open_source")}
+                            </button>
+                        })
+                    })
+                }}
                 {actions.map(|a| view! { <span class="deep-actions">{a.run()}</span> })}
             </header>
 
@@ -1086,7 +1103,7 @@ fn IdeaFileBody(
             return;
         };
         leptos::task::spawn_local(async move {
-            let mut seen: Vec<String> = list_sessions(None)
+            let mut seen: Vec<String> = list_all_sessions(None)
                 .await
                 .unwrap_or_default()
                 .into_iter()

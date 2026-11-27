@@ -1291,6 +1291,11 @@ input, textarea {
   font-size: 0.58rem;
   color: var(--faint);
 }
+/* How much of a note is on the map, at the end of its subtext (`rail-map`).
+   "Not mapped out" is the quiet one; the rest read as the line does, and a
+   fully mapped note leans toward the accent. */
+.rail-map.none { opacity: 0.65; }
+.rail-map.mapped { color: color-mix(in srgb, var(--accent) 60%, var(--faint)); }
 /* A conversation that produced nothing reads a little red in the Make tab's
    picker, where it contributes nothing and is worth spotting before ticking it. */
 .pick-name .idea-count.none { color: color-mix(in srgb, var(--danger) 68%, var(--muted)); }

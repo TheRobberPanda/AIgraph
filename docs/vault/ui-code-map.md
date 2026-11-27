@@ -45,9 +45,11 @@ Read the module's `//!` comment for why it is the way it is. Find a symbol with 
   (in `shell.rs`) keeps the chat's attached notes following the open note, by `shared/chat_context.rs`.
 - `app/topbar.rs` — top bar, ribbon, status bar.
 - `app/read_button.rs` — Map ideas (was Read, in the Notes list head): the button in the Map place's strip; shows
-  progress, a click opens the waiting page, "Map ideas (3)" counts the folder's waiting conversations. Drawn by
-  `places::MapStrip` inside `places::MapPlace`, which wraps the map (`Graph`) for every layout (`app.rs` Simple
-  page and `render_place`). Was `ReadButton`.
+  progress, a click opens the waiting page, "Map ideas (3)" counts the folder's notes waiting to be mapped
+  (`shared::notes::unread_count`). Drawn by `places::MapStrip` inside `places::MapPlace`, which wraps the map
+  (`Graph`) for every layout (`app.rs` Simple page and `render_place`). Was `ReadButton`. The click opens the
+  queue (`Shell::open_queue`), which first runs `map_notes` for the folder so the page lists what mapping put
+  on the list; the queue's confirm (`overlays.rs`) runs it again before `extract_now`.
 - `app/voice.rs` — call-mode toggle and read-aloud. Was `CallToggle`.
 
 ## Components (`ui/src/components/`)
@@ -72,9 +74,12 @@ Conversation and reading:
   the scrolling part, always in view (`rail-foot`); the shell passes the chat's folder banner ("This note goes in …").
 - `deep.rs` — a conversation's file and an idea's file. Was `Deep.tsx`. `IdeaFile` wraps `IdeaFileBody` (the
   extracted idea's page) and `MainIdeaFile` (a main idea's page: claim, made by, rating, sparks, part of), and opens
-  linked ideas in place with a Back trail.
-- `source.rs` — click-to-source. Was `Source.tsx`.
-- `queue.rs` — what is waiting to be read; the moment reading is agreed to. Was `Queue.tsx`.
+  linked ideas in place with a Back trail. `ConversationFile` of a note's source session (`ConversationView.kind =
+  "note"`) shows its log as the transcript it is, with an **Open the note** button in the head (`OPEN_NOTE`).
+- `source.rs` — click-to-source (`SourceView.note_id` gives it the same **Open the note** button; unused by the
+  window at present). Was `Source.tsx`.
+- `queue.rs` — what is waiting to be read: **notes** (each row a note's source session, titled by the note;
+  "Notes waiting to be mapped"); the moment reading is agreed to. Set-aside archives the note. Was `Queue.tsx`.
 - `review.rs` — what the engine would not settle alone (Review). Was `Review.tsx`.
 - `resolve.rs` — settling a contradiction. Was `Resolve.tsx`.
 - `ideas.rs` — the ideas panel: By conversation (grouped by first conversation, subject filter, repeat nudges) or
@@ -123,6 +128,8 @@ Making and asking:
   `ChangeMenu` for pages that still hold one; `instruct_note` is how the chat's Edit mode puts yellow changes
   into the open note, live editor or stored body, via `apply_instructed`) and `Notes`, the
   Simple layout's page that sets the list (passed in as children) beside it. Which note shows is `Shell::open_note`.
+  A small muted line under the title says how much of the page is on the map (`nt-map-line`, from `Note.map_state`,
+  read with the note and again on every `notes:changed`).
   Its two submodules are in `ui/src/components/notes/` (they see `Ed`, the editor's shared handles, which is private
   to `notes.rs`):
   - `notes/editor_menu.rs` — `EditorMenu`: the accent-filled toolbar button, its panel (`EditorPanel`: scope line,
@@ -206,7 +213,9 @@ Data and logic, no drawing (except pure text helpers).
 - `document.rs` — a made document read the way its file will be written.
 - `notes.rs` — note types and one wrapper per notes command; how the Notes list joins notes to conversations
   (`NoteRow`, `join_rows`), orders (`sort_rows`, `Metric`), searches and sections them; AI paragraph html;
-  `NOTES_CHANGED`, `NOTE_CHANGED` and `CHAT_NOTES_CHANGED` (the chat chip). The model's help lives here too, as
+  `NOTES_CHANGED`, `NOTE_CHANGED`, `CHAT_NOTES_CHANGED` (the chat chip) and `OPEN_NOTE` (a panel asks the window
+  to open a note). The map is made from notes: `NoteSummary.map_state`, `map_state_key` (the string key that says
+  it, none for an empty note), and the wrappers `map_notes` / `map_note`. The model's help lives here too, as
   types, wrappers and pure logic: `Probe`, `TermProposal` → `note_titles`, `set_chat_notes` / `chat_notes`.
   `is_strong`, `quality_score` and `quality_tip` stay for the ideas' ratings (a note's rating has no UI: no
   `Metric::Quality`, no `rate_notes` wrapper). The Editor menu's commands are here too (`note_polish`, `add_note_version`, `list_note_versions`, `add_note_comment`,

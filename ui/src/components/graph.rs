@@ -50,7 +50,7 @@ use crate::shared::hierarchy::{is_strong, toggle_selected, IdeaRef};
 use crate::shared::i18n::{t, tv};
 use crate::shared::ideas::{delete_idea, on_ideas_changed, reextract_session};
 use crate::shared::labels::{label_color, label_colors, UNLABELLED};
-use crate::shared::notes::quality_score;
+use crate::shared::notes::{quality_score, OPEN_NOTE};
 use crate::shared::settings::{
     get_settings, save_settings, FamilyRepulsion, Settings, MAP_FAMILY_REPULSIONS, MAP_SPREADS,
     SETTINGS_CHANGED,
@@ -4060,22 +4060,33 @@ fn menu_items(
     };
     if m.node.kind == "conversation" {
         let Some(id) = m.node.session_id else { return Vec::new() };
+        // A note's log is not a conversation: it is filed, set aside and deleted
+        // through the note. What it has is the note, and a read.
+        if let Some(note) = m.node.note_id {
+            let again = {
+                let rebuild = rebuild.clone();
+                crate::local::cb(move |()| {
+                    let rebuild = rebuild.clone();
+                    leptos::task::spawn_local(async move {
+                        let _ = reextract_session(id).await;
+                        rebuild();
+                    });
+                })
+            };
+            return vec![
+                MenuItem::new(
+                    t("note_open_source"),
+                    crate::local::cb(move |()| OPEN_NOTE.with(|b| b.emit(note))),
+                ),
+                MenuItem::new("Read it again", again).confirm("Yes, read it again"),
+            ];
+        }
         let archive = {
             let rebuild = rebuild.clone();
             crate::local::cb(move |()| {
                 let rebuild = rebuild.clone();
                 leptos::task::spawn_local(async move {
                     let _ = set_session_archived(id, true).await;
-                    rebuild();
-                });
-            })
-        };
-        let again = {
-            let rebuild = rebuild.clone();
-            crate::local::cb(move |()| {
-                let rebuild = rebuild.clone();
-                leptos::task::spawn_local(async move {
-                    let _ = reextract_session(id).await;
                     rebuild();
                 });
             })
@@ -4091,9 +4102,9 @@ fn menu_items(
                 });
             })
         };
+        // No "Read it again": a conversation is not read on its own.
         vec![
             MenuItem::new("Archive it", archive).confirm("Yes, archive it"),
-            MenuItem::new("Read it again", again).confirm("Yes, read it again"),
             MenuItem::new("Delete it", remove).confirm("Yes, delete it").danger(),
         ]
     } else {
@@ -4222,6 +4233,7 @@ mod tests {
                 just_revised: false,
                 imported: false,
                 quality: None,
+                note_id: None,
             },
             r: IDEA_RADIUS,
             short: String::new(),

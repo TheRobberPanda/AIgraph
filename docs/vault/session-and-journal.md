@@ -52,9 +52,12 @@ mid-write leaves the previous copy whole (`journal.rs` module doc).
    off (`journal::split_forks`, stored by `set_session_forks`), recall mentions are filed
    (`file_recall_mentions`), and the live journal is moved to `filed/` (`retire_live`). The
    session row now exists in `sessions`. `session:archived` is emitted and the note is made
-   (`sync_notes`). Reading back is not started; the session waits under "waiting to be read".
-4. **Reading.** Extraction is the person's call ([[extraction]]). See `extract_session`,
-   `extract_now` and the queue.
+   (`sync_notes`). Reading back is not started, and the conversation itself is **never queued**: the map
+   is made from notes, so what waits "to be read" is the note it became, once the person maps it
+   (`map_notes`; [[notes-subsystem]]). A conversation filed before this stays filed, whatever its
+   `extract_state` says.
+4. **Reading.** Extraction is the person's call ([[extraction]]), over notes' source sessions. See
+   `map_notes`, `extract_session`, `extract_now` and the queue.
 
 ## Recovery
 

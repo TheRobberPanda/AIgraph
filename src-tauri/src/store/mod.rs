@@ -4,6 +4,7 @@ pub mod schema;
 
 mod hierarchy;
 mod note_conversations;
+mod note_maps;
 mod notes;
 pub use note_conversations::NoteConversation;
 pub use notes::{Note, NoteComment, NoteSummary, NoteVersion, TitleCandidate};
@@ -134,6 +135,34 @@ pub struct SessionSummary {
     /// The modes of the chat this conversation used: ask, edit, chat, in that
     /// order. `["chat"]` for every conversation filed before modes were kept.
     pub modes: Vec<String>,
+    /// `chat` for a conversation, `note` for the hidden source session of a note
+    /// (see [`Store::list_sessions_of`]: only the lists that need one ask for it).
+    pub kind: String,
+    /// The note a `note` session is the log of; `None` for a conversation.
+    pub note_id: Option<i64>,
+}
+
+/// Which sessions a listing means. Almost every list is of the person's
+/// conversations, and a note's source session is not one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kinds {
+    /// The conversations the person had (`kind = 'chat'`).
+    Chats,
+    /// The source sessions of notes (`kind = 'note'`): what waits to be read.
+    Notes,
+    /// Both: the places that name where an idea came from.
+    All,
+}
+
+impl Kinds {
+    /// The value bound to `?` in `(?n IS NULL OR s.kind = ?n)`.
+    fn bound(self) -> Option<&'static str> {
+        match self {
+            Kinds::Chats => Some("chat"),
+            Kinds::Notes => Some("note"),
+            Kinds::All => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -344,6 +373,11 @@ pub struct ConversationView {
     /// What the conversation was used for: a subset of ask, edit, chat, so the
     /// header can carry the same labels as its row.
     pub modes: Vec<String>,
+    /// `chat` or `note`: a note's source session is shown as the transcript it is,
+    /// with a button that opens the note.
+    pub kind: String,
+    /// The note a `note` session is the log of.
+    pub note_id: Option<i64>,
 }
 
 /// A relation between two ideas where one side came from this conversation:
@@ -609,6 +643,11 @@ pub struct GraphNode {
     /// Conversations only: brought in from outside — a pasted transcript, a
     /// Claude log, a note, a document read back — rather than lived here.
     pub imported: bool,
+    /// Conversations only: the note this is the log of, when the "conversation"
+    /// is a note's source session. Its menu then opens the note instead of
+    /// offering to file or delete what is not a conversation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -709,6 +748,9 @@ pub struct SourceView {
     pub before: String,
     pub highlight: String,
     pub after: String,
+    /// The note this session is the log of, when the quote was read from a note:
+    /// the sheet then offers to open it.
+    pub note_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -863,74 +905,15 @@ impl Store {
             None => None,
         };
 
-        // The turns that did not change keep their rows. Evidence points at a
-        // turn by id and is deleted with it, so rewriting every turn threw
-        // away everything the earlier read had found.
         let before = self.turns(session_id)?;
-        let role_of = |r: &Role| match r {
-            Role::User => "user",
-            Role::Assistant => "assistant",
-        };
-        let kept = rendered
-            .spans
-            .iter()
-            .zip(&before)
-            .take_while(|(span, old)| {
-                old.ord == span.ord as i64
-                    && old.role == role_of(&span.role)
-                    && old.text == rendered.text[span.start..span.end]
-            })
-            .count();
-
         let tx = self.conn.transaction()?;
-        // Filing again with nothing new said must not send the conversation
-        // back to the unread pile: picking a read conversation up and filing
-        // it — which is what clicking its row in the recents does — used to
-        // mark it `pending` every time, and it waited to be read all over
-        // again as if nobody had read it.
-        let unchanged = kept == rendered.spans.len() && before.len() == rendered.spans.len();
-        tx.execute(
-            "UPDATE sessions
-                SET ended_at = ?2, transcript = ?3,
-                    extract_state = CASE WHEN ?6 = 1 THEN extract_state ELSE 'pending' END,
-                    md_path = COALESCE(?4, md_path),
-                    digested_turns = MIN(digested_turns, ?5)
-              WHERE id = ?1",
-            params![
-                session_id,
-                ended_at.to_rfc3339(),
-                rendered.text,
-                md_path.as_ref().map(|p| p.to_string_lossy().to_string()),
-                kept as i64,
-                unchanged as i64,
-            ],
+        write_extension(
+            &tx,
+            session_id,
+            rendered,
+            &before,
+            md_path.as_ref().map(|p| p.to_string_lossy().to_string()),
         )?;
-        for (span, old) in rendered.spans.iter().zip(&before).take(kept) {
-            tx.execute(
-                "UPDATE turns SET start_byte = ?2, end_byte = ?3 WHERE id = ?1",
-                params![old.id, span.start as i64, span.end as i64],
-            )?;
-        }
-        for old in before.iter().skip(kept) {
-            tx.execute("DELETE FROM turns WHERE id = ?1", [old.id])?;
-        }
-        {
-            let mut stmt = tx.prepare(
-                "INSERT INTO turns (session_id, ord, role, text, start_byte, end_byte)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            )?;
-            for span in rendered.spans.iter().skip(kept) {
-                let role = role_of(&span.role);
-                stmt.execute(params![
-                    session_id,
-                    span.ord as i64,
-                    role,
-                    &rendered.text[span.start..span.end],
-                    span.start as i64,
-                    span.end as i64,
-                ])?;
-            }
-        }
         tx.commit()?;
         Ok(())
     }
@@ -941,7 +924,22 @@ impl Store {
     /// apart from another, so when one is chosen everything derived from a
     /// conversation outside it is out of view as well — otherwise the folders
     /// are labels rather than separations.
+    ///
+    /// The person's conversations only. A note's source session is the hidden
+    /// log of what was mapped of it and is never one of these; the few lists that
+    /// do need it (the queue, and the places that name where an idea came from)
+    /// ask with [`Self::list_sessions_of`].
     pub fn list_sessions(&self, limit: i64, folder: Option<i64>) -> Result<Vec<SessionSummary>> {
+        self.list_sessions_of(limit, folder, Kinds::Chats)
+    }
+
+    /// [`Self::list_sessions`] for the kind of session named.
+    pub fn list_sessions_of(
+        &self,
+        limit: i64,
+        folder: Option<i64>,
+        kinds: Kinds,
+    ) -> Result<Vec<SessionSummary>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT s.id, s.started_at, s.ended_at, s.md_path, s.model, s.extract_state,
                     (SELECT COUNT(*) FROM turns t WHERE t.session_id = s.id),
@@ -953,15 +951,16 @@ impl Store {
                     s.title, s.archived, s.folder_id, s.digested_turns,
                     (SELECT COALESCE(SUM(LENGTH(t.text)), 0) FROM turns t WHERE t.session_id = s.id),
                     s.category, s.subtags, s.uid, s.last_opened_at, s.reread_queued,
-                    m.modes
+                    m.modes, s.kind,
+                    (SELECT nm.note_id FROM note_maps nm WHERE nm.session_id = s.id)
              FROM sessions s
              LEFT JOIN (SELECT session_id, GROUP_CONCAT(mode) AS modes
                         FROM session_modes GROUP BY session_id) m ON m.session_id = s.id
-             WHERE (?2 IS NULL OR s.folder_id = ?2)
+             WHERE (?2 IS NULL OR s.folder_id = ?2) AND (?3 IS NULL OR s.kind = ?3)
              ORDER BY s.started_at DESC
              LIMIT ?1",
         )?;
-        let rows = stmt.query_map(params![limit, folder], |r| {
+        let rows = stmt.query_map(params![limit, folder, kinds.bound()], |r| {
             Ok(SessionSummary {
                 id: r.get(0)?,
                 started_at: r.get(1)?,
@@ -989,6 +988,8 @@ impl Store {
                 last_opened_at: r.get(17)?,
                 reread_queued: r.get::<_, i64>(18)? != 0,
                 modes: note_conversations::modes_from_concat(r.get(19)?),
+                kind: r.get(20)?,
+                note_id: r.get(21)?,
             })
         })?;
 
@@ -1039,7 +1040,11 @@ impl Store {
     pub fn has_transcript(&self, text: &str) -> Result<bool> {
         Ok(self
             .conn
-            .query_row("SELECT 1 FROM sessions WHERE transcript = ?1 LIMIT 1", [text], |_| Ok(()))
+            .query_row(
+                "SELECT 1 FROM sessions WHERE transcript = ?1 AND kind = 'chat' LIMIT 1",
+                [text],
+                |_| Ok(()),
+            )
             .optional()?
             .is_some())
     }
@@ -1069,37 +1074,50 @@ impl Store {
         rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
     }
 
-    /// Sessions archived but not yet extracted.
+    /// Note sessions waiting to be read: what the map has been asked to take in
+    /// and has not yet.
     ///
-    /// Extraction runs after archiving and can be interrupted by a crash or a
-    /// quit, so it is driven off this queue rather than fired once and hoped
-    /// for. Nothing the user said should be lost to bad timing.
-    /// Oldest first — except that anything which already failed goes last, so
-    /// one conversation a model keeps choking on is not the first thing every
-    /// digest spends its time on while the rest wait behind it.
+    /// Only a note's source session is ever queued. A conversation the person had
+    /// reaches the map through the note it became, so it is never read on its own
+    /// and never waits here, whatever state it was left in (one that was `pending`
+    /// before notes were mapped simply stays filed).
+    ///
+    /// Extraction can be interrupted by a crash or a quit, so it is driven off
+    /// this queue rather than fired once and hoped for. Oldest first — except
+    /// that anything which already failed goes last, so one note a model keeps
+    /// choking on is not the first thing every digest spends its time on while
+    /// the rest wait behind it.
     pub fn pending_extraction(&self) -> Result<Vec<i64>> {
-        // Never-read conversations first, then the ones queued for a re-read;
-        // failures ahead of both. A re-read is real work in the queue but not
-        // an unread conversation, which is why it has its own flag.
+        self.pending_extraction_in(None)
+    }
+
+    /// [`Self::pending_extraction`] for one folder, or every folder.
+    pub fn pending_extraction_in(&self, folder: Option<i64>) -> Result<Vec<i64>> {
+        // Never-read notes first, then the ones queued for a re-read; failures
+        // ahead of both. A re-read is real work in the queue but not an unread
+        // note, which is why it has its own flag.
         let mut stmt = self.conn.prepare(
             "SELECT id FROM sessions
-              WHERE (extract_state IN ('pending','extracting') OR reread_queued = 1)
+              WHERE kind = 'note'
+                AND (extract_state IN ('pending','extracting') OR reread_queued = 1)
                 AND archived = 0
+                AND (?1 IS NULL OR folder_id = ?1)
               ORDER BY COALESCE(extract_error, '') <> '', reread_queued, id",
         )?;
-        let rows = stmt.query_map([], |r| r.get(0))?;
+        let rows = stmt.query_map([folder], |r| r.get(0))?;
         rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
     }
 
-    /// Queue every already-read conversation in a folder for a full re-read.
+    /// Queue every already-read note in a folder for a full re-read.
     ///
-    /// Only the flag: nothing is cleared and nothing starts. A conversation
-    /// that has never been read, or is being read right now, is already in the
-    /// queue and is left alone. Returns how many were newly queued.
+    /// Only the flag: nothing is cleared and nothing starts. A note that has
+    /// never been read, or is being read right now, is already in the queue and
+    /// is left alone. Returns how many were newly queued. Conversations are not
+    /// queued (see [`Self::pending_extraction`]).
     pub fn queue_reread(&self, folder: Option<i64>) -> Result<usize> {
         let n = self.conn.execute(
             "UPDATE sessions SET reread_queued = 1
-              WHERE archived = 0 AND reread_queued = 0
+              WHERE kind = 'note' AND archived = 0 AND reread_queued = 0
                 AND extract_state NOT IN ('pending','extracting')
                 AND (?1 IS NULL OR folder_id = ?1)",
             [folder],
@@ -1107,16 +1125,24 @@ impl Store {
         Ok(n)
     }
 
-    /// Queue one already-read conversation for a full re-read. The same rules
-    /// as `queue_reread`, for a single conversation.
+    /// Queue one already-read note for a full re-read. The same rules as
+    /// `queue_reread`, for a single note's source session.
     pub fn queue_reread_one(&self, session_id: i64) -> Result<bool> {
         let n = self.conn.execute(
             "UPDATE sessions SET reread_queued = 1
-              WHERE id = ?1 AND archived = 0 AND reread_queued = 0
+              WHERE id = ?1 AND kind = 'note' AND archived = 0 AND reread_queued = 0
                 AND extract_state NOT IN ('pending','extracting')",
             [session_id],
         )?;
         Ok(n > 0)
+    }
+
+    /// What kind of session this is (`chat` or `note`), or `None` if it is gone.
+    pub fn session_kind(&self, session_id: i64) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT kind FROM sessions WHERE id = ?1", [session_id], |r| r.get(0))
+            .optional()?)
     }
 
     /// Whether this conversation is waiting to be read again.
@@ -1389,8 +1415,11 @@ impl Store {
                (SELECT COUNT(*) FROM rejected_ideas WHERE archived = 0),
                (SELECT COUNT(*) FROM evidence WHERE normalized = 1),
                (SELECT COUNT(*) FROM sessions WHERE extract_state = 'done'),
+               -- Only notes wait to be read: a conversation is read through
+               -- the note it became, and is never in this count.
                (SELECT COUNT(*) FROM sessions
-                  WHERE extract_state IN ('pending','extracting') AND archived = 0)",
+                  WHERE kind = 'note' AND extract_state IN ('pending','extracting')
+                    AND archived = 0)",
             [],
             |r| {
                 Ok((
@@ -1475,6 +1504,7 @@ impl Store {
             before: transcript[..abs_start].to_string(),
             highlight: transcript[abs_start..abs_end].to_string(),
             after: transcript[abs_end..].to_string(),
+            note_id: self.note_of_session(session_id)?,
         })
     }
 
@@ -1736,6 +1766,8 @@ impl Store {
             walkbacks,
             ai_profile,
             modes: self.session_modes(session_id)?,
+            kind: self.session_kind(session_id)?.unwrap_or_else(|| "chat".into()),
+            note_id: self.note_of_session(session_id)?,
         })
     }
 
@@ -1892,7 +1924,7 @@ impl Store {
             .optional()?)
     }
 
-    /// Conversations that were read and could not be, with what went wrong.
+    /// Notes that were read and could not be, with what went wrong.
     ///
     /// The failure is already recorded per session; this is how it gets in
     /// front of anyone. A digest that quietly does nothing is the same picture
@@ -1901,7 +1933,8 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT id, COALESCE(title, ''), COALESCE(extract_error, ''), extract_state
              FROM sessions
-             WHERE archived = 0 AND extract_error IS NOT NULL AND extract_error <> ''
+             WHERE kind = 'note' AND archived = 0
+               AND extract_error IS NOT NULL AND extract_error <> ''
              ORDER BY id DESC",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -1930,7 +1963,11 @@ impl Store {
              FROM sessions s
              LEFT JOIN evidence e ON e.session_id = s.id
              LEFT JOIN ideas i ON i.id = e.idea_id
+             -- A note's source session is offered for the ideas read from it
+             -- (titled by the note) and not before: an unread one is no
+             -- conversation to pick from.
              WHERE s.archived = 0 AND (?1 IS NULL OR s.folder_id = ?1)
+               AND (s.kind = 'chat' OR i.id IS NOT NULL)
              ORDER BY s.started_at DESC, s.id DESC, i.id",
         )?;
         let rows = stmt.query_map([folder], |r| {
@@ -2054,10 +2091,13 @@ impl Store {
     /// conversations themselves, because the reading has already thrown away
     /// the phrasing, the digressions, and the order things arrived in.
     pub fn folder_turns(&self, folder: Option<i64>) -> Result<Vec<Recorded>> {
+        // Conversations only. A note's source session logs words that are in
+        // the note already, and a conversation's note logs the conversation's
+        // own words a second time: packing both would say everything twice.
         let mut stmt = self.conn.prepare(
             "SELECT s.id, COALESCE(s.title, ''), s.started_at, s.subtags, t.role, t.text
              FROM sessions s JOIN turns t ON t.session_id = s.id
-             WHERE s.archived = 0 AND (?1 IS NULL OR s.folder_id = ?1)
+             WHERE s.archived = 0 AND s.kind = 'chat' AND (?1 IS NULL OR s.folder_id = ?1)
              ORDER BY s.started_at, s.id, t.ord",
         )?;
         let rows = stmt.query_map([folder], |r| {
@@ -2150,10 +2190,15 @@ impl Store {
                     (SELECT COUNT(DISTINCT e.idea_id) FROM evidence e JOIN ideas i ON i.id = e.idea_id
                      WHERE e.session_id = s.id AND i.archived = 0),
                     s.title,
-                    s.model
+                    s.model,
+                    (SELECT nm.note_id FROM note_maps nm WHERE nm.session_id = s.id)
              FROM sessions s
              WHERE s.archived = 0
-               AND (?1 IS NULL OR s.folder_id = ?1)",
+               AND (?1 IS NULL OR s.folder_id = ?1)
+               -- A note's source session is on the map as the source of the
+               -- ideas read from it, labelled by the note, once there are any.
+               AND (s.kind = 'chat'
+                    OR EXISTS (SELECT 1 FROM evidence ev WHERE ev.session_id = s.id))",
         )?;
         for row in sessions.query_map([folder], |r| {
             let id: i64 = r.get(0)?;
@@ -2176,6 +2221,7 @@ impl Store {
                 just_revised: false,
                 shared: false,
                 imported: model.starts_with("imported") || model.starts_with("learned"),
+                note_id: r.get(6)?,
             })
         })? {
             g.nodes.push(row?);
@@ -2229,6 +2275,7 @@ impl Store {
                 just_revised: r.get::<_, i64>(4)? != 0,
                 shared: sessions > 1,
                 imported: false,
+                note_id: None,
             })
         })? {
             g.nodes.push(row?);
@@ -2265,6 +2312,7 @@ impl Store {
                 just_revised: false,
                 shared: false,
                 imported: false,
+                note_id: None,
             })
         })? {
             g.nodes.push(row?);
@@ -2306,6 +2354,7 @@ impl Store {
                 just_revised: false,
                 shared: false,
                 imported: false,
+                note_id: None,
             });
             for side in [a, b] {
                 g.edges.push(GraphEdge {
@@ -2596,7 +2645,7 @@ impl Store {
     pub fn session_categories_in(&self, folder: Option<i64>) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare(
             "SELECT category, COUNT(*) c FROM sessions
-             WHERE category <> ''
+             WHERE category <> '' AND kind = 'chat'
                AND (?1 IS NULL OR folder_id = ?1)
              GROUP BY category ORDER BY c DESC, category
              LIMIT 40",
@@ -2614,7 +2663,7 @@ impl Store {
              FROM sessions s
              JOIN evidence e ON e.session_id = s.id
              JOIN ideas i ON i.id = e.idea_id
-             WHERE s.category = '' AND s.category_locked = 0
+             WHERE s.category = '' AND s.category_locked = 0 AND s.kind = 'chat'
                AND s.extract_state = 'done' AND i.tag <> ''
              ORDER BY s.id",
         )?;
@@ -3610,6 +3659,7 @@ impl Store {
     /// conversation once it was restored. Returns their ids, for the caller to
     /// take their markdown copies away.
     pub fn trash_session(&mut self, session_id: i64) -> Result<Vec<i64>> {
+        self.refuse_note_session(session_id)?;
         let Some(session) =
             capture_rows(&self.conn, "SELECT * FROM sessions WHERE id = ?1", [session_id])?
                 .into_iter()
@@ -3697,13 +3747,30 @@ impl Store {
         });
 
         let tx = self.conn.transaction()?;
-        // The notes first: the session's delete would only clear their link.
+        // The notes first: the session's delete would only clear their link. A
+        // note that was mapped has a hidden source session of its own, which goes
+        // with it (its ideas archived, as for any session): mapping is not
+        // carried through the bin, and a note restored from it is mapped anew.
+        let mut read_from_notes: Vec<i64> = Vec::new();
+        for note in &note_ids {
+            read_from_notes.extend(note_maps::drop_note_source(&tx, *note)?);
+        }
         tx.execute("DELETE FROM notes WHERE source_session_id = ?1", [session_id])?;
         // Turns, evidence and rejected ideas go by cascade. The ideas stay
         // behind, archived, with their own links intact.
         tx.execute("DELETE FROM sessions WHERE id = ?1", [session_id])?;
         for id in &orphan_ids {
             tx.execute("UPDATE ideas SET archived = 1 WHERE id = ?1", [id])?;
+        }
+        // An idea read from the conversation and again from its note stood on
+        // both; neither pass above saw it as left with nothing. Now it is.
+        for id in &read_from_notes {
+            tx.execute(
+                "UPDATE ideas SET archived = 1
+                  WHERE id = ?1 AND kind = 'extracted'
+                    AND NOT EXISTS (SELECT 1 FROM evidence e WHERE e.idea_id = ?1)",
+                [id],
+            )?;
         }
         tx.execute(
             "INSERT INTO trash (kind, label, detail, deleted_at, payload)
@@ -4544,6 +4611,7 @@ impl Store {
     /// File a conversation under one category — what the person's own picker
     /// writes. Locked, so the app's own guesses never move it again.
     pub fn set_session_category(&mut self, session_id: i64, category: &str) -> Result<()> {
+        self.refuse_note_session(session_id)?;
         self.conn.execute(
             "UPDATE sessions SET category = ?2, category_locked = 1 WHERE id = ?1",
             params![session_id, category.trim()],
@@ -4587,7 +4655,7 @@ impl Store {
     /// How many conversations wear each category, bin included.
     pub fn category_usage(&self) -> Result<Vec<(String, i64)>> {
         let mut stmt = self.conn.prepare(
-            "SELECT category, COUNT(*) FROM sessions WHERE category <> ''
+            "SELECT category, COUNT(*) FROM sessions WHERE category <> '' AND kind = 'chat'
              GROUP BY category ORDER BY category",
         )?;
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -4872,6 +4940,7 @@ impl Store {
     }
 
     pub fn rename_session(&mut self, session_id: i64, title: &str) -> Result<()> {
+        self.refuse_note_session(session_id)?;
         self.conn.execute(
             "UPDATE sessions SET title = ?2, title_locked = 1 WHERE id = ?1",
             params![session_id, title.trim()],
@@ -4883,7 +4952,7 @@ impl Store {
     pub fn folders(&self) -> Result<Vec<Folder>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT f.id, f.name,
-                    (SELECT COUNT(*) FROM sessions s WHERE s.folder_id = f.id)
+                    (SELECT COUNT(*) FROM sessions s WHERE s.folder_id = f.id AND s.kind = 'chat')
              FROM folders f
              ORDER BY (f.id <> 1), f.name",
         )?;
@@ -5091,6 +5160,10 @@ impl Store {
                 params![id, folder, m.into_id],
             )?;
         }
+        // The merge record named every session in the folder, a note's hidden log
+        // among them, but not a page of its own. The logs go where their notes
+        // are, so a note and its log are never in different folders.
+        note_maps::follow_all(&tx)?;
         tx.execute(
             "UPDATE folder_merges SET undone_at = ?2, restored_id = ?3 WHERE id = ?1",
             params![merge_id, Utc::now().to_rfc3339(), folder],
@@ -5119,6 +5192,7 @@ impl Store {
 
     /// File a conversation in a folder, and the notes it became with it.
     pub fn set_session_folder(&mut self, session_id: i64, folder_id: i64) -> Result<()> {
+        self.refuse_note_session(session_id)?;
         let tx = self.conn.transaction()?;
         put_session_in_folder(&tx, session_id, folder_id)?;
         tx.commit()?;
@@ -5149,6 +5223,7 @@ impl Store {
     /// Set a conversation aside or bring it back, and the notes it became with
     /// it.
     pub fn set_session_archived(&mut self, session_id: i64, archived: bool) -> Result<()> {
+        self.refuse_note_session(session_id)?;
         let tx = self.conn.transaction()?;
         put_session_archived(&tx, session_id, archived)?;
         tx.commit()?;
@@ -5905,10 +5980,90 @@ fn is_unique_violation(e: &rusqlite::Error) -> bool {
     )
 }
 
+/// Make a session's turns and transcript those of `rendered`, which must be the
+/// session's own turns with more at the end, or a changed version of them.
+///
+/// The turns that did not change keep their rows. Evidence points at a turn by
+/// id and is deleted with it, so rewriting every turn threw away everything the
+/// earlier read had found. Run it inside a transaction: it is what
+/// `extend_session` does, and what mapping a note does for the paragraphs it
+/// adds to the note's log, so both grow a transcript the same way.
+fn write_extension(
+    conn: &Connection,
+    session_id: i64,
+    rendered: &Rendered,
+    before: &[StoredTurn],
+    md_path: Option<String>,
+) -> Result<()> {
+    let role_of = |r: &Role| match r {
+        Role::User => "user",
+        Role::Assistant => "assistant",
+    };
+    let kept = rendered
+        .spans
+        .iter()
+        .zip(before)
+        .take_while(|(span, old)| {
+            old.ord == span.ord as i64
+                && old.role == role_of(&span.role)
+                && old.text == rendered.text[span.start..span.end]
+        })
+        .count();
+
+    // Filing again with nothing new said must not send the conversation back to
+    // the unread pile: picking a read conversation up and filing it — which is
+    // what clicking its row in the recents does — used to mark it `pending`
+    // every time, and it waited to be read all over again as if nobody had read
+    // it.
+    let unchanged = kept == rendered.spans.len() && before.len() == rendered.spans.len();
+    conn.execute(
+        "UPDATE sessions
+            SET ended_at = ?2, transcript = ?3,
+                extract_state = CASE WHEN ?6 = 1 THEN extract_state ELSE 'pending' END,
+                md_path = COALESCE(?4, md_path),
+                digested_turns = MIN(digested_turns, ?5)
+          WHERE id = ?1",
+        params![
+            session_id,
+            Utc::now().to_rfc3339(),
+            rendered.text,
+            md_path,
+            kept as i64,
+            unchanged as i64,
+        ],
+    )?;
+    for (span, old) in rendered.spans.iter().zip(before).take(kept) {
+        conn.execute(
+            "UPDATE turns SET start_byte = ?2, end_byte = ?3 WHERE id = ?1",
+            params![old.id, span.start as i64, span.end as i64],
+        )?;
+    }
+    for old in before.iter().skip(kept) {
+        conn.execute("DELETE FROM turns WHERE id = ?1", [old.id])?;
+    }
+    let mut stmt = conn.prepare(
+        "INSERT INTO turns (session_id, ord, role, text, start_byte, end_byte)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )?;
+    for span in rendered.spans.iter().skip(kept) {
+        stmt.execute(params![
+            session_id,
+            span.ord as i64,
+            role_of(&span.role),
+            &rendered.text[span.start..span.end],
+            span.start as i64,
+            span.end as i64,
+        ])?;
+    }
+    Ok(())
+}
+
 /// A conversation and the notes it became are one thing to the person, so the
 /// folder and the archive flag are only ever written to both at once. These two
 /// are the only writers, and `Store::move_note` / `Store::archive_note` come
-/// through them too; run them inside a transaction.
+/// through them too; run them inside a transaction. The notes' own source
+/// sessions (the hidden logs of what was mapped) follow the notes, so a note
+/// that is moved or set aside takes its log with it.
 fn put_session_in_folder(conn: &Connection, session_id: i64, folder_id: i64) -> Result<()> {
     conn.execute(
         "UPDATE sessions SET folder_id = ?2 WHERE id = ?1",
@@ -5918,6 +6073,7 @@ fn put_session_in_folder(conn: &Connection, session_id: i64, folder_id: i64) -> 
         "UPDATE notes SET folder_id = ?2 WHERE source_session_id = ?1",
         params![session_id, folder_id],
     )?;
+    note_maps::follow_notes_of(conn, session_id)?;
     Ok(())
 }
 
@@ -5930,6 +6086,7 @@ fn put_session_archived(conn: &Connection, session_id: i64, archived: bool) -> R
         "UPDATE notes SET archived = ?2 WHERE source_session_id = ?1",
         params![session_id, archived as i64],
     )?;
+    note_maps::follow_notes_of(conn, session_id)?;
     Ok(())
 }
 
@@ -6074,11 +6231,20 @@ mod tests {
         assert_eq!(s.extract_state, "pending");
     }
 
+    /// Only a note's source session is ever queued (a conversation reaches the map
+    /// through its note), so the queue tests file their sessions as one.
+    fn as_note_session(store: &Store, id: i64) {
+        store.conn.execute("UPDATE sessions SET kind = 'note' WHERE id = ?1", [id]).unwrap();
+    }
+
     #[test]
     fn extraction_queue_tracks_state() {
         let mut store = Store::open_in_memory().unwrap();
         let id =
             store.archive_session(&transcript::render(&convo()), "m", Utc::now(), None).unwrap();
+        assert!(store.pending_extraction().unwrap().is_empty(), "a conversation is never queued");
+
+        as_note_session(&store, id);
         assert_eq!(store.pending_extraction().unwrap(), vec![id]);
 
         store.set_extract_state(id, "done", None).unwrap();
@@ -6095,6 +6261,9 @@ mod tests {
                     .archive_session(&transcript::render(&convo()), "m", Utc::now(), None)
                     .unwrap(),
             );
+        }
+        for id in &ids {
+            as_note_session(&store, *id);
         }
         store.set_extract_state(ids[0], "pending", Some("model returned nothing")).unwrap();
         assert_eq!(store.pending_extraction().unwrap(), vec![ids[1], ids[2], ids[0]]);
@@ -6149,8 +6318,10 @@ mod tests {
         store.apply_decision(session, &idea, &Decision::New { related: vec![] }, "t", "m").unwrap();
         store.set_extract_state(session, "done", None).unwrap();
 
+        assert!(!store.queue_reread_one(session).unwrap(), "a conversation is not queued");
+        as_note_session(&store, session);
         assert!(store.queue_reread_one(session).unwrap());
-        let s = &store.list_sessions(10, None).unwrap()[0];
+        let s = &store.list_sessions_of(10, None, Kinds::Notes).unwrap()[0];
         assert!(s.reread_queued);
         assert_eq!(s.extract_state, "done", "queued, not unread");
         assert_eq!(store.ideas(None).unwrap().len(), 1, "earlier ideas are kept");
@@ -6164,16 +6335,18 @@ mod tests {
     fn an_interrupted_reread_is_still_a_read_conversation() {
         let mut store = Store::open_in_memory().unwrap();
         let (reread, _) = session_with(&mut store, "latency is the problem");
+        as_note_session(&store, reread);
         store.set_extract_state(reread, "done", None).unwrap();
         store.queue_reread_one(reread).unwrap();
         store.set_extract_state(reread, "extracting", None).unwrap();
 
         let (first, _) = session_with(&mut store, "another line of thought");
+        as_note_session(&store, first);
         store.set_extract_state(first, "extracting", None).unwrap();
 
         store.reset_stale_extractions().unwrap();
 
-        let all = store.list_sessions(10, None).unwrap();
+        let all = store.list_sessions_of(10, None, Kinds::Notes).unwrap();
         let r = all.iter().find(|s| s.id == reread).unwrap();
         let f = all.iter().find(|s| s.id == first).unwrap();
         assert_eq!(r.extract_state, "done", "keeps the state its earlier read earned");

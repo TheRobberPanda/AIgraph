@@ -276,6 +276,10 @@ pub struct SourceView {
     pub before: String,
     pub highlight: String,
     pub after: String,
+    /// The note the quote was read from, when it was read from one: the sheet
+    /// offers to open it.
+    #[serde(default)]
+    pub note_id: Option<i64>,
 }
 
 /// The archived conversation, split around one quote. The split happens in

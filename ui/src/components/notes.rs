@@ -62,14 +62,15 @@ use crate::shared::escape::use_escape_layer;
 use crate::shared::i18n::{t, tv};
 use crate::shared::notes::{
     add_note_version, ai_html, canonical_html, clip, create_note, edit_rows, get_note, join_blocks,
-    list_note_comments, list_note_versions, list_notes, mark_fresh, note_ai, note_auto_title,
-    note_edit_other, note_instruct, note_suggest_prompts, paste_html, save_note, take_fresh,
-    utf16_span, AiAction, EditKind, EditRow, NoteChange, NoteComment, NoteSummary, PageBlock,
-    NOTE_CHANGED, WAS_ATTR,
+    list_note_comments, list_note_versions, list_notes, map_state_key, mark_fresh, note_ai,
+    note_auto_title, note_edit_other, note_instruct, note_suggest_prompts, paste_html, save_note,
+    take_fresh, utf16_span, AiAction, EditKind, EditRow, NoteChange, NoteComment, NoteSummary,
+    PageBlock, NOTES_CHANGED, NOTE_CHANGED, WAS_ATTR,
 };
 use crate::shared::notice::{notify, warn};
 use crate::shared::polish::{self, BlockInfo, PID_ATTR};
 use crate::shared::settings::{live_settings, setting};
+use crate::tauri::listen_scoped;
 
 use comments::{CommentLayer, Spot};
 use editor_menu::EditorMenu;
@@ -610,6 +611,10 @@ fn Editor(
     let auto_title = setting(|s| s.auto_title);
     let from_chat = RwSignal::new(false);
     let load_error = RwSignal::new(None::<String>);
+    // How much of the writer's words is on the map, said under the title. Read
+    // with the note, and again whenever the notes change: a save moves it, and
+    // so does mapping the note from the list.
+    let map_state = RwSignal::new(String::new());
     let menu = RwSignal::new(None::<Captured>);
     // The yellow words that were right-clicked, and the menu offered for them.
     let ai_menu = RwSignal::new(None::<AiMenu>);
@@ -690,6 +695,7 @@ fn Editor(
                 let body = if note.body.trim().is_empty() { EMPTY_PAGE } else { note.body.as_str() };
                 el.set_inner_html(body);
                 let _ = ed.title.try_set(note.title);
+                let _ = map_state.try_set(note.map_state);
                 let _ = from_chat.try_set(note.source_session_id.is_some());
                 let _ = ed.blank.try_set(page_is_blank(&el));
                 ed.snap.try_update_value(|s| {
@@ -734,6 +740,16 @@ fn Editor(
                 let _ = load_error.try_set(Some(e));
             }
         }
+    });
+
+    // Saved, mapped from the list, read: say how much of the page is on the map
+    // as it now stands. Only the wording is taken; the page is the editor's.
+    listen_scoped::<serde_json::Value>(NOTES_CHANGED, move |_| {
+        leptos::task::spawn_local(async move {
+            if let Ok(note) = get_note(id).await {
+                let _ = map_state.try_set(note.map_state);
+            }
+        });
     });
 
     // Renamed from the list while this page is open: take it as it now is, or
@@ -985,6 +1001,17 @@ fn Editor(
                     </button>
                 })}
             </div>
+            // A small, quiet line under the title, and nothing for a page with
+            // none of the writer's own words in it.
+            {move || {
+                map_state_key(&map_state.get()).map(|key| {
+                    view! {
+                        <p class=format!("nt-map-line {}", map_state.get()) data-tip=move || t("note_map_tip")>
+                            {t(key)}
+                        </p>
+                    }
+                })
+            }}
 
             <div class="nt-toolbar" role="toolbar">
                 <button

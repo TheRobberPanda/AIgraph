@@ -1531,9 +1531,6 @@ fn head_menu(sh: Shell) -> AnyView {
                     // Archived or deleted, it is no longer the conversation
                     // being had, so the chat starts over rather than showing
                     // something that is gone.
-                    if change == SessionChange::Read {
-                        return;
-                    }
                     if change == SessionChange::Archived && archived {
                         return;
                     }

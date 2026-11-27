@@ -29,6 +29,8 @@ note ([[invariants]] #11, #24).
 | Naming a note: prompt, what is sent (`excerpt`), the stable `text_hash`, `worth_titling`, reply cleaning (`clean`) | `src-tauri/src/notes/title.rs` |
 | Shared: fit texts to a budget (`fit`, `clip`), strip bullets and quotes, `verbatim` | `src-tauri/src/notes/text.rs` |
 | Rows: list, get, create, save, rename, move, archive, trash, conversation → note, rating and reading queries; versions and comments of paragraphs (`add_note_version`, `list_note_versions`, `record_edited_snapshots` with its debounce and cap, `add_note_comment`, `list_note_comments`, `delete_note_comment`); empty notes (`purge_empty_notes`); naming (`title_candidate`, `set_auto_title`, `TitleCandidate`) | `src-tauri/src/store/notes.rs` |
+| What of a page is on the map (pure): paragraphs with the person's words and the model's, FNV hash, `unmapped`, `has_work`, `map_state` | `src-tauri/src/notes/mapping.rs` |
+| A note's hidden source session: `map_note`, `map_notes`, the status index, keeping the log in step with the note, `drop_note_source` | `src-tauri/src/store/note_maps.rs` |
 | Coined terms and the `definitions` table | `src-tauri/src/store/mod.rs` `accept_term`, `definitions_where` |
 | Mirror file: `<app data>/notes/<id>.md` with AI spans as `<ai>…</ai>` | `notes/mod.rs` `mirror_dir`, `write_mirror`, `to_markdown` |
 | Commands | `commands.rs`, section "Notes" at the end (see below) |
@@ -49,6 +51,10 @@ Every one is in the "Notes" section at the end of `commands.rs`, registered in `
   `delete_note` (the bin; refused for a note with a conversation behind it),
   `sync_session_notes`. The ones that touch a conversation's note also emit `ideas:changed`.
 - **Naming:** `note_auto_title(note_id) -> Option<String>` (see "Automatic titles"); it emits `notes:changed` when it writes.
+- **The map:** `map_notes(folder) -> usize` (every note not set aside that has unmapped words is put on the
+  list to be read; returns how many notes now wait), `map_note(note_id) -> usize` (paragraphs appended). Both
+  emit `notes:changed` and `ideas:changed`, call no model, and are called by the Map ideas path and the note
+  row's **Map ideas** menu item. The window's Map ideas path runs `map_notes` before it reads.
 - **Writing help:** `note_ai`, `note_suggest_prompts`.
 - **The Editor menu (one paragraph at a time):** `note_polish(tasks, paragraph, before, after) -> Polished`,
   `add_note_version(note_id, pid, kind, html) -> i64`, `list_note_versions(note_id)`,
@@ -75,8 +81,12 @@ Polished     { text: string, comment: string }          // either may be empty
 NoteVersion  { id, pid, kind: "original"|"ai"|"edited", html, created_at }
 NoteComment  { id, pid, text, created_at }
 TermProposal { term, definition, note_ids: [i64], quotes: [string] }
-NoteSummary  { id, folder_id, title, preview, source_session_id, quality, quality_why, words, archived, updated_at }
+NoteSummary  { id, folder_id, title, preview, source_session_id, quality, quality_why, words, archived, updated_at,
+               map_state: "empty"|"none"|"slightly"|"partly"|"mostly"|"mapped" }
 ```
+
+`get_note` returns the `Note` with the same `map_state`; the editor says it in a small muted line under the
+title (`nt-map-line`) and the Notes list as the last part of a row's subtext (`rail-map`).
 
 ### The preview of a note with no words
 
@@ -396,7 +406,8 @@ how many changes went in.
 
 A note is **empty** when all of these hold: its title is blank (whitespace counts as blank); its body has no
 words in it, the model's or the writer's (`notes::to_plain` is blank); no conversation made it
-(`source_session_id`) or was had about it (`session_notes`); it has no `note_versions` and no `note_comments`.
+(`source_session_id`) or was had about it (`session_notes`); it has no `note_versions` and no `note_comments`;
+and nothing was ever mapped from it (no `note_maps` row: ideas may stand on its log).
 A title with no body is **not** empty. Folder and archive state do not matter.
 
 `Store::purge_empty_notes(notes_dir)` deletes every such note **for good**: no bin entry (there is nothing to
@@ -445,11 +456,52 @@ Known and accepted: the editor sends its title with every save, so a save alread
 title that reaches the store just after the model's title was written reads as the writer clearing it. It heals
 itself (a cleared title forgets the hash, so the note is named again after the next minute of quiet).
 
-## Notes are not the map
+## The map is made from notes
 
-A note is writing the person keeps. It does not produce ideas or quotes by itself. Making ideas from a
-conversation is extraction ([[extraction]]), and that works from transcripts, not from notes. A coined
-term is a definition, not an idea: it has no evidence and is not on the map.
+The owner's decision: **we only map notes, not conversations.** The ideas, quotes and nodes on the map are
+read out of the words in notes. A conversation reaches the map through the note it became (every filed
+conversation already gets its note, `sync_session_notes`), and a page the person only typed is mapped like
+any other. A coined term is still a definition, not an idea: it has no evidence and is not on the map.
+
+How, without rewriting extraction ([[extraction]] works on a session's turns and checks every quote against
+the transcript): each mapped note has one **source session**, a hidden session (`sessions.kind = 'note'`,
+`model = 'note/<id>'`, `title` kept equal to the note's, `folder_id` and `archived` kept in step) whose
+transcript is a *log of what has been mapped* of the note. `note_maps` links note to session and
+`note_map_paras` records, per paragraph id (`data-pid`), a hash of the person's words and their count. Code:
+`notes/mapping.rs` (pure: paragraphs, hashes, status) and `store/note_maps.rs` (the rows).
+
+- **Mapping a note** (`Store::map_note`, command `map_note`; `map_notes(folder)` for many) appends only its
+  *unmapped* paragraphs, in page order, as new turns at the end of the source session, in one transaction
+  with their `note_map_paras` rows. It reuses `write_extension`, the code `extend_session` grows a
+  conversation with, so nothing before the join moves, evidence stays valid, and the extractor reads only
+  the turns after `digested_turns`. The transcript is rendered by `session::transcript::render`
+  ([[invariants]] #4). **It calls no model**: it only puts words on the list, and reading waits for the
+  person (#10). A body with no paragraph ids is given them first (not an edit: `updated_at` stays).
+- **What a paragraph becomes.** The person's words (plain text, whitespace collapsed, entities decoded) as a
+  `user` turn; a heading or quote the same. A paragraph that is wholly yellow (`span.ai`) becomes an
+  `assistant` turn so the extractor has the context, is never counted as the person's and is not worth a read
+  on its own, so it waits until some of the person's words come to go with it. A mixed paragraph is the
+  person's words alone. An edited paragraph is appended again and the old turn stays; a deleted one stays in
+  the log (#8). A note being read right now (`extracting`) is skipped: a read counts the turns when it ends.
+- **Status.** `notes::mapping::map_state` over the person's words only: `empty` (none; no label), `none`
+  (never mapped), then by share mapped `slightly` (> 0), `partly` (>= 0.33), `mostly` (>= 0.66), `mapped`
+  (>= 0.999). A paragraph is mapped when its id is in `note_map_paras` with the same hash. Returned as
+  `NoteSummary.map_state` (one query for the whole list, `note_maps::map_index`) and on `Note.map_state`. It
+  turns to `mapped` when the words are in the log, not when the read ends; the wording is "mapped out",
+  "mostly mapped out", "partly mapped out", "slightly mapped out", "not mapped out".
+- **The note owns its log.** Naming a note (the writer's `save_note`/`rename_note`, or the model's
+  `set_auto_title`) names its session; moving or setting aside a note (or the
+  conversation it was made from) does the same to the session (`follow_note`, `follow_notes_of`,
+  `follow_all` after a merge is undone). Deleting a note, or the conversation it was made from, deletes the
+  source session in the same transaction (`drop_note_source`): ideas that stood only on it are **archived,
+  not deleted**. Mapping is not carried through the bin; a note restored from it is mapped again as new.
+- **Not a conversation.** The session is hidden from every list of conversations, and by-id commands that
+  would rename, file, set aside or bin it refuse (`refuse_note_session`): change the note instead. Who sees
+  what is the table in [[store-and-schema]].
+- **Reading it.** Click-to-source shows the log as the transcript it is, with an **Open the note** button
+  (`ConversationFile`, via `SessionSummary`/`ConversationView`/`SourceView` `kind` and `note_id`, and
+  `shared::notes::OPEN_NOTE` which the window answers with `show_note`). A conversation that was already read
+  keeps its ideas; it is never queued again.
 
 ## Tests
 

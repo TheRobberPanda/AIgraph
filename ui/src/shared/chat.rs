@@ -318,6 +318,22 @@ pub struct SessionSummary {
     /// until the backend sends it.
     #[serde(default)]
     pub modes: Vec<String>,
+    /// `"chat"` for a conversation (empty until the backend sends it), `"note"`
+    /// for the hidden source session of a note: a log of what was mapped of it,
+    /// named by the note. Only the lists that name where an idea came from get
+    /// one (`list_all_sessions`, `pending_sessions`).
+    #[serde(default)]
+    pub kind: String,
+    /// The note a `"note"` session is the log of.
+    #[serde(default)]
+    pub note_id: Option<i64>,
+}
+
+impl SessionSummary {
+    /// Whether this is a note's source session rather than a conversation.
+    pub fn is_note_log(&self) -> bool {
+        self.kind == "note"
+    }
 }
 
 /// Archive the current session and clear the stream. `None` if nothing was
@@ -334,9 +350,21 @@ pub async fn record_chat_mode(mode: &str) -> R<()> {
     invoke("record_chat_mode", json!({ "mode": mode })).await
 }
 
-/// Conversations in one folder, or every folder when `None`.
+/// Conversations in one folder, or every folder when `None`. Never a note's
+/// source session: that is the log of what was mapped, not a conversation.
 pub async fn list_sessions(folder: Option<i64>) -> R<Vec<SessionSummary>> {
     invoke("list_sessions", json!({ "folder": folder })).await
+}
+
+/// The conversations and the notes' source sessions, for the places that name
+/// where an idea came from (the Ideas panel): a note's is titled by the note.
+pub async fn list_all_sessions(folder: Option<i64>) -> R<Vec<SessionSummary>> {
+    invoke("list_sessions", json!({ "folder": folder, "kinds": "all" })).await
+}
+
+/// The notes' source sessions alone: what is waiting to be read, or has been.
+pub async fn list_note_sessions(folder: Option<i64>) -> R<Vec<SessionSummary>> {
+    invoke("list_sessions", json!({ "folder": folder, "kinds": "note" })).await
 }
 
 thread_local! {

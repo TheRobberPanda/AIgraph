@@ -30,7 +30,8 @@ Modules are the pipeline stages; each holds an invariant. Order matters.
 - `embed/`       — multilingual-e5-small (CPU, `query: ` prefix) + NLI mDeBERTa
                    fp16, both CPU-only. Local vectors for shortlisting and
                    layout; never leaves the machine.
-- `store/`       — SQLite + markdown the user owns. `schema.rs`.
+- `store/`       — SQLite + markdown the user owns. `schema.rs`. `note_maps.rs` = a
+                   note's hidden source session (what extraction reads).
 
 ## Other backend modules (`src-tauri/src/`)
 
@@ -58,7 +59,9 @@ Modules are the pipeline stages; each holds an invariant. Order matters.
                    request and the checks on a rewrite. `versions.rs` = which paragraphs a
                    save changed while they held model text (the history's `edited` rows).
                    `title.rs` = the prompt and reply cleaning for naming an unnamed note
-                   (`note_auto_title`). `mod.rs` =
+                   (`note_auto_title`). `mapping.rs` = what of a page is on
+                   the map (the map is made from notes: paragraphs, hashes, "mapped out"
+                   status; rows in `store/note_maps.rs`). `mod.rs` =
                    sanitiser, paragraph ids, plain/markdown renderers, prompts and reply cleaning
                    for `note_ai` / `note_suggest_prompts`. Rows (and a paragraph's
                    versions and comments), and the one-off

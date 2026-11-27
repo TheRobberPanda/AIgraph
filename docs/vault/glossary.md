@@ -14,12 +14,19 @@ words, the UI word is what the person sees and the code word is in parentheses.
 - **Live conversation** — the one being had right now, held in memory and journaled.
   (`commands::Conversation`, `journal::Live`.)
 - **Turn** — one message, from the person or from the model. Stored in `turns`.
-- **Session** — an archived conversation (`sessions` row). Has a category, subtags, a
+- **Session** — an archived conversation (`sessions` row, `kind = 'chat'`). Has a category, subtags, a
   title, an extraction state, a note once filed.
+- **Source session (of a note)** — the hidden session (`sessions.kind = 'note'`) that logs what has been
+  mapped of one note: its turns are the note's mapped paragraphs. Not a conversation; the reading pipeline
+  hangs on it. `note_maps`, `store/note_maps.rs`.
+- **Mapped / mapped out** — a paragraph is mapped when its id is in `note_map_paras` with the same hash of the
+  person's words; a note's `map_state` ("mapped out", "mostly…", "partly…", "slightly…", "not mapped out")
+  says how much of the person's own words is. `notes/mapping.rs`.
+- **Map ideas** — put the notes' unmapped words on the list (`map_notes`, no model), then read what waits.
 - **Fork** — a branch of a conversation made by editing or regenerating a turn.
   (`journal::Fork`, `session_forks`, `forks.rs`.)
-- **Read / read back** — extraction of a session into ideas. Button: Read. Waiting
-  page: "waiting to be read". Stop is a decision (`stop_digest`).
+- **Read / read back** — extraction of a note's source session into ideas (the map is made from notes, not
+  conversations). Waiting page: "Notes waiting to be mapped". Stop is a decision (`stop_digest`).
 - **Digest** — the extraction pass itself (`extract::run`). Older name in comments.
 - **Idea** — a verified claim, a node on the map. Has a `title` (glanceable name), a
   `claim` (the sentence), a `tag` (subject, colours the map), `revision`, and may be

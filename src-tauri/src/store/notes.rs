@@ -35,6 +35,9 @@ pub struct Note {
     pub archived: bool,
     pub created_at: String,
     pub updated_at: String,
+    /// How much of the person's words has been put on the map, as for
+    /// [`NoteSummary::map_state`]; the editor says it under the title.
+    pub map_state: String,
 }
 
 /// A note as a list shows it: no body, a line of preview in its place.
@@ -51,6 +54,10 @@ pub struct NoteSummary {
     pub words: usize,
     pub archived: bool,
     pub updated_at: String,
+    /// How much of the person's words has been put on the map: `empty` (none of
+    /// their own words, no label), `none`, `slightly`, `partly`, `mostly` or
+    /// `mapped` (`notes::mapping::map_state`).
+    pub map_state: String,
 }
 
 /// What a paragraph said before the model rewrote it (see `note_versions` in
@@ -130,15 +137,26 @@ fn note_from_row(r: &Row) -> rusqlite::Result<Note> {
         archived: r.get::<_, i64>(7)? != 0,
         created_at: r.get(8)?,
         updated_at: r.get(9)?,
+        map_state: String::new(),
     })
 }
 
-/// Reads the columns of [`SUMMARY_COLUMNS`] in that order.
-fn summary_from_row(r: &Row) -> rusqlite::Result<NoteSummary> {
+/// What of each note's paragraphs is in its log, for the notes being listed: note
+/// id, then paragraph id to hash (`note_map_paras`).
+type MapIndex = std::collections::HashMap<i64, std::collections::HashMap<String, i64>>;
+
+/// Reads the columns of [`SUMMARY_COLUMNS`] in that order. `mapped` is what is
+/// known of the notes' logs, read for all of them at once.
+fn summary_from_row(r: &Row, mapped: &MapIndex) -> rusqlite::Result<NoteSummary> {
+    let id: i64 = r.get(0)?;
     let body: String = r.get(3)?;
     let (preview, words) = notes::summarise(&body, PREVIEW_CHARS);
+    let none = std::collections::HashMap::new();
+    let map_state =
+        notes::mapping::map_state(&notes::mapping::paragraphs(&body), mapped.get(&id).unwrap_or(&none))
+            .to_string();
     Ok(NoteSummary {
-        id: r.get(0)?,
+        id,
         folder_id: r.get(1)?,
         title: r.get(2)?,
         preview,
@@ -148,6 +166,7 @@ fn summary_from_row(r: &Row) -> rusqlite::Result<NoteSummary> {
         words,
         archived: r.get::<_, i64>(6)? != 0,
         updated_at: r.get(7)?,
+        map_state,
     })
 }
 
@@ -295,12 +314,15 @@ impl Store {
     /// words of its own is previewed by the opening of a conversation about it
     /// (see [`CONVERSATION_OPENINGS`]), so its row is not a blank.
     pub fn list_notes(&self, folder: Option<i64>, archived: bool) -> Result<Vec<NoteSummary>> {
+        // What is mapped of every note in one query, not one per row.
+        let mapped = super::note_maps::map_index(&self.conn, folder, archived)?;
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT {SUMMARY_COLUMNS} FROM notes
              WHERE (?1 IS NULL OR folder_id = ?1) AND archived = ?2
              ORDER BY updated_at DESC, id DESC"
         ))?;
-        let rows = stmt.query_map(params![folder, archived as i64], summary_from_row)?;
+        let rows = stmt
+            .query_map(params![folder, archived as i64], |r| summary_from_row(r, &mapped))?;
         let mut list: Vec<NoteSummary> = rows.collect::<rusqlite::Result<_>>()?;
         self.preview_blank_from_conversations(&mut list)?;
         Ok(list)
@@ -348,6 +370,11 @@ impl Store {
             self.conn.execute("UPDATE notes SET body = ?2 WHERE id = ?1", params![id, ided])?;
             note.body = ided;
         }
+        note.map_state = notes::mapping::map_state(
+            &notes::mapping::paragraphs(&note.body),
+            &super::note_maps::mapped_of(&self.conn, id)?,
+        )
+        .to_string();
         Ok(note)
     }
 
@@ -356,10 +383,11 @@ impl Store {
     }
 
     fn note_summary_opt(&self, id: i64) -> Result<Option<NoteSummary>> {
+        let mapped = MapIndex::from([(id, super::note_maps::mapped_of(&self.conn, id)?)]);
         let mut stmt = self
             .conn
             .prepare_cached(&format!("SELECT {SUMMARY_COLUMNS} FROM notes WHERE id = ?1"))?;
-        Ok(stmt.query_row([id], summary_from_row).optional()?)
+        Ok(stmt.query_row([id], |r| summary_from_row(r, &mapped)).optional()?)
     }
 
     /// The list rows of these notes, in the order given. An id with no note, or
@@ -541,6 +569,9 @@ impl Store {
             }
             tx.commit()?;
         }
+        if old_title != title {
+            super::note_maps::sync_title(&self.conn, id, &title)?;
+        }
         if let Some(dir) = notes_dir {
             notes::write_mirror(dir, id, &title, &body);
         }
@@ -571,6 +602,7 @@ impl Store {
         if changed == 0 {
             return Err(missing(id));
         }
+        super::note_maps::sync_title(&self.conn, id, &title)?;
         if let Some(dir) = notes_dir {
             let body: String =
                 self.conn.query_row("SELECT body FROM notes WHERE id = ?1", [id], |r| r.get(0))?;
@@ -698,6 +730,8 @@ impl Store {
         if let Some(session) = session {
             super::put_session_in_folder(&tx, session, folder)?;
         }
+        // The log of what was mapped moves with the page.
+        super::note_maps::follow_note(&tx, id)?;
         tx.commit()?;
         Ok(())
     }
@@ -718,6 +752,8 @@ impl Store {
         if let Some(session) = session {
             super::put_session_archived(&tx, session, archived)?;
         }
+        // A page set aside is not read, and its log goes with it.
+        super::note_maps::follow_note(&tx, id)?;
         tx.commit()?;
         Ok(())
     }
@@ -768,6 +804,9 @@ impl Store {
              VALUES ('note', ?1, ?2, ?3, ?4)",
             params![label, detail, Utc::now().to_rfc3339(), payload],
         )?;
+        // What was mapped of it goes: the hidden log is deleted (its ideas
+        // archived, not lost), and a page restored from the bin is mapped anew.
+        super::note_maps::drop_note_source(&tx, id)?;
         tx.execute("DELETE FROM notes WHERE id = ?1", [id])?;
         tx.commit()?;
 
@@ -793,7 +832,9 @@ impl Store {
                  WHERE n.source_session_id IS NULL
                    AND NOT EXISTS (SELECT 1 FROM session_notes s WHERE s.note_id = n.id)
                    AND NOT EXISTS (SELECT 1 FROM note_comments c WHERE c.note_id = n.id)
-                   AND NOT EXISTS (SELECT 1 FROM note_versions v WHERE v.note_id = n.id)",
+                   AND NOT EXISTS (SELECT 1 FROM note_versions v WHERE v.note_id = n.id)
+                   -- Words were mapped from it once: the ideas stand on its log.
+                   AND NOT EXISTS (SELECT 1 FROM note_maps m WHERE m.note_id = n.id)",
             )?;
             let rows = stmt.query_map([], |r| {
                 Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
@@ -872,6 +913,8 @@ impl Store {
         if changed == 0 {
             return Ok(false);
         }
+        // A named note's source session is named the same.
+        super::note_maps::sync_title(&self.conn, id, &title)?;
         if let Some(dir) = notes_dir {
             let body: String =
                 self.conn.query_row("SELECT body FROM notes WHERE id = ?1", [id], |r| r.get(0))?;
@@ -908,6 +951,9 @@ impl Store {
                         COALESCE((SELECT f.id FROM folders f WHERE f.id = s.folder_id), 1)
                  FROM sessions s
                  WHERE s.ended_at IS NOT NULL
+                   -- A note's own source session is a log of words that are a
+                   -- note already, not a conversation to make one of.
+                   AND s.kind = 'chat'
                    AND EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id)
                    AND NOT EXISTS (SELECT 1 FROM notes n WHERE n.source_session_id = s.id)
                  ORDER BY s.id",

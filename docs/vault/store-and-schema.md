@@ -17,6 +17,7 @@ Stage invariant: no lock-in. Markdown copies of the person's material sit beside
 | `Store` type, all queries, all row structs (`SessionSummary`, `StoredIdea`, `ConversationView`, `IdeaView`, `Graph`, `Diagnostics`, `Definition`, `MakeOutputRow`, …) | `src-tauri/src/store/mod.rs` (about 7,200 lines; search by symbol) |
 | Schema, migrations, sync tracking triggers | `src-tauri/src/store/schema.rs` |
 | Notes rows: list, get, save, rename, move, archive, trash, conversation → note, and the reading and rating queries (`note_texts`, `recent_note_texts`, `rate_candidates`, `set_note_quality`, `note_summaries`); a paragraph's versions and comments (`add_note_version`, `list_note_versions`, `record_edited_snapshots` (called by `save_note`), `add_note_comment`, `list_note_comments`, `delete_note_comment`) and how they ride in the bin (`attach_extras`, `restore_note`) | `src-tauri/src/store/notes.rs` (what a body may contain is `crate::notes`) |
+| A note's hidden source session and its status: `map_note`, `map_notes`, `map_index`, `follow_note`, `drop_note_source`, `refuse_note_session` | `src-tauri/src/store/note_maps.rs` (tests there; the pure half is `crate::notes::mapping`) |
 | Definitions (found in conversations, and coined from notes): `replace_definitions`, `definitions_where`, `accept_term` | `src-tauri/src/store/mod.rs` |
 | Main ideas and their links: `create_main_idea`, `link_ideas`, `unlink_ideas`, `groupable`, `ideas_to_rate`, `set_idea_quality` | `src-tauri/src/store/hierarchy.rs` (tests: `store/hierarchy/tests.rs`) |
 | `AppState.store` (a `tokio::sync::Mutex<Store>`) | `src-tauri/src/commands.rs` |
@@ -41,7 +42,8 @@ exist precisely so that nothing is lost.
 
 Columns added by `migrate` after the first release, each probed with `pragma_table_info` and added
 with `ALTER TABLE … ADD COLUMN` (and also in `SCHEMA` for new databases, where the table lives
-there): `sessions.category`, `subtags`, `category_locked`; `definitions.edited`, `binned_at`, `origin`
+there): `sessions.category`, `subtags`, `category_locked`, `kind` (`'chat'`: every old session is a
+conversation); `definitions.edited`, `binned_at`, `origin`
 (`'said'`), `note_ids` (`''`), `folder_id`; `notes.quality_rated_at`, `notes.title_auto` (`0`), `notes.titled_hash` (null). `ideas.kind` (`'extracted'`), `made_by` (`'model'`), `folder_id`, `quality`, `quality_why` (`''`),
 `quality_rated_at`, and the table `idea_links` with its index (see Idea hierarchy below). `notes` is created by `SCHEMA`
 only, so `migrate` adds its column only when the table is there. The `trash` table's `CHECK` on
@@ -53,7 +55,11 @@ only, so `migrate` adds its column only when the table is there. The `trash` tab
 Folders and conversations:
 - `folders`, `folder_merges`: where thinking is filed; merges are kept so they can be undone.
 - `sessions`: one row per archived conversation. Has `category` (one word; the old comma list was
-  reduced to its first entry), title, subtags, extraction state, forks, archive flag.
+  reduced to its first entry), title, subtags, extraction state, forks, archive flag, and `kind`: `chat`
+  (a conversation the person had) or `note` (the **hidden source session of a note**: a log of the
+  paragraphs of it that were mapped, `model = 'note/<id>'`, `title` kept equal to the note's and
+  `title_locked`, `folder_id` and `archived` kept in step). Which lists see which kind is the table below;
+  never test `model LIKE 'note/%'` (an MCP `add_note` conversation has `note/mcp`), test `kind`.
 - `turns`: messages, with `start`/`end` offsets into the whole transcript.
 - `nudges`, `session_nudges`: repeat nudges. `recall_mentions`: recall marks filed with a conversation. Fork spans are stored on the session (`set_session_forks`).
 - `deleted_messages`: messages rewound past, kept so the rewind can be restored; not in `trash`
@@ -121,6 +127,14 @@ Outputs and notes:
   (`updated_at` stays). See [[notes-subsystem]] ("Version history") and [[invariants]] #11.
 - `note_comments`: `id`, `note_id` (`ON DELETE CASCADE`), `pid`, `text`, `created_at`; index on `(note_id, pid)`.
   An editor's note on a paragraph, shown beside it and never part of the body. Not synced.
+- `note_maps`: `note_id` (primary key, `ON DELETE CASCADE`), `session_id` (`ON DELETE CASCADE`): a note and its
+  source session. Not synced; not carried through the bin (a restored note is mapped anew). The code that
+  deletes a note deletes the session in the same transaction (`drop_note_source`), archiving the ideas that stood
+  only on it.
+- `note_map_paras`: `(note_id, pid)` primary key, `hash` (FNV-1a of the person's words, stored, so the
+  algorithm must not change), `words`, `mapped_at`; `note_id` cascades. What of each paragraph is in the log;
+  the note's "mapped out" wording is worked out from it (`notes::mapping::map_state`). A row of a paragraph
+  since deleted stays until the note goes.
 - `trash`: the bin. Restorable until purged (`restore_trash_item`, `purge_trash_item`). `kind` is one of
   `session`, `idea`, `make_output`, `note`; a conversation's notes ride inside its own snapshot rather
   than as entries of their own. A note's snapshot is `SELECT * FROM notes`, so a column added later
@@ -216,6 +230,37 @@ main idea an empty evidence list.
 is moved to the survivor (`UPDATE OR IGNORE`, then the leftovers are deleted, so a link the survivor
 already had is not repeated and none ever names a folded idea). `undo_merge` brings the idea back
 without its links: they stay with the survivor.
+
+## Who sees a note's source session (`sessions.kind = 'note'`)
+
+The filter is for **lists**; lookups by id never filter, so an idea's evidence, its file and click-to-source
+always resolve. `Kinds` (`Chats` / `Notes` / `All`) is how a listing says which it means; `list_sessions` is
+`Chats`. Every `sessions` query in `src-tauri/src` was decided once; a new one decides again.
+
+| Query / place | Decision |
+|---|---|
+| `list_sessions` (the Notes list's conversation rows, the chat rail and recents, the helper, MCP `list_conversations`, `export_everything`) | **hidden** (`Kinds::Chats`) |
+| `list_sessions_of(.., Notes)` (`pending_sessions`) and `(.., All)` (the Ideas panel via `list_sessions` with `kinds: "all"`, the idea file's tags) | **shown**, asked for |
+| `archived_sessions` (Archive place) | **hidden**: conversations only; a set-aside note is in the Notes list |
+| `pending_extraction(_in)`, `queue_reread*`, `stalled`, `diagnostics.sessions_pending`, `drain_pending_in` | **notes only**: a conversation is never queued, read automatically or counted as waiting |
+| `reextract_session` on a conversation | refused with a plain sentence (the note is what is mapped) |
+| `sync_session_notes` | **hidden**: never makes a note of a source session |
+| `folder_turns` (Make and Ask packing) | **hidden**: the note's words are the record, and a conversation's note would repeat its turns |
+| `has_transcript` (import duplicate check) | **hidden** |
+| `folders().session_count` (conversations per folder) | **hidden** |
+| `session_categories_in`, `category_usage`, `uncategorised_read_sessions` | **hidden** (the category lists are of conversations); `rename_category`/`delete_category` still touch every row |
+| `selectable` (Make's picker) | **shown once it has ideas**, titled by the note |
+| `graph` conversation nodes | **shown once it has ideas**, labelled by the note, with `note_id` so the menu opens the note |
+| `ideas`, `idea_view`, `book_rows`, `idea_threads`, `recalls_elsewhere`, `recall_ideas`, `tags_in`, `engine_pool`, `ideas_for_sweep`, `definitions_where`, `hierarchy.rs` joins | **shown**: they go through `evidence`, and ideas read from notes are the person's ideas |
+| `source_view`, `conversation_view`, `transcript`, `turns`, `session_*` by id, `extract_session_inner`, `save_*`, `clear_extraction`, `output_sources` | **by id, unfiltered**; the first two carry `kind`/`note_id` |
+| `rename_session`, `set_session_category`, `set_session_folder`, `set_session_archived`, `trash_session` | **refused** for a note's session (`refuse_note_session`); the note is what changes, and its log follows (`follow_note`) |
+| `delete_folder`, `merge_folders` | the log moves with its folder like any session; `unmerge_folders` ends with `follow_all` so a log is never left in another folder than its note |
+| `trash_note`, `trash_session` | delete the notes' source sessions (`drop_note_source`), ideas archived |
+| MCP `get_conversation` / `map` / `search_ideas` | by id / graph / ideas: a log is readable by id, its ideas are on the map |
+
+Known and left alone: `idea_threads` counts a conversation and the note it became as two sources of an
+idea read from both, and the Ideas panel's "By conversation" shows a note's log titled by the note (a
+"By note" wording is a follow-up).
 
 ## Tests
 

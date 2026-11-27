@@ -159,7 +159,7 @@ pub fn Agents(
                 </span>
             </div>
             <p class="blurb">
-                "Let Claude, Codex, Gemini and other agents search your ideas, read conversations and file new notes. Notes they add wait to be read, like an import — nothing becomes an idea without you."
+                "Let Claude, Codex, Gemini and other agents search your ideas, read conversations and file new notes. Notes they add wait to be mapped, like an import — nothing becomes an idea without you."
             </p>
             <div class="agent-tabs" role="tablist">
                 <For each=move || AGENTS.to_vec() key=|a| a.id let:a>

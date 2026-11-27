@@ -43,6 +43,10 @@ pub struct GraphNode {
     /// unrated, and for everything that is not an idea.
     #[serde(default)]
     pub quality: Option<f64>,
+    /// Conversations only: the note this is the log of, when the "conversation"
+    /// is a note's source session. Its menu opens the note.
+    #[serde(default)]
+    pub note_id: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]

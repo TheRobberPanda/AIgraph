@@ -11,7 +11,9 @@ use leptos::prelude::*;
 
 use crate::format::date_time;
 use crate::shared::escape::use_escape_layer;
+use crate::shared::i18n::t;
 use crate::shared::ideas::{source_view, Evidence, SourceView};
+use crate::shared::notes::OPEN_NOTE;
 
 /// A conversation around one quote, opened over the idea that cites it.
 #[component]
@@ -80,9 +82,31 @@ pub fn Source(evidence: Evidence, claim: String, on_close: Callback<()>) -> impl
                                 })
                         }}
                     </div>
-                    <button class="btn" on:click=move |_| on_close.run(())>
-                        "Close"
-                    </button>
+                    <span class="source-actions">
+                        // Read from a note, the words are in the note: this is
+                        // the log of what was mapped of it.
+                        {move || {
+                            view.get()
+                                .and_then(|v| v.note_id)
+                                .map(|id| {
+                                    view! {
+                                        <button
+                                            class="btn open-note"
+                                            data-tip=t("note_source_tip")
+                                            on:click=move |_| {
+                                                on_close.run(());
+                                                OPEN_NOTE.with(|b| b.emit(id));
+                                            }
+                                        >
+                                            {t("note_open_source")}
+                                        </button>
+                                    }
+                                })
+                        }}
+                        <button class="btn" on:click=move |_| on_close.run(())>
+                            "Close"
+                        </button>
+                    </span>
                 </header>
 
                 {move || {

@@ -26,6 +26,18 @@ never used. See [[invariants]] #2–#5.
 | Ideas then go to reconciliation | [[reconciliation]] |
 | UI | `ui/src/components/queue.rs`, `ui/src/app/read_button.rs`, `ui/src/components/deep.rs` (idea files), `ui/src/components/source.rs` (click-to-source) |
 
+## What is read: notes, through a source session
+
+The map is made from notes ([[notes-subsystem]] "The map is made from notes"). Extraction is unchanged, and
+still reads a **session**; the session it reads is a note's hidden source session (`sessions.kind = 'note'`),
+whose turns are the note's mapped paragraphs. Only such sessions are queued (`pending_extraction`); a
+conversation reaches the map through the note it became and is never queued or read on its own. Ideas already
+read from conversations keep their evidence untouched. Because a source session only grows at the end (turns
+are appended by `write_extension`, the code that continues a conversation), a second read takes only the
+turns after `digested_turns`, and every quote is still checked verbatim against the turn it came from
+([[invariants]] #2-#4). A note's session title is the note's and is locked, so a read never renames it.
+Mapping itself calls no model.
+
 ## Pipeline for one session
 
 1. **Load.** The session's turns, with forks resolved to the main path (`journal::main_turns`).

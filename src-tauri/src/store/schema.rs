@@ -46,7 +46,13 @@ CREATE TABLE IF NOT EXISTS sessions (
     -- ideas until the new read has actually succeeded.
     reread_queued INTEGER NOT NULL DEFAULT 0,
     -- The AI settings this conversation ran under, as JSON. See `migrate`.
-    ai_profile TEXT
+    ai_profile TEXT,
+    -- `chat` is a conversation the person had. `note` is the hidden source
+    -- session of a note: a log of the paragraphs of it that have been mapped,
+    -- there so that reading and every quote's check run on a transcript like any
+    -- other (`note_maps`). It is never listed as a conversation; see
+    -- `docs/vault/store-and-schema.md` for who sees which.
+    kind TEXT NOT NULL DEFAULT 'chat'
 );
 
 -- `start_byte`/`end_byte` locate this turn's CONTENT inside sessions.transcript.
@@ -480,6 +486,31 @@ CREATE TABLE IF NOT EXISTS note_comments (
 
 CREATE INDEX IF NOT EXISTS idx_note_comments_pid ON note_comments(note_id, pid);
 
+-- The map is made from notes. A note that has been mapped has one hidden source
+-- session (`sessions.kind = 'note'`), whose turns are the paragraphs of the note
+-- that were put in the log, in the order they were. Deleting the note ends
+-- the link, and the code that deletes a note deletes the session with it (its
+-- ideas are archived, not lost). Not synced; not carried through the bin: a note
+-- restored from it is mapped again as a new one.
+CREATE TABLE IF NOT EXISTS note_maps (
+    note_id    INTEGER PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE,
+    session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE
+);
+
+-- What of each paragraph (by its `data-pid`) is in that log: a hash of the
+-- person's words and how many there are. A paragraph is mapped when its id is
+-- here with the hash of what it says now; the note's "mapped out" wording is
+-- worked out from these (`notes::mapping`). Rows of paragraphs since deleted
+-- stay until the note goes: they are what was read.
+CREATE TABLE IF NOT EXISTS note_map_paras (
+    note_id   INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+    pid       TEXT NOT NULL,
+    hash      INTEGER NOT NULL,
+    words     INTEGER NOT NULL,
+    mapped_at TEXT NOT NULL,
+    PRIMARY KEY (note_id, pid)
+);
+
 -- Deleted on purpose, destroyed by accident. Every delete of a conversation,
 -- an idea, an output or a note moves its rows here whole, in one JSON snapshot,
 -- until it is restored or the bin is emptied. No foreign keys: a bin entry
@@ -875,6 +906,18 @@ pub fn migrate(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
                  (SELECT COUNT(*) FROM turns t WHERE t.session_id = sessions.id)
               WHERE extract_state = 'done';",
         )?;
+    }
+
+    // What a session is: a conversation the person had (`chat`, every row there
+    // was before) or the hidden log of a note's mapped paragraphs (`note`). Probed
+    // afresh, because the list above is from before the columns added since.
+    let has_kind: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'kind')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_kind {
+        conn.execute_batch("ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'chat';")?;
     }
 
     // Answers to the AI's notes. Created here as well as in the schema so a
@@ -1674,5 +1717,59 @@ mod sync_tests {
             .query_row("SELECT count(*) FROM relations WHERE kind = 'related'", [], |r| r.get(0))
             .unwrap();
         assert_eq!(related, 1, "a 'related' link is accepted after the rebuild");
+    }
+
+    #[test]
+    fn a_database_from_before_notes_were_mapped_gains_the_kind_and_the_two_tables() {
+        let conn = db();
+        conn.execute("INSERT INTO folders (id, name, created_at) VALUES (1, 'Root', 't')", []).ok();
+        conn.execute(
+            "INSERT INTO sessions (started_at, transcript, model, title) VALUES ('t', 'USER: hi', 'm', 'kept')",
+            [],
+        )
+        .unwrap();
+        // The tables as the last release left them.
+        conn.execute_batch(
+            "DROP TABLE note_map_paras; DROP TABLE note_maps; ALTER TABLE sessions DROP COLUMN kind;",
+        )
+        .unwrap();
+        assert!(!columns(&conn, "sessions").contains(&"kind".to_string()));
+
+        // What every open does: the schema is run again, then the migrations.
+        conn.execute_batch(SCHEMA).unwrap();
+        migrate(&conn).unwrap();
+        migrate(&conn).unwrap();
+
+        assert!(columns(&conn, "sessions").contains(&"kind".to_string()));
+        let (title, kind): (String, String) = conn
+            .query_row("SELECT title, kind FROM sessions", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(
+            (title.as_str(), kind.as_str()),
+            ("kept", "chat"),
+            "every old session is a conversation"
+        );
+        assert_eq!(columns(&conn, "note_maps"), ["note_id", "session_id"]);
+        assert_eq!(columns(&conn, "note_map_paras"), ["note_id", "pid", "hash", "words", "mapped_at"]);
+
+        // Both go with the note, and the link goes with the session.
+        conn.execute(
+            "INSERT INTO notes (id, title, body, created_at, updated_at) VALUES (1, 'n', '', 't', 't')",
+            [],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO note_maps (note_id, session_id) VALUES (1, 1)", []).unwrap();
+        conn.execute(
+            "INSERT INTO note_map_paras (note_id, pid, hash, words, mapped_at) VALUES (1, 'abcdef', 7, 3, 't')",
+            [],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM sessions", []).unwrap();
+        let links: i64 = conn.query_row("SELECT COUNT(*) FROM note_maps", [], |r| r.get(0)).unwrap();
+        assert_eq!(links, 0, "the link follows its session");
+        conn.execute("DELETE FROM notes", []).unwrap();
+        let paras: i64 =
+            conn.query_row("SELECT COUNT(*) FROM note_map_paras", [], |r| r.get(0)).unwrap();
+        assert_eq!(paras, 0, "what was mapped goes with its note");
     }
 }

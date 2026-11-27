@@ -117,6 +117,20 @@
 .nt-status { flex: none; font-family: var(--mono); font-size: 0.64rem; color: var(--faint); }
 .nt-status.busy { color: var(--muted); }
 .nt-status.failed { color: var(--danger); }
+/* How much of the page is on the map: one small muted line under the title, in
+   the same column. "Not mapped out" is the quietest. */
+.nt-map-line {
+  flex: none;
+  width: min(100%, 45rem);
+  margin: 0 auto;
+  padding: 0 1.2rem 0.3rem;
+  box-sizing: border-box;
+  font-family: var(--mono);
+  font-size: 0.64rem;
+  color: var(--muted);
+}
+.nt-map-line.none { color: var(--faint); }
+.nt-compact .nt-map-line { padding-left: 0.8rem; padding-right: 0.8rem; }
 
 /* Quiet: nothing here wants to be looked at until it is needed. */
 .nt-toolbar {

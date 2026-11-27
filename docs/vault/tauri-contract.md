@@ -48,7 +48,7 @@ Grep for the name before relying on it; some names are passed through variables.
 | `session:annotation` | annotation for a session | `commands.rs` |
 | `settings:changed` | the settings | `commands.rs` |
 | `model:changed` | selected kind, label, model | `commands.rs` |
-| `notes:changed` | none | emitted by every command that changes a note or the note list: `create_note`, `save_note`, `rename_note`, `move_note`, `archive_note`, `delete_note`, `note_auto_title` (only when it wrote a title), `delete_session` (when it binned notes), `restore_trash_item`, `move_session`, `set_session_archived` (a conversation and its note move together), `sync_notes`, `rate_note`, `rate_notes` (once, at the end, only if any were rated). UI constant `NOTES_CHANGED` in `ui/src/shared/notes.rs` |
+| `notes:changed` | none | emitted by every command that changes a note or the note list: `create_note`, `save_note`, `rename_note`, `move_note`, `archive_note`, `delete_note`, `note_auto_title` (only when it wrote a title), `delete_session` (when it binned notes), `restore_trash_item`, `move_session`, `set_session_archived` (a conversation and its note move together), `sync_notes`, `rate_note`, `rate_notes` (once, at the end, only if any were rated), `map_notes`, `map_note`, and the end of every read (`extract_session`, the queue drain: a note's wording and idea count move with it). UI constant `NOTES_CHANGED` in `ui/src/shared/notes.rs` |
 | `speech:download`, `speech:ready` | download progress; model ready | `commands.rs` |
 | `dictation:phrase`, `dictation:speaking`, `dictation:error` | dictation state | UI: grep `dictation:phrase` |
 | `intake:progress` | import progress | UI: grep `intake:progress` |
@@ -86,7 +86,7 @@ to look. Argument names are in the Rust signature in `commands.rs`.
   `foreign_recall_folders`, `category_kinds`, `set_category_meta`, `rename_category`,
   `delete_category`, `reset_default_categories`, `suggest_category_meta`, `rename_tag`.
 - **Notes:** `list_notes`, `get_note`, `create_note`, `save_note`, `rename_note`, `move_note`,
-  `archive_note`, `delete_note`, `sync_session_notes`, `note_ai`, `note_suggest_prompts` ([[notes-subsystem]]).
+  `archive_note`, `delete_note`, `sync_session_notes`, `map_notes`, `map_note`, `note_ai`, `note_suggest_prompts` ([[notes-subsystem]]).
   **Naming a note:** `note_auto_title(noteId) -> string | null` (null: not asked, nothing usable; emits `notes:changed`
   when it writes a title; wrapper `note_auto_title` in `ui/src/shared/notes.rs`).
   **The Editor menu:** `note_polish`, `add_note_version`, `list_note_versions`, `add_note_comment`,
@@ -136,13 +136,25 @@ be shown.
 | `rate_notes` | `folder: Option<i64>` (null is every folder) | how many were rated (at most 40 a call) | `notes:changed`, once, if any |
 | `coin_terms` | `folder: Option<i64>` | `Vec<TermProposal { term, definition, note_ids: [i64], quotes: [string] }>`, at most 8; error if fewer than two notes have text | none; not stored |
 | `accept_term` | `term`, `definition`, `note_ids: Vec<i64>`, `quote: Option<String>` (the UI passes the proposal's first quote) | `()`; error on an empty name or meaning, or a name already in use | `ideas:changed` |
+| `map_notes` | `folder: Option<i64>` (null is every folder) | how many notes now wait to be read in that scope. Every note not set aside that has unmapped words has them appended to its hidden source session (made if missing) and recorded; calls no model | `notes:changed`, `ideas:changed` |
+| `map_note` | `note_id: i64` | how many paragraphs were appended (0: nothing of the person's was unmapped, or the note is being read right now) | `notes:changed`, `ideas:changed` |
+| `list_sessions` | `folder: Option<i64>`, `kinds: Option<String>` (`"chat"` default, `"note"`, `"all"`; anything else is an error) | `Vec<SessionSummary>`; the default is conversations only, a note's source session is never one | none |
 | `set_chat_notes` | `note_ids: Vec<i64>` (empty detaches; more than 12 is an error; unknown ids ignored) | `()` | none |
 | `chat_notes` | none | `Vec<NoteSummary>` of what is attached now, in order | none |
 | `note_conversations` | none | `Vec<NoteConversation { note_id, session_id, title, turns, started_at, modes }>`: every conversation that was had about a note (it was attached when the conversation was filed), grouped by note, longest first; a note's own conversation is not among them; conversations set aside are left out. `modes` is the modes the conversation used, sorted ask, edit, chat (`["chat"]` for one filed before modes were kept) | none |
 | `record_chat_mode` | `mode: String` (`"ask"` or `"edit"`; `"chat"` and anything else is an error: chat is implied by there being turns) | `()` | none. Remembered in `AppState.chat_modes` until the conversation is filed (`end_session_inner` writes `session_modes`), cleared when it is filed or another is picked up, seeded from the stored rows when a filed one is (`continue_session`) |
 
 `list_sessions` and `archived_sessions` return `SessionSummary`, which gained `modes: Vec<String>` (the same list as
-`NoteConversation.modes`, read in the one list query by a left join, never per row).
+`NoteConversation.modes`, read in the one list query by a left join, never per row), and `kind: String` (`"chat"` or
+`"note"`) and `note_id: Option<i64>` (the note a `"note"` session is the log of). `pending_sessions` returns the
+**notes** waiting to be read, each as its source session titled by the note (a conversation is never queued);
+`archived_sessions` stays conversations. `ConversationView` (from `conversation_view`) and `SourceView` (from
+`source_view`) gained `kind`/`note_id` and `note_id`, so click-to-source can offer **Open the note**; a `graph`
+conversation node carries `note_id` when it is a note's log. `NoteSummary` and `Note` gained `map_state`
+(`"empty"`, `"none"`, `"slightly"`, `"partly"`, `"mostly"`, `"mapped"`). `reextract_session` on a conversation is an
+error ("Conversations are read through their notes now"); `rename_session`, `move_session`,
+`set_session_archived`, `delete_session` on a note's source session are refused ("That is the record of a note's
+words, not a conversation"). `extract_now` reads the queue, which is notes; the window runs `map_notes` first.
 
 `NoteSummary` gained `quality_why: String` (empty until rated). `Definition`, returned by
 `definitions` and `archived_definitions`, gained `origin: String` (`"said"` or `"coined"`) and

@@ -37,11 +37,11 @@ Descriptions and argument schemas are in `tools()`. Effect classes below.
 |---|---|---|
 | `search_ideas` | reads ideas | |
 | `get_idea` | reads one idea | |
-| `list_conversations` | reads conversations | |
-| `get_conversation` | reads one conversation | |
+| `list_conversations` | reads conversations | conversations only: a note's hidden source session is not one |
+| `get_conversation` | reads one conversation | by id; a note's source session can be read this way too (the ideas on the map cite it) |
 | `map` | reads the map | |
-| `add_note` | writes a note | a note for the person to read |
-| `import_conversation` | writes a conversation | filed the way an import is: waiting to be read |
+| `add_note` | writes a conversation of the person's words | it becomes a note when the app next runs and waits to be mapped |
+| `import_conversation` | writes a conversation | filed the way an import is; it becomes a note and waits to be mapped |
 | `use_as_model` | asks the app to switch model (`claude`, `codex`, `gemini`) | a request file; the app adopts it within about 2 s, whether or not the window was open |
 
 Rules the tools keep:

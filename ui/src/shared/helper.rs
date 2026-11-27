@@ -1760,6 +1760,9 @@ fn perform(a: HelperAction, input: CardInput) -> Pin<Box<dyn Future<Output = R<D
             }
             "read_now" => {
                 file_talks_for_digest().await;
+                // The map is made from notes: put their unmapped words on the list
+                // first, as the Map ideas button does.
+                crate::shared::notes::map_notes(None).await?;
                 extract_now(None).await?;
                 done("Reading.")
             }
@@ -2039,8 +2042,12 @@ fn perform(a: HelperAction, input: CardInput) -> Pin<Box<dyn Future<Output = R<D
                 let _ = rename_session(id, &title).await;
                 let undo = vec![json!({ "do": "delete_conversation", "session_id": id })];
                 if a.get("read") == Some(&Value::Bool(true)) {
-                    let _ = reextract_session(id).await;
-                    return done_undo(format!("Kept as \"{title}\", and queued to be read."), undo);
+                    // A conversation is read through its note, which is made when
+                    // it is filed and mapped when the person asks.
+                    return done_undo(
+                        format!("Kept as \"{title}\". It becomes a note, and is read when you map your notes."),
+                        undo,
+                    );
                 }
                 done_undo(format!("Kept as \"{title}\"."), undo)
             }

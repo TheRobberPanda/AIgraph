@@ -60,6 +60,13 @@ pub struct ConversationView {
     /// Empty until the backend sends it with the view.
     #[serde(default)]
     pub modes: Vec<String>,
+    /// `"note"` when this is the log of what was mapped of a note, which the
+    /// header then offers to open; `"chat"` (or empty) for a conversation.
+    #[serde(default)]
+    pub kind: String,
+    /// The note a `"note"` session is the log of.
+    #[serde(default)]
+    pub note_id: Option<i64>,
 }
 
 /// A relation between two ideas where one side came from this conversation.

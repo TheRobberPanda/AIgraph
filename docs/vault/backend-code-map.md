@@ -63,6 +63,9 @@ Sizes (lines, approximate): `commands.rs` ~7,600 · `store/mod.rs` ~7,200 · `ch
 - `src/store/mod.rs` — `Store`: every query and row struct. See [[store-and-schema]].
 - `src/store/schema.rs` — schema, `migrate`, sync tracking triggers.
 - `src/store/notes.rs` — note rows, conversation-to-note sync, and the reading and rating queries.
+- `src/store/note_maps.rs` — the map is made from notes: a note's hidden source session (`map_note`,
+  `map_notes`), the status index, keeping the log in step with the note, `drop_note_source`. Pure half:
+  `src/notes/mapping.rs`.
 - `src/store/hierarchy.rs` — main ideas: `create_main_idea`, `link_ideas`, `unlink_ideas`, the cycle
   check, `groupable` (what a grouping request may send), `ideas_to_rate`, `set_idea_quality`, and the
   bin helpers (`links_of`, `restore_links`, `move_links`). Tests in `store/hierarchy/tests.rs`, one

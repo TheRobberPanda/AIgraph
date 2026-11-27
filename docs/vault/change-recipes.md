@@ -105,8 +105,8 @@ rows captured in `trash_idea` and put back in `trash_restore` (see `idea_links`)
 1. **B** `src-tauri/src/mcp.rs`: add an entry to the tools list (`name`, `description`,
    `inputSchema`) and a `match` arm in `call()` (`mcp.rs`, which dispatches on the name). Map errors to the JSON-RPC error shape
    the other tools use.
-2. Anything an agent adds is filed the way an import is: waiting to be read, never
-   digested on its own ([[invariants]] #10).
+2. Anything an agent adds is filed the way an import is, as a conversation that becomes a note; it waits to
+   be mapped and is never digested on its own ([[invariants]] #10).
 3. Test next to the existing `mcp.rs` test. Update [[mcp-server]].
 
 ## 6. Change a prompt

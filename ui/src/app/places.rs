@@ -28,9 +28,10 @@ use crate::icons::{
 };
 use crate::local::cb;
 use crate::on_bus;
-use crate::shared::chat::{list_sessions, SESSIONS_CHANGED};
+use crate::shared::chat::{list_note_sessions, SESSIONS_CHANGED};
 use crate::shared::ideas::{extraction_progress, on_ideas_changed};
-use crate::shared::notes::unread_count;
+use crate::shared::notes::{list_notes, unread_count, NOTES_CHANGED};
+use crate::tauri::listen_scoped;
 
 use super::read_button::ReadButton;
 use super::shell::{Deep, Shell, Side};
@@ -358,13 +359,14 @@ pub(super) fn MapPlace(
     }
 }
 
-/// The Map ideas button, told how many conversations here are waiting.
+/// The Map ideas button, told how many notes here are waiting.
 ///
 /// The button is rebuilt inside a reactive closure: its props are plain values
 /// — the ported component asks to be re-made rather than told — so the queue's
-/// own count has to be read where the answer is drawn. The count for this
-/// folder is read from its conversations, again whenever the folder, the
-/// conversations or the queue change.
+/// own count has to be read where the answer is drawn. The map is made from
+/// notes, so the count for this folder is read from its notes (words not on the
+/// map yet) and from their source sessions (words on the list, not yet read),
+/// again whenever the folder, the notes or the queue change.
 #[component]
 fn MapStrip(sh: Shell) -> impl IntoView {
     let pending = sh.pending_read;
@@ -377,9 +379,9 @@ fn MapStrip(sh: Shell) -> impl IntoView {
     let recount = move || {
         let which = folder.get_untracked();
         leptos::task::spawn_local(async move {
-            if let Ok(list) = list_sessions(Some(which)).await {
-                let _ = waiting.try_set(unread_count(&list));
-            }
+            let notes = list_notes(Some(which), false).await.unwrap_or_default();
+            let logs = list_note_sessions(Some(which)).await.unwrap_or_default();
+            let _ = waiting.try_set(unread_count(&notes, &logs));
         });
     };
     Effect::new(move |_| {
@@ -387,6 +389,8 @@ fn MapStrip(sh: Shell) -> impl IntoView {
         recount();
     });
     on_bus!(SESSIONS_CHANGED, move |()| recount());
+    // Written, mapped, set aside: a note's words moved.
+    listen_scoped::<serde_json::Value>(NOTES_CHANGED, move |_| recount());
     on_ideas_changed(recount);
     view! {
         <div class="map-strip">

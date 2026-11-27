@@ -10,12 +10,10 @@ use leptos::prelude::*;
 
 use crate::components::lists::MenuItem;
 use crate::shared::chat::{delete_session, set_session_archived, SessionSummary};
-use crate::shared::ideas::reextract_session;
 
 /// What the menu just did, for callers that have to react differently.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionChange {
-    Read,
     Archived,
     Deleted,
 }
@@ -40,23 +38,9 @@ pub fn session_menu_items(
     let rename = MenuItem::new("Rename", Callback::new(move |()| on_rename.run((id, name.clone()))))
         .group("work");
 
-    // Put it back in the digest for a full re-read, useful when the extraction
-    // prompt has changed or a read went badly. Nothing is cleared now: its
-    // ideas stay exactly as they are until the new read succeeds, and the
-    // reading starts when the queue is run.
-    let read = MenuItem::new(
-        "Read it again",
-        Callback::new(move |()| {
-            leptos::task::spawn_local(async move {
-                match reextract_session(id).await {
-                    Ok(_) => on_changed.run(SessionChange::Read),
-                    Err(e) => fail(e),
-                }
-            });
-        }),
-    )
-    .group("work");
-
+    // No "Read it again": a conversation is no longer read on its own. The map
+    // is made from notes, and the note it became is mapped (and read again) from
+    // the Notes list.
     let mut archive = MenuItem::new(
         if archived { "Unarchive" } else { "Archive" },
         Callback::new(move |()| {
@@ -99,5 +83,5 @@ pub fn session_menu_items(
         delete = delete.confirm("Yes, delete it");
     }
 
-    vec![rename, read, archive, file, delete]
+    vec![rename, archive, file, delete]
 }

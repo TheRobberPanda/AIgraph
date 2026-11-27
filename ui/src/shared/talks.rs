@@ -19,7 +19,6 @@ use serde_json::Value;
 use crate::local::{now_iso, now_ms, store, stored, Bus};
 use crate::shared::chat::{delete_session, rename_session};
 use crate::shared::helper::{helper_send, memories, parse_reply, HelperMessage};
-use crate::shared::ideas::reextract_session;
 use crate::shared::imports::import_conversation;
 use crate::shared::settings::get_settings;
 use crate::shared::small::session_turns;
@@ -321,7 +320,6 @@ pub async fn weigh_talk(id: i64) -> Option<Talk> {
 async fn file_for_digest(t: &Talk) -> Result<(), String> {
     let id = import_conversation(t.body(), false, &format!("bubik/{}", t.title)).await?;
     let _ = rename_session(id, &t.title).await;
-    let _ = reextract_session(id).await;
     let mut list = raw();
     for x in list.iter_mut().filter(|x| x.id == t.id) {
         x.read_as = Some(id);

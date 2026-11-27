@@ -87,6 +87,9 @@ Markup: `ui/src/components/notes_list.rs`, `lists.rs`, `definitions.rs`.
 | `rail-filter`, `rail-filter-btn` (`.on`), `rail-filter-dot` | The head's one ordering control: the button at its right end, lit while open or while a rule is on, and the dot on its corner that says a rule is on |
 | `rail-bubble`, `rail-bubble-group`, `rail-bubble-name`, `rail-bubble-opts`, `rail-sort-opt` (`.on`) | The speech bubble it opens: rounded, `z-index: 40`, anchored under the button, its tail a rotated `::before` square (the tail's `right` is worked from the button's width, so change them together). One group per rule; `rail-sort-opt` is a choice. Replaced `rail-sorts`, `rail-sort-open`, `rail-sort-slot`, `rail-sort-btn`, `rail-sort-current`, `rail-sort-name`, `rail-cat-dot`, `rail-cat-menu`, `rail-sort-empty`, `rail-find-cat` (the category filter went with them) |
 | `rail-sub` (with `rail-meta`) | A note row's one line of subtext, its parts joined by dots (`row_subtext_parts`) |
+| `rail-map` (`.none`, `.slightly`, `.partly`, `.mostly`, `.mapped`) | The last part of that line, a span after the dotted parts: how much of the note is on the map ("mapped out"…). `.none` ("not mapped out") is quieter, `.mapped` leans to the accent. `styles.css` |
+| `nt-map-line` (`.none`…) | The editor's small muted line under the title, same words; `notes.css` |
+| `open-note` | The **Open the note** button in a note's log (`ConversationFile` head, `source.rs`); no rule of its own, it is a `.btn` |
 | `menu-btn` (`.off`), `context-item` (`.off`) | `.off` greys an action that cannot be used now; its hover hint says why (`MenuItem::off`). The row menu's folding arrow `rail-menu-collapse` was removed: Escape, a click elsewhere or a second right-click puts the words back |
 | `mode-labels` (`.compact`), `mode-label` | The ask / edit / chat pills of a conversation (`ModeLabels`): muted, mono, pushed to the right end of a `.rail-name` |
 

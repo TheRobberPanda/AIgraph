@@ -6,8 +6,11 @@ tags: [aigraph, architecture]
 # Architecture
 
 AIgraph is a desktop app (Tauri v2) for thinking out loud. The person talks to a
-model. On **Done**, another model reads the conversation back, pulls out the ideas,
-and every idea becomes a node on a map linked to the exact words it came from.
+model, and a conversation becomes a note. **The map is made from notes, not
+conversations**: when the person asks to map their notes, another model reads the
+notes' words, pulls out the ideas, and every idea becomes a node on a map linked to
+the exact words it came from (through a hidden source session per note, a log of what
+was mapped: [[notes-subsystem]]).
 Everything is local by default; a cloud provider receives data only when one is
 chosen.
 

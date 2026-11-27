@@ -44,6 +44,10 @@ thread_local! {
     /// The notes the chat is talking about were set or cleared, so the chip
     /// above the composer reads them again.
     pub static CHAT_NOTES_CHANGED: Bus<()> = const { Bus::new() };
+    /// A panel asks for a note to be opened in the editor: the log of what was
+    /// mapped of a note (`ConversationFile`) says "Open the note". The window
+    /// answers it with `Shell::show_note`, as it does for the Notes list.
+    pub static OPEN_NOTE: Bus<i64> = const { Bus::new() };
 }
 
 /// How many characters of a note's opening stand in for a title it has not
@@ -65,6 +69,10 @@ pub struct Note {
     pub archived: bool,
     pub created_at: String,
     pub updated_at: String,
+    /// How much of the person's own words is on the map (see
+    /// [`NoteSummary::map_state`]); the editor says it under the title.
+    #[serde(default)]
+    pub map_state: String,
 }
 
 /// A note as the list shows it: no body, a plain-text opening instead.
@@ -82,6 +90,26 @@ pub struct NoteSummary {
     pub words: usize,
     pub archived: bool,
     pub updated_at: String,
+    /// How much of the person's own words has been put on the map: `"empty"`
+    /// (none of their own words, so no label), `"none"`, `"slightly"`,
+    /// `"partly"`, `"mostly"` or `"mapped"`. Empty from a backend that does not
+    /// say.
+    #[serde(default)]
+    pub map_state: String,
+}
+
+/// The string key that says a note's `map_state` in words, or `None` for a note
+/// with nothing of the person's in it (and for a state this build does not know).
+/// "Not mapped out" is said too: it is the one that invites the next step.
+pub fn map_state_key(state: &str) -> Option<&'static str> {
+    match state {
+        "mapped" => Some("note_map_mapped"),
+        "mostly" => Some("note_map_mostly"),
+        "partly" => Some("note_map_partly"),
+        "slightly" => Some("note_map_slightly"),
+        "none" => Some("note_map_none"),
+        _ => None,
+    }
 }
 
 /// What the model wrote, as plain text with a blank line between paragraphs.
@@ -179,6 +207,18 @@ pub async fn delete_note(note_id: i64) -> R<()> {
 /// often as is wanted; returns how many were made.
 pub async fn sync_session_notes() -> R<usize> {
     call("sync_session_notes").await
+}
+
+/// Put the words of every note in a folder (every folder for `None`) that are
+/// not yet on the map on the list to be read, and say how many notes now wait.
+/// Calls no model: the read is `extract_now`, and starts when the person asks.
+pub async fn map_notes(folder: Option<i64>) -> R<usize> {
+    invoke("map_notes", json!({ "folder": folder })).await
+}
+
+/// [`map_notes`] for one note: how many of its paragraphs were put on the list.
+pub async fn map_note(note_id: i64) -> R<usize> {
+    invoke("map_note", json!({ "noteId": note_id })).await
 }
 
 /// Ask the model to write. `before` and `after` are the plain text either
@@ -583,10 +623,23 @@ pub fn is_unread(s: &SessionSummary) -> bool {
     !s.reread_queued && !s.archived && (s.extract_state == "pending" || s.extract_state == "extracting")
 }
 
-/// How many of a folder's conversations are waiting to be read: the number the
-/// Map ideas button carries.
-pub fn unread_count(sessions: &[SessionSummary]) -> usize {
-    sessions.iter().filter(|s| is_unread(s)).count()
+/// Whether a note has words of the person's that are not on the map yet: it was
+/// never mapped, or only some of it is (`NoteSummary::map_state`). One that is
+/// set aside, has none of the person's words, or is mapped out is not.
+pub fn has_unmapped_words(n: &NoteSummary) -> bool {
+    !n.archived && matches!(n.map_state.as_str(), "none" | "slightly" | "partly" | "mostly")
+}
+
+/// How many of a folder's notes are waiting to be mapped: the number the Map
+/// ideas button carries. The map is made from notes, so a note waits while it has
+/// words not on the map, and while the words that were put on the list have not
+/// been read (its hidden source session, one of `logs`, is still unread). A
+/// conversation is not counted: it waits as the note it became.
+pub fn unread_count(notes: &[NoteSummary], logs: &[SessionSummary]) -> usize {
+    let mut waiting: HashSet<i64> =
+        notes.iter().filter(|n| has_unmapped_words(n)).map(|n| n.id).collect();
+    waiting.extend(logs.iter().filter(|s| is_unread(s)).filter_map(|s| s.note_id));
+    waiting.len()
 }
 
 /// One row of the Notes list. A note that came from a conversation carries the
@@ -985,7 +1038,29 @@ mod tests {
             words: 0,
             archived: false,
             updated_at: String::new(),
+            map_state: String::new(),
         }
+    }
+
+    #[test]
+    fn a_note_says_how_much_of_it_is_on_the_map_or_nothing_at_all() {
+        let say = |s: &str| map_state_key(s);
+        assert_eq!(say("mapped"), Some("note_map_mapped"));
+        assert_eq!(say("mostly"), Some("note_map_mostly"));
+        assert_eq!(say("partly"), Some("note_map_partly"));
+        assert_eq!(say("slightly"), Some("note_map_slightly"));
+        assert_eq!(say("none"), Some("note_map_none"), "not mapped is said too");
+        assert_eq!(say("empty"), None, "a note with none of the person's words has no label");
+        assert_eq!(say(""), None, "nor does one from a backend that does not say");
+    }
+
+    #[test]
+    fn a_summary_without_a_map_state_reads_as_having_none_to_say() {
+        let raw = r#"{"id":1,"folder_id":1,"title":"t","preview":"","source_session_id":null,
+            "quality":null,"words":0,"archived":false,"updated_at":""}"#;
+        let n: NoteSummary = serde_json::from_str(raw).unwrap();
+        assert_eq!(n.map_state, "");
+        assert_eq!(map_state_key(&n.map_state), None);
     }
 
     #[test]
@@ -1320,20 +1395,46 @@ mod tests {
     }
 
     #[test]
-    fn only_conversations_waiting_to_be_read_are_counted() {
-        let with = |state: &str, archived: bool| SessionSummary {
-            extract_state: state.into(),
+    fn a_note_waits_while_words_of_it_are_not_on_the_map_or_not_read() {
+        let state = |id: i64, map_state: &str, archived: bool| NoteSummary {
+            id,
+            map_state: map_state.into(),
             archived,
+            ..summary("t", "")
+        };
+        let log = |note: i64, extract: &str, archived: bool, reread: bool| SessionSummary {
+            note_id: Some(note),
+            kind: "note".into(),
+            extract_state: extract.into(),
+            archived,
+            reread_queued: reread,
             ..Default::default()
         };
-        let list = [
-            with("pending", false),
-            with("extracting", false),
-            with("done", false),
-            with("pending", true),
+        let notes = [
+            state(1, "none", false),
+            state(2, "mostly", false),
+            state(3, "mapped", false),
+            state(4, "empty", false),
+            state(5, "none", true),
+            state(6, "mapped", false),
+            state(7, "", false),
         ];
-        assert_eq!(unread_count(&list), 2);
-        assert_eq!(unread_count(&[]), 0);
+        let logs = [
+            // Mapped, and the read has not happened: still waiting.
+            log(6, "pending", false, false),
+            // Already counted through its words: once.
+            log(1, "pending", false, false),
+            // Read, queued again for a re-read, set aside: none of them wait here.
+            log(3, "done", false, false),
+            log(8, "pending", true, false),
+            log(9, "pending", false, true),
+        ];
+        // Notes 1, 2 (words) and 6 (unread log), each once.
+        assert_eq!(unread_count(&notes, &logs), 3);
+        assert_eq!(unread_count(&[], &[]), 0);
+        assert!(has_unmapped_words(&state(1, "slightly", false)));
+        assert!(!has_unmapped_words(&state(1, "slightly", true)), "set aside");
+        assert!(!has_unmapped_words(&state(1, "mapped", false)));
     }
 
     #[test]

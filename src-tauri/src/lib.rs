@@ -277,6 +277,8 @@ pub fn run() {
             commands::move_note,
             commands::delete_note,
             commands::sync_session_notes,
+            commands::map_notes,
+            commands::map_note,
             commands::note_ai,
             commands::note_suggest_prompts,
             commands::note_probe,
@@ -374,8 +376,8 @@ pub fn run() {
             });
 
             // Anything left unextracted from a previous run is requeued so it
-            // is not lost, but reading does not begin on its own: the session
-            // waits under "waiting to be read" until asked for. Sessions
+            // is not lost, but reading does not begin on its own: the note's
+            // session waits under "waiting to be read" until asked for. Sessions
             // interrupted mid-extraction are still marked `extracting` and
             // would be skipped by the queue forever, so requeue those first.
             let handle = app.handle().clone();

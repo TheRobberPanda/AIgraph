@@ -48,8 +48,8 @@ use crate::components::lists::{icon_for, Bounds, ContextMenu, MenuItem, Windowed
 use crate::components::markdown::Markdown;
 use crate::format::{long_date, parse_ms, when_ago};
 use crate::icons::{
-    IconArchive, IconChats, IconChevron, IconClose, IconExpand, IconPencil, IconPlus, IconRepeat,
-    IconReturn, IconSearch, IconSliders,
+    IconArchive, IconBook, IconChats, IconChevron, IconClose, IconExpand, IconPencil, IconPlus,
+    IconRepeat, IconReturn, IconSearch, IconSliders,
 };
 use crate::local::{listen_dom, store, stored};
 use crate::on_bus;
@@ -64,12 +64,12 @@ use crate::shared::i18n::{t, tv};
 use crate::shared::ideas::on_ideas_changed;
 use crate::shared::note_convs::NoteConversation;
 use crate::shared::notes::{
-    archive_note, create_note, delete_note, find_rows, is_unread, join_rows, list_notes, mark_fresh,
-    recent_rows, rename_note, row_haystack, row_name, row_preview, rows_in_view,
-    sections as split_sections, sort_rows, sync_session_notes, Metric, NoteRow, Sections,
-    NOTES_CHANGED,
+    archive_note, create_note, delete_note, find_rows, join_rows, list_notes, map_note,
+    map_state_key, mark_fresh, recent_rows, rename_note, row_haystack, row_name, row_preview,
+    rows_in_view, sections as split_sections, sort_rows, sync_session_notes, Metric, NoteRow,
+    Sections, NOTES_CHANGED,
 };
-use crate::shared::notice::warn;
+use crate::shared::notice::{notify, warn};
 use crate::shared::settings::setting;
 use crate::shared::similarity::{
     dismiss_repeat, dismissed_repeats, later_repeats, shared_words, text_similarity,
@@ -239,10 +239,20 @@ fn rules_from_text(text: &str) -> Vec<SortRule> {
 }
 
 /// The parts of a row's one line of subtext, in order, with the empty ones
-/// left out. A later part (what has been mapped out of the note) is one more
-/// entry here, nothing else.
+/// left out. What has been mapped out of the note ("mapped out", "not mapped
+/// out"…) is the last part, and is drawn as its own span after these so that
+/// "not mapped out" can be quieter than the rest (`row_map_part`).
 fn row_subtext_parts(when: &str, detail: &str) -> Vec<String> {
     [when, detail].into_iter().filter(|p| !p.is_empty()).map(str::to_string).collect()
+}
+
+/// The last part of a row's subtext: the string key that says how much of the
+/// note's own words is on the map, and the state itself, for the class that
+/// styles it. `None` for a row with no note and for a note with none of the
+/// person's words in it.
+fn row_map_part(r: &NoteRow) -> Option<(&'static str, String)> {
+    let note = r.note.as_ref()?;
+    map_state_key(&note.map_state).map(|key| (key, note.map_state.clone()))
 }
 
 /// One turn of a kept talk, back out of its transcript.
@@ -1035,6 +1045,27 @@ pub fn NotesList(
                 .group("repeat")
                 .icon(|| view! { <IconClose /> }));
         }
+        // Last of all. The map is made from notes, so a note (and a conversation
+        // is one) can be put on the list to be read from its own row. No model is
+        // called here: reading starts with the Map ideas button.
+        if let Some(id) = note {
+            add(MenuItem::new(
+                t("note_map_item"),
+                Callback::new(move |()| {
+                    leptos::task::spawn_local(async move {
+                        match map_note(id).await {
+                            Ok(0) => notify(t("note_map_done")),
+                            Ok(_) => notify(t("note_map_queued")),
+                            Err(e) => {
+                                let _ = error.try_set(Some(e));
+                            }
+                        }
+                    });
+                }),
+            )
+            .group("map")
+            .icon(|| view! { <IconBook /> }));
+        }
         let rank = |g: Option<&str>| match g {
             Some("work") => 0,
             Some("file") => 1,
@@ -1178,6 +1209,7 @@ pub fn NotesList(
             (false, _) => words_line,
         };
         let sub = row_subtext_parts(&when, &detail).join(" · ");
+        let map_say = row_map_part(&r);
         // The whole row, kept for the two callbacks that need one — the
         // actions and the menu they come from.
         let this = StoredValue::new(r);
@@ -1370,7 +1402,20 @@ pub fn NotesList(
                                 // Always drawn, even empty: the windowed list
                                 // counts on every row being the same height.
                                 <span class="rail-preview">{preview.clone()}</span>
-                                <span class="rail-sub">{sub.clone()}</span>
+                                <span class="rail-sub">
+                                    {sub.clone()}
+                                    {map_say
+                                        .clone()
+                                        .map(|(key, state)| {
+                                            let text = t(key);
+                                            let text = if sub.is_empty() {
+                                                text
+                                            } else {
+                                                format!(" · {text}")
+                                            };
+                                            view! { <span class=format!("rail-map {state}")>{text}</span> }
+                                        })}
+                                </span>
                             </button>
                         }
                             .into_any()
@@ -2056,11 +2101,6 @@ pub fn NotesList(
                 open.set(None);
                 open_repeat.set(false);
             });
-            let unread = Signal::derive(move || {
-                sessions
-                    .with(|all| all.as_ref().and_then(|s| s.iter().find(|s| s.id == id)).cloned())
-                    .is_some_and(|s| is_unread(&s))
-            });
             let flagged = open_repeat.get() && repeats.with(|r| r.contains_key(&id));
             let original = repeats.with(|r| r.get(&id).copied());
             Some(
@@ -2111,10 +2151,10 @@ pub fn NotesList(
                                 </div>
                             }
                         })}
+                        // No "Read for ideas" cover: a conversation is not read on
+                        // its own, the note it became is mapped.
                         <ConversationFile
                             session_id=id
-                            unread=unread
-                            on_read=Callback::new(move |()| refresh())
                             repeat_warning=open_repeat.get()
                             on_close=close
                         />
@@ -2601,6 +2641,25 @@ mod tests {
         }))
         .unwrap();
         NoteRow { note: Some(note), session: None }
+    }
+
+    #[test]
+    fn the_map_part_of_a_row_is_the_notes_state_or_nothing() {
+        let mut row = note_row(1);
+        assert_eq!(row_map_part(&row), None, "a backend that does not say has nothing to say");
+        for (state, key) in [
+            ("none", "note_map_none"),
+            ("slightly", "note_map_slightly"),
+            ("partly", "note_map_partly"),
+            ("mostly", "note_map_mostly"),
+            ("mapped", "note_map_mapped"),
+        ] {
+            row.note.as_mut().unwrap().map_state = state.to_string();
+            assert_eq!(row_map_part(&row), Some((key, state.to_string())));
+        }
+        row.note.as_mut().unwrap().map_state = "empty".to_string();
+        assert_eq!(row_map_part(&row), None, "an empty note shows no label");
+        assert_eq!(row_map_part(&NoteRow { note: None, session: None }), None);
     }
 
     fn conv(note: i64, session: i64) -> NoteConversation {

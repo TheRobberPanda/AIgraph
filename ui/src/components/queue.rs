@@ -1,18 +1,21 @@
 //! What is waiting to be read, and the moment reading is agreed to. Was
 //! `Queue.tsx`.
 //!
-//! Reading a conversation costs minutes of a model's time and produces ideas
-//! that then have to be dealt with — so it is a thing to confirm, not
-//! something that starts the second a conversation is filed. This is that
-//! confirmation, and it is also the place to set one aside without reading
-//! it.
+//! Reading a note costs minutes of a model's time and produces ideas that then
+//! have to be dealt with — so it is a thing to confirm, not something that
+//! starts the second a note is written. This is that confirmation, and it is
+//! also the place to set one aside without reading it.
 //!
-//! Rows start as titles. A click shows how a conversation starts, a second
-//! shows all of it, a third folds it back. The one being read shows what the
-//! model has found so far beside it, as it writes.
+//! The map is made from notes, so every row here is a note: the words of it not
+//! yet mapped, listed under its title. (Behind the row is the note's hidden
+//! source session, a log of what was mapped; a conversation is never listed, it
+//! waits as the note it became.)
 //!
-//! Nothing here is deleted. A conversation put aside moves to the Archived
-//! window.
+//! Rows start as titles. A click shows how the note starts, a second shows all of
+//! what was mapped of it, a third folds it back. The one being read shows what
+//! the model has found so far beside it, as it writes.
+//!
+//! Nothing here is deleted. A note put aside moves to the Archived window.
 
 use std::collections::HashMap;
 
@@ -33,6 +36,7 @@ use crate::shared::ideas::{
     ExtractionProgress, Stalled, WireRequest, EXTRACTION_PROGRESS,
 };
 use crate::shared::live_read::parse_live_read;
+use crate::shared::notes::archive_note;
 use crate::shared::settings::{active_models, ActiveModels};
 use crate::shared::views::{conversation_view, ConversationView};
 use crate::tauri::listen_scoped;
@@ -44,34 +48,36 @@ const LOCAL_LABELS: [&str; 3] = ["Ollama", "LM Studio", "In the app"];
 /// What a read ends with when Stop was pressed; `STOPPED_READ` in commands.rs.
 const STOPPED_READ: &str = "stopped before it finished";
 
-/// How much of a conversation a row shows: 0 its title, 1 its start, 2 all
-/// of it.
+/// How much of a note a row shows: 0 its title, 1 its start, 2 all that was
+/// mapped of it.
 const DEPTH_TIP: [&str; 3] =
-    ["Show how it starts", "Show the whole conversation", "Fold it back to the title"];
+    ["Show how it starts", "Show all that was mapped of it", "Fold it back to the title"];
 
-/// A conversation's name when it has no title yet: its first spoken line.
+/// A note's name when it has no title yet: its first line.
 fn title_of(s: &SessionSummary) -> String {
     if !s.title.trim().is_empty() {
         return s.title.clone();
     }
     let first: String =
         s.opening.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(90).collect();
-    if first.is_empty() { format!("Conversation {}", s.id) } else { first }
+    if first.is_empty() { format!("Note {}", s.id) } else { first }
 }
 
+/// When the note was begun, and how many paragraphs of it are in the log.
 fn when_and_turns(s: &SessionSummary) -> String {
     let when = if s.started_at.is_empty() { String::new() } else { long_date(&s.started_at) };
-    format!("{when} · {} turns", s.turn_count)
+    let n = s.turn_count;
+    format!("{when} · {n} paragraph{}", if n == 1 { "" } else { "s" })
 }
 
 #[component]
 pub fn Queue(
-    /// Only this folder's conversations; all of them when absent.
+    /// Only this folder's notes; all of them when absent.
     #[prop(optional, into)]
     folder: Option<i64>,
     on_close: Callback<()>,
     on_changed: Callback<()>,
-    /// Begin reading the waiting conversations, once confirmed.
+    /// Map the folder's notes and begin reading them, once confirmed.
     on_digest: Callback<()>,
     /// Open the model picker, to read a big backlog with something cheaper.
     #[prop(optional, into)]
@@ -228,9 +234,17 @@ pub fn Queue(
         });
     };
 
+    // Setting a row aside sets its note aside: the log follows the note.
     let archive = move |id: i64| {
+        let note = rows.with_untracked(|r| {
+            r.iter().flatten().find(|s| s.id == id).and_then(|s| s.note_id)
+        });
         leptos::task::spawn_local(async move {
-            match set_session_archived(id, true).await {
+            let done = match note {
+                Some(note) => archive_note(note, true).await,
+                None => set_session_archived(id, true).await,
+            };
+            match done {
                 Ok(()) => {
                     refresh();
                     on_changed.run(());
@@ -386,7 +400,7 @@ pub fn Queue(
                     <button class="btn" on:click=move |_| on_close.run(())>
                         {move || t("back")}
                     </button>
-                    <h1>"Waiting to be read"</h1>
+                    <h1>{move || t("queue_title")}</h1>
                     <span class="muted">
                         {move || match count() {
                             None => t("queue_loading"),
@@ -414,7 +428,7 @@ pub fn Queue(
                                 <button
                                     class="btn danger head-end"
                                     disabled=stopping
-                                    data-tip="Reading stops after the conversation it is on — never halfway through one"
+                                    data-tip="Reading stops after the note it is on — never halfway through one"
                                     on:click=move |_| {
                                         leptos::task::spawn_local(async move {
                                             if let Err(e) = stop_digest().await {
@@ -576,7 +590,7 @@ pub fn Queue(
                                     {
                                         let id = t.session_id;
                                         let name = if t.title.is_empty() {
-                                            format!("Conversation {id}")
+                                            format!("Note {id}")
                                         } else {
                                             t.title.clone()
                                         };
@@ -746,7 +760,7 @@ fn live_panel(wire: Option<WireRequest>, progress: Option<ExtractionProgress>) -
 
 /// Said once before a read of a hundred or more starts.
 ///
-/// Every conversation is at least one request. On a cloud model that many in
+/// Every note is at least one request. On a cloud model that many in
 /// a row hits rate limits and spends real credit; a local or cheap model
 /// reads the same backlog for nothing, only slower.
 fn many_warning(
@@ -772,7 +786,7 @@ fn many_warning(
     view! {
         <div class="many-warning" role="alert">
             <p>
-                <strong>"That is " {count} " conversations to read."</strong>
+                <strong>"That is " {count} " notes to read."</strong>
                 " Each one is at least one request to the model."
             </p>
             <p class="muted">{about}</p>

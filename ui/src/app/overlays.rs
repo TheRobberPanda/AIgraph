@@ -25,6 +25,7 @@ use crate::components::wire_log::WireLog;
 use crate::credits::Credits;
 use crate::icons::IconClose;
 use crate::shared::ideas::{extract_now, extraction_progress};
+use crate::shared::notes::map_notes;
 use crate::shared::settings::{get_settings, save_settings};
 use crate::shared::talks::file_talks_for_digest;
 
@@ -134,6 +135,9 @@ pub(super) fn Overlays(sh: Shell) -> impl IntoView {
                                 sh.digest_busy.set(true);
                                 file_talks_for_digest().await;
                                 let folder = sh.folder_id.get_untracked();
+                                // Words typed while the page was open are mapped too;
+                                // mapping again with nothing new adds nothing.
+                                let _ = map_notes(Some(folder)).await;
                                 let _ = extract_now(Some(folder)).await;
                                 sh.digest_busy.set(false);
                             });
