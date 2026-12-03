@@ -1520,13 +1520,15 @@ mod sync_tests {
             .unwrap();
         conn.execute("DELETE FROM notes", []).unwrap();
         for table in ["note_versions", "note_comments"] {
-            let n: i64 = conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap();
+            let n: i64 =
+                conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap();
             assert_eq!(n, 0, "{table} follows its note");
         }
     }
 
     #[test]
-    fn a_database_from_before_automatic_titles_gains_the_columns_and_every_title_stays_the_writers() {
+    fn a_database_from_before_automatic_titles_gains_the_columns_and_every_title_stays_the_writers()
+    {
         let conn = db();
         assert!(columns(&conn, "notes").contains(&"title_auto".to_string()));
         assert!(columns(&conn, "notes").contains(&"titled_hash".to_string()));
@@ -1550,7 +1552,11 @@ mod sync_tests {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })
             .unwrap();
-        assert_eq!((title.as_str(), auto, hash), ("typed", 0, None), "nothing already there is the model's");
+        assert_eq!(
+            (title.as_str(), auto, hash),
+            ("typed", 0, None),
+            "nothing already there is the model's"
+        );
     }
 
     #[test]
@@ -1750,7 +1756,10 @@ mod sync_tests {
             "every old session is a conversation"
         );
         assert_eq!(columns(&conn, "note_maps"), ["note_id", "session_id"]);
-        assert_eq!(columns(&conn, "note_map_paras"), ["note_id", "pid", "hash", "words", "mapped_at"]);
+        assert_eq!(
+            columns(&conn, "note_map_paras"),
+            ["note_id", "pid", "hash", "words", "mapped_at"]
+        );
 
         // Both go with the note, and the link goes with the session.
         conn.execute(
@@ -1765,7 +1774,8 @@ mod sync_tests {
         )
         .unwrap();
         conn.execute("DELETE FROM sessions", []).unwrap();
-        let links: i64 = conn.query_row("SELECT COUNT(*) FROM note_maps", [], |r| r.get(0)).unwrap();
+        let links: i64 =
+            conn.query_row("SELECT COUNT(*) FROM note_maps", [], |r| r.get(0)).unwrap();
         assert_eq!(links, 0, "the link follows its session");
         conn.execute("DELETE FROM notes", []).unwrap();
         let paras: i64 =

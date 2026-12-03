@@ -88,7 +88,9 @@ impl Kind {
     fn gloss(self) -> &'static str {
         match self {
             Kind::Fix => "fix: correct a spelling, grammar or punctuation error",
-            Kind::Clear => "clear: make vague, ambiguous or clumsy wording precise and easy to follow",
+            Kind::Clear => {
+                "clear: make vague, ambiguous or clumsy wording precise and easy to follow"
+            }
             Kind::Tighten => "tighten: cut padding, filler or repetition down to what it says",
             Kind::Polish => "polish: make casual or unfinished wording fit to publish",
         }
@@ -203,7 +205,12 @@ pub fn parse(raw: &str, paragraphs: &[String]) -> Vec<EditHint> {
 }
 
 /// [`parse`] with its two ceilings given: changes kept per paragraph, and in all.
-fn parse_limited(raw: &str, paragraphs: &[String], per_paragraph: usize, cap: usize) -> Vec<EditHint> {
+fn parse_limited(
+    raw: &str,
+    paragraphs: &[String],
+    per_paragraph: usize,
+    cap: usize,
+) -> Vec<EditHint> {
     // (paragraph, where the phrase starts, hint)
     let mut found: Vec<(usize, usize, EditHint)> = Vec::new();
     for line in raw.lines() {
@@ -233,9 +240,9 @@ fn parse_limited(raw: &str, paragraphs: &[String], per_paragraph: usize, cap: us
         }
         let Some(at) = paragraph.find(was) else { continue };
         let span = at..at + was.len();
-        let clash = found.iter().any(|(p, from, h)| {
-            *p == para && *from < span.end && at < from + h.was.len()
-        });
+        let clash = found
+            .iter()
+            .any(|(p, from, h)| *p == para && *from < span.end && at < from + h.was.len());
         if clash || found.iter().filter(|(p, ..)| *p == para).count() >= per_paragraph {
             continue;
         }
@@ -402,9 +409,7 @@ pub fn check_instruction(instruction: &str) -> Result<(), String> {
         return Err("Say what to change in the note.".into());
     }
     if instruction.chars().count() > MAX_INSTRUCTION_CHARS {
-        return Err(format!(
-            "Keep the instruction under {MAX_INSTRUCTION_CHARS} characters."
-        ));
+        return Err(format!("Keep the instruction under {MAX_INSTRUCTION_CHARS} characters."));
     }
     Ok(())
 }
@@ -458,7 +463,10 @@ pub fn other_request(kind: Kind, was: &str, now: &str, before: &str, after: &str
         out.push('\n');
         out.push_str(&fenced("THE PAGE AFTER THE PHRASE", after));
     }
-    out.push_str(&format!("\nKIND OF CHANGE WANTED, {}\n\nNow give the replacement.", kind.gloss()));
+    out.push_str(&format!(
+        "\nKIND OF CHANGE WANTED, {}\n\nNow give the replacement.",
+        kind.gloss()
+    ));
     out
 }
 
@@ -482,7 +490,11 @@ pub fn clean_other(raw: &str, was: &str, now: &str) -> Option<String> {
     let line = text::strip_bullet(line);
     // A label the brief forbade: `Replacement: …`.
     let line = match line.split_once(':') {
-        Some((label, rest)) if label.split_whitespace().count() == 1 && label.len() < 16 && !rest.trim().is_empty() => {
+        Some((label, rest))
+            if label.split_whitespace().count() == 1
+                && label.len() < 16
+                && !rest.trim().is_empty() =>
+        {
             let l = label.to_lowercase();
             if matches!(l.as_str(), "replacement" | "suggestion" | "alternative" | "answer") {
                 rest
@@ -549,7 +561,12 @@ mod tests {
             hints,
             vec![
                 hint(1, "fix", "i think", "I think"),
-                hint(1, "polish", "kinda part of the work, honestly, like it really really is", "part of the work"),
+                hint(
+                    1,
+                    "polish",
+                    "kinda part of the work, honestly, like it really really is",
+                    "part of the work"
+                ),
                 hint(4, "tighten", "and he was also very very patient", "and very patient"),
             ]
         );
@@ -574,7 +591,10 @@ mod tests {
 
     #[test]
     fn a_change_of_case_alone_is_a_change() {
-        assert_eq!(parse("1 | fix | i think | I think", &page()), vec![hint(1, "fix", "i think", "I think")]);
+        assert_eq!(
+            parse("1 | fix | i think | I think", &page()),
+            vec![hint(1, "fix", "i think", "I think")]
+        );
     }
 
     #[test]
@@ -627,7 +647,10 @@ mod tests {
         );
         assert_eq!(
             hints,
-            vec![hint(1, "fix", "i think", "I think"), hint(4, "tighten", "very very patient", "patient")]
+            vec![
+                hint(1, "fix", "i think", "I think"),
+                hint(4, "tighten", "very very patient", "patient")
+            ]
         );
     }
 
@@ -635,14 +658,26 @@ mod tests {
     fn a_quotation_mark_that_belongs_to_the_words_is_kept() {
         let paras = vec!["she said it was fine, and that was that".to_string()];
         let hints = parse("0 | clear | she said it was fine | She said \"it was fine\"", &paras);
-        assert_eq!(hints, vec![hint(0, "clear", "she said it was fine", "She said \"it was fine\"")]);
+        assert_eq!(
+            hints,
+            vec![hint(0, "clear", "she said it was fine", "She said \"it was fine\"")]
+        );
     }
 
     #[test]
     fn out_of_range_blank_and_malformed_lines_never_panic() {
         for raw in [
-            "|", "||", "|||", "||||", "9 | fix | a | b", "2 | fix | a | b", "x | fix | i think | I think",
-            "-1 | fix | y | z", "99999999999999999999 | fix | y | z", "\u{0}", "1 | fix | i think",
+            "|",
+            "||",
+            "|||",
+            "||||",
+            "9 | fix | a | b",
+            "2 | fix | a | b",
+            "x | fix | i think | I think",
+            "-1 | fix | y | z",
+            "99999999999999999999 | fix | y | z",
+            "\u{0}",
+            "1 | fix | i think",
         ] {
             let _ = parse(raw, &page());
         }
@@ -653,7 +688,8 @@ mod tests {
     fn a_phrase_is_checked_against_the_whole_paragraph_not_the_part_shown() {
         let mut long = "start ".repeat(400);
         long.push_str("the hidden claim at the end");
-        let hints = parse("0 | clear | the hidden claim at the end | the claim, at the end", &[long]);
+        let hints =
+            parse("0 | clear | the hidden claim at the end | the claim, at the end", &[long]);
         assert_eq!(hints.len(), 1);
     }
 
@@ -667,9 +703,18 @@ mod tests {
     #[test]
     fn another_suggestion_is_the_first_line_without_wrapping_and_never_a_repeat() {
         let (was, now) = ("kinda part of the work", "part of the work");
-        assert_eq!(clean_other("\"an element of the work\"\nbecause it reads well", was, now).as_deref(), Some("an element of the work"));
-        assert_eq!(clean_other("Replacement: integral to the work", was, now).as_deref(), Some("integral to the work"));
-        assert_eq!(clean_other("- integral to the work.", was, now).as_deref(), Some("integral to the work."));
+        assert_eq!(
+            clean_other("\"an element of the work\"\nbecause it reads well", was, now).as_deref(),
+            Some("an element of the work")
+        );
+        assert_eq!(
+            clean_other("Replacement: integral to the work", was, now).as_deref(),
+            Some("integral to the work")
+        );
+        assert_eq!(
+            clean_other("- integral to the work.", was, now).as_deref(),
+            Some("integral to the work.")
+        );
         assert!(clean_other("Part of the work", was, now).is_none(), "the one already shown");
         assert!(clean_other("kinda part of the work", was, now).is_none(), "the original");
         assert!(clean_other("   ", was, now).is_none());
@@ -681,7 +726,9 @@ mod tests {
         let r = other_request(Kind::Polish, "kinda part", "part", "Before it.", "After it.");
         assert!(r.contains("THE PHRASE AS WRITTEN:\n\"\"\"\nkinda part\n\"\"\""));
         assert!(r.contains("THE CHANGE ALREADY PROPOSED:\n\"\"\"\npart\n\"\"\""));
-        assert!(r.contains("THE PAGE BEFORE THE PHRASE") && r.contains("THE PAGE AFTER THE PHRASE"));
+        assert!(
+            r.contains("THE PAGE BEFORE THE PHRASE") && r.contains("THE PAGE AFTER THE PHRASE")
+        );
         assert!(r.contains("polish: make casual"));
         assert!(check_other("").is_err() && check_other(&"x ".repeat(200)).is_err());
         assert!(check_other("a phrase").is_ok());
@@ -714,7 +761,10 @@ mod tests {
         );
         assert_eq!(
             hints,
-            vec![hint(7, "tighten", "In the event that", "If"), hint(7, "tighten", "make use of", "use")]
+            vec![
+                hint(7, "tighten", "In the event that", "If"),
+                hint(7, "tighten", "make use of", "use")
+            ]
         );
     }
 
@@ -729,14 +779,27 @@ mod tests {
 
     #[test]
     fn simplified_changes_that_overlap_keep_the_first_and_six_is_the_most() {
-        let overlap = parse_simplified("In the event that the tailor | If the tailor\nthe tailor was late | he was late", VERBOSE, 0);
+        let overlap = parse_simplified(
+            "In the event that the tailor | If the tailor\nthe tailor was late | he was late",
+            VERBOSE,
+            0,
+        );
         assert_eq!(overlap.len(), 1);
         assert_eq!(overlap[0].was, "In the event that the tailor");
-        let many = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi";
-        let reply: String = ["alpha beta", "gamma delta", "epsilon zeta", "eta theta", "iota kappa", "lambda mu", "nu xi"]
-            .iter()
-            .map(|p| format!("{p} | {}\n", &p[..4]))
-            .collect();
+        let many =
+            "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi";
+        let reply: String = [
+            "alpha beta",
+            "gamma delta",
+            "epsilon zeta",
+            "eta theta",
+            "iota kappa",
+            "lambda mu",
+            "nu xi",
+        ]
+        .iter()
+        .map(|p| format!("{p} | {}\n", &p[..4]))
+        .collect();
         assert_eq!(parse_simplified(&reply, many, 0).len(), 6);
     }
 
@@ -788,7 +851,8 @@ mod tests {
         assert_eq!(overlap[0].now, "The tailor was kind");
         let words: Vec<String> = (0..10).map(|i| format!("phrase{i}x")).collect();
         let paragraph = words.join(" ");
-        let reply: String = words.iter().map(|w| format!("0 | {w} | {}\n", w.to_uppercase())).collect();
+        let reply: String =
+            words.iter().map(|w| format!("0 | {w} | {}\n", w.to_uppercase())).collect();
         let hints = parse_instructed(&reply, &[paragraph]);
         assert_eq!(hints.len(), 8);
         assert_eq!(hints[7].was, "phrase7x");

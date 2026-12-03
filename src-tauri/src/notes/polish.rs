@@ -87,8 +87,9 @@ impl Task {
 pub fn parse_tasks(names: &[String]) -> Result<Vec<Task>, String> {
     let mut out: Vec<Task> = Vec::new();
     for name in names {
-        let task = Task::parse(name)
-            .ok_or_else(|| format!("The editor does not know the task \u{201c}{}\u{201d}.", name.trim()))?;
+        let task = Task::parse(name).ok_or_else(|| {
+            format!("The editor does not know the task \u{201c}{}\u{201d}.", name.trim())
+        })?;
         if !out.contains(&task) {
             out.push(task);
         }
@@ -170,7 +171,8 @@ pub fn request(paragraph: &str, before: &str, after: &str) -> String {
     let after = text::collapse(after);
     // The end of the paragraph before and the start of the one after: the part
     // nearest the one being worked on.
-    let (before, after) = (super::tail(&before, CONTEXT_CHARS).trim(), super::head(&after, CONTEXT_CHARS).trim());
+    let (before, after) =
+        (super::tail(&before, CONTEXT_CHARS).trim(), super::head(&after, CONTEXT_CHARS).trim());
     if !before.is_empty() {
         out.push_str(&fenced("THE PARAGRAPH BEFORE (context only)", before));
     }
@@ -234,7 +236,10 @@ pub fn check_rewrite(was: &str, now: &str, tasks: &[Task]) -> Result<(), String>
     distinct.dedup();
     let kept = distinct.iter().filter(|w| after.contains(w)).count();
     if kept * 2 < distinct.len() {
-        return Err("The editor's rewrite lost too much of what the paragraph said, so it was left out.".into());
+        return Err(
+            "The editor's rewrite lost too much of what the paragraph said, so it was left out."
+                .into(),
+        );
     }
     Ok(())
 }
@@ -342,7 +347,9 @@ pub fn parse(raw: &str, tasks: &[Task], paragraph: &str) -> Result<Polished, Str
     if comments(tasks) {
         match note_value {
             Some(value) => out.comment = clean_note(&value),
-            None if !rewrites(tasks) => return Err("The editor did not give a note. Try again.".into()),
+            None if !rewrites(tasks) => {
+                return Err("The editor did not give a note. Try again.".into())
+            }
             None => {}
         }
     }
@@ -353,7 +360,8 @@ pub fn parse(raw: &str, tasks: &[Task], paragraph: &str) -> Result<Polished, Str
 mod tests {
     use super::*;
 
-    const WAS: &str = "i think the plan is good but we should maybe not start before the money arrives";
+    const WAS: &str =
+        "i think the plan is good but we should maybe not start before the money arrives";
 
     fn tasks(names: &[&str]) -> Vec<Task> {
         parse_tasks(&names.iter().map(|n| n.to_string()).collect::<Vec<_>>()).unwrap()
@@ -362,7 +370,9 @@ mod tests {
     #[test]
     fn at_least_one_known_task_is_needed_and_none_counts_twice() {
         assert!(parse_tasks(&[]).is_err());
-        assert!(parse_tasks(&["punctuation".into(), "polish".into()]).unwrap_err().contains("polish"));
+        assert!(parse_tasks(&["punctuation".into(), "polish".into()])
+            .unwrap_err()
+            .contains("polish"));
         assert_eq!(
             tasks(&["Notes", " punctuation ", "notes"]),
             vec![Task::Notes, Task::Punctuation]
@@ -372,11 +382,21 @@ mod tests {
     #[test]
     fn the_prompt_names_each_ticked_task_and_only_those() {
         let one = system(&tasks(&["punctuation"]));
-        assert!(one.contains("PUNCTUATION") && !one.contains("SIMPLIFY") && !one.contains("NOTES:"));
+        assert!(
+            one.contains("PUNCTUATION") && !one.contains("SIMPLIFY") && !one.contains("NOTES:")
+        );
         assert!(one.contains("TEXT:") && !one.contains("NOTE:"));
 
         let all = system(&tasks(&["punctuation", "simplify", "repetition", "notes"]));
-        for needle in ["PUNCTUATION", "SIMPLIFY", "REPETITION", "NOTES", "TEXT:", "NOTE:", "all of the rewriting tasks"] {
+        for needle in [
+            "PUNCTUATION",
+            "SIMPLIFY",
+            "REPETITION",
+            "NOTES",
+            "TEXT:",
+            "NOTE:",
+            "all of the rewriting tasks",
+        ] {
             assert!(all.contains(needle), "{needle}");
         }
 
@@ -434,7 +454,10 @@ mod tests {
     fn words_are_compared_without_case_or_punctuation() {
         assert_eq!(words("Don't stop, ok?"), vec!["don", "t", "stop", "ok"]);
         assert_eq!(words("  --  "), Vec::<String>::new());
-        assert_eq!(words("\u{017b}\u{00f3}\u{0142}\u{0107} 42"), vec!["\u{017c}\u{00f3}\u{0142}\u{0107}", "42"]);
+        assert_eq!(
+            words("\u{017b}\u{00f3}\u{0142}\u{0107} 42"),
+            vec!["\u{017c}\u{00f3}\u{0142}\u{0107}", "42"]
+        );
     }
 
     // ── parsing messy replies ───────────────────────────────────────────────
@@ -456,7 +479,8 @@ mod tests {
 
     #[test]
     fn bullets_bold_labels_fences_and_wrapped_lines_are_tolerated() {
-        let fixed = "I think the plan is good, but we should maybe not start before the money arrives.";
+        let fixed =
+            "I think the plan is good, but we should maybe not start before the money arrives.";
         let wrapped = "- **TEXT:** I think the plan is good, but we should\n  maybe not start before\nthe money arrives.\n\nHope that helps!";
         for raw in [
             format!("```\nTEXT: {fixed}\n```"),
@@ -510,13 +534,16 @@ mod tests {
     fn a_rewrite_that_is_the_paragraph_again_is_nothing_to_apply_not_an_error() {
         let same = parse(&format!("TEXT: {WAS}"), &tasks(&["punctuation"]), WAS).unwrap();
         assert_eq!(same, Polished::default());
-        let spaced = parse(&format!("TEXT:  {}", WAS.replace(' ', "  ")), &tasks(&["simplify"]), WAS).unwrap();
+        let spaced =
+            parse(&format!("TEXT:  {}", WAS.replace(' ', "  ")), &tasks(&["simplify"]), WAS)
+                .unwrap();
         assert_eq!(spaced.text, "");
     }
 
     #[test]
     fn quotation_marks_round_the_whole_value_come_off_unless_the_writer_used_them() {
-        let quoted = "\"I think the plan is good, but we should maybe not start before the money arrives.\"";
+        let quoted =
+            "\"I think the plan is good, but we should maybe not start before the money arrives.\"";
         let got = parse(&format!("TEXT: {quoted}"), &tasks(&["punctuation"]), WAS).unwrap();
         assert!(!got.text.starts_with('"'));
 
@@ -536,14 +563,41 @@ mod tests {
     fn with_only_punctuation_the_words_must_stay() {
         let t = tasks(&["punctuation"]);
         // Same words, new punctuation and case.
-        assert!(check_rewrite(WAS, "I think the plan is good; but we should, maybe, not start before the money arrives.", &t).is_ok());
+        assert!(check_rewrite(
+            WAS,
+            "I think the plan is good; but we should, maybe, not start before the money arrives.",
+            &t
+        )
+        .is_ok());
         // One typo fixed ("teh" -> "the"), two at most.
-        assert!(check_rewrite("teh plan is good and we start soon", "The plan is good and we start soon.", &t).is_ok());
-        assert!(check_rewrite("teh plan is god and we start soon", "The plan is good and we start soon.", &t).is_ok());
-        assert!(check_rewrite("teh plan is god and we strat soon", "The plan is good and we start soon.", &t).is_err());
+        assert!(check_rewrite(
+            "teh plan is good and we start soon",
+            "The plan is good and we start soon.",
+            &t
+        )
+        .is_ok());
+        assert!(check_rewrite(
+            "teh plan is god and we start soon",
+            "The plan is good and we start soon.",
+            &t
+        )
+        .is_ok());
+        assert!(check_rewrite(
+            "teh plan is god and we strat soon",
+            "The plan is good and we start soon.",
+            &t
+        )
+        .is_err());
         // A word removed or added is not punctuation.
-        assert!(check_rewrite(WAS, "I think the plan is good, but we should not start before the money arrives.", &t).is_err());
-        assert!(check_rewrite("the plan is good enough", "The plan is very good enough.", &t).is_err());
+        assert!(check_rewrite(
+            WAS,
+            "I think the plan is good, but we should not start before the money arrives.",
+            &t
+        )
+        .is_err());
+        assert!(
+            check_rewrite("the plan is good enough", "The plan is very good enough.", &t).is_err()
+        );
         // Rephrased.
         assert!(check_rewrite("the plan is good enough", "The scheme seems fine.", &t).is_err());
     }
@@ -560,7 +614,12 @@ mod tests {
             let t = tasks(&names);
             // Shorter and plainer.
             assert!(
-                check_rewrite(WAS, "I think the plan is good, but we should wait for the money.", &t).is_ok(),
+                check_rewrite(
+                    WAS,
+                    "I think the plan is good, but we should wait for the money.",
+                    &t
+                )
+                .is_ok(),
                 "{names:?}"
             );
             // Far too short: under a quarter of the words.
@@ -602,7 +661,10 @@ mod tests {
     fn a_note_is_cleaned_and_none_means_no_note() {
         let t = tasks(&["notes"]);
         let got = parse("- **NOTE:** \"What does 'the plan' refer to here?\"", &t, WAS).unwrap();
-        assert_eq!(got, Polished { text: String::new(), comment: "What does 'the plan' refer to here?".into() });
+        assert_eq!(
+            got,
+            Polished { text: String::new(), comment: "What does 'the plan' refer to here?".into() }
+        );
         for none in ["NOTE: NONE", "NOTE: none.", "note: None", "- NOTE: **NONE**"] {
             assert_eq!(parse(none, &t, WAS).unwrap(), Polished::default(), "{none}");
         }
@@ -612,7 +674,11 @@ mod tests {
     fn a_note_over_two_hundred_forty_characters_is_cut_there() {
         let t = tasks(&["notes"]);
         let got = parse(&format!("NOTE: {}", "long ".repeat(100)), &t, WAS).unwrap();
-        assert!(got.comment.chars().count() <= MAX_COMMENT_CHARS, "{}", got.comment.chars().count());
+        assert!(
+            got.comment.chars().count() <= MAX_COMMENT_CHARS,
+            "{}",
+            got.comment.chars().count()
+        );
         assert!(got.comment.ends_with('\u{2026}'));
         let exact = "x".repeat(MAX_COMMENT_CHARS);
         assert_eq!(parse(&format!("NOTE: {exact}"), &t, WAS).unwrap().comment, exact);
@@ -620,7 +686,9 @@ mod tests {
 
     #[test]
     fn a_notes_only_request_never_returns_a_rewrite() {
-        let got = parse("TEXT: A new paragraph entirely.\nNOTE: Who is we?", &tasks(&["notes"]), WAS).unwrap();
+        let got =
+            parse("TEXT: A new paragraph entirely.\nNOTE: Who is we?", &tasks(&["notes"]), WAS)
+                .unwrap();
         assert_eq!(got.text, "");
         assert_eq!(got.comment, "Who is we?");
         assert!(parse("Just some chatter.", &tasks(&["notes"]), WAS).is_err());
@@ -637,12 +705,21 @@ mod tests {
         assert_eq!(got.text, "I think the plan is good, but we should wait for the money.");
         assert_eq!(got.comment, "Say what the plan is.");
         // A rewrite that fails takes the note with it.
-        assert!(parse("TEXT: Nope.\nNOTE: Say what the plan is.", &tasks(&["simplify", "notes"]), WAS).is_err());
+        assert!(parse(
+            "TEXT: Nope.\nNOTE: Say what the plan is.",
+            &tasks(&["simplify", "notes"]),
+            WAS
+        )
+        .is_err());
         // A missing note is fine when there is a rewrite.
         assert_eq!(
-            parse("TEXT: I think the plan is good, but we should wait for the money.", &tasks(&["simplify", "notes"]), WAS)
-                .unwrap()
-                .comment,
+            parse(
+                "TEXT: I think the plan is good, but we should wait for the money.",
+                &tasks(&["simplify", "notes"]),
+                WAS
+            )
+            .unwrap()
+            .comment,
             ""
         );
     }
@@ -650,8 +727,19 @@ mod tests {
     #[test]
     fn nothing_a_model_can_say_makes_the_parser_panic() {
         for raw in [
-            "", ":", "TEXT:", "TEXT::::", "\u{0}\u{1}", "NOTE: \u{201c}\u{201d}", "1.", "- - -", "**:**",
-            "TEXT: \u{201c}", "```", "``````", "TEXT: a\nNOTE: b\nTEXT: c",
+            "",
+            ":",
+            "TEXT:",
+            "TEXT::::",
+            "\u{0}\u{1}",
+            "NOTE: \u{201c}\u{201d}",
+            "1.",
+            "- - -",
+            "**:**",
+            "TEXT: \u{201c}",
+            "```",
+            "``````",
+            "TEXT: a\nNOTE: b\nTEXT: c",
         ] {
             let _ = parse(raw, &tasks(&["punctuation", "notes"]), WAS);
             let _ = parse(raw, &tasks(&["notes"]), WAS);

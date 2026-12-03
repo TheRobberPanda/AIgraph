@@ -32,8 +32,8 @@ use crate::session::transcript;
 /// The paragraphs of one note that are in its log: paragraph id to the hash of
 /// what was mapped.
 pub(super) fn mapped_of(conn: &Connection, note_id: i64) -> Result<HashMap<String, i64>> {
-    let mut stmt = conn
-        .prepare_cached("SELECT pid, hash FROM note_map_paras WHERE note_id = ?1")?;
+    let mut stmt =
+        conn.prepare_cached("SELECT pid, hash FROM note_map_paras WHERE note_id = ?1")?;
     let rows = stmt.query_map([note_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
@@ -144,7 +144,8 @@ pub(super) fn drop_note_source(conn: &Connection, note_id: i64) -> Result<Vec<i6
         return Ok(Vec::new());
     };
     let touched: Vec<i64> = {
-        let mut stmt = conn.prepare("SELECT DISTINCT idea_id FROM evidence WHERE session_id = ?1")?;
+        let mut stmt =
+            conn.prepare("SELECT DISTINCT idea_id FROM evidence WHERE session_id = ?1")?;
         let rows = stmt.query_map([session], |r| r.get(0))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
@@ -228,10 +229,8 @@ impl Store {
         // blocks already hold (`assign_pids_from`).
         let body_ided = notes::assign_pids(&body, notes::new_pid);
         if body_ided != body {
-            self.conn.execute(
-                "UPDATE notes SET body = ?2 WHERE id = ?1",
-                params![note_id, body_ided],
-            )?;
+            self.conn
+                .execute("UPDATE notes SET body = ?2 WHERE id = ?1", params![note_id, body_ided])?;
         }
         let paras = mapping::paragraphs(&body_ided);
         let mapped = mapped_of(&self.conn, note_id)?;
@@ -353,15 +352,19 @@ mod tests {
     /// A page of paragraphs, each with an id, as the editor saves them.
     fn page(store: &mut Store, blocks: &[(&str, &str)]) -> i64 {
         let note = store.create_note(None).unwrap();
-        let body: String =
-            blocks.iter().map(|(pid, inner)| format!("<p data-pid=\"{pid}\">{inner}</p>")).collect();
+        let body: String = blocks
+            .iter()
+            .map(|(pid, inner)| format!("<p data-pid=\"{pid}\">{inner}</p>"))
+            .collect();
         store.save_note(note.id, "A page", &body, None).unwrap();
         note.id
     }
 
     fn rewrite(store: &mut Store, id: i64, blocks: &[(&str, &str)]) {
-        let body: String =
-            blocks.iter().map(|(pid, inner)| format!("<p data-pid=\"{pid}\">{inner}</p>")).collect();
+        let body: String = blocks
+            .iter()
+            .map(|(pid, inner)| format!("<p data-pid=\"{pid}\">{inner}</p>"))
+            .collect();
         store.save_note(id, "A page", &body, None).unwrap();
     }
 
@@ -427,7 +430,13 @@ mod tests {
         assert_eq!(extraction.ideas.len(), 1, "the quote is in a turn the read was given: {quote}");
         for idea in &extraction.ideas {
             store
-                .apply_decision(session, idea, &crate::reconcile::Decision::New { related: vec![] }, "t", "m")
+                .apply_decision(
+                    session,
+                    idea,
+                    &crate::reconcile::Decision::New { related: vec![] },
+                    "t",
+                    "m",
+                )
                 .unwrap();
         }
         store.save_rejections(session, &extraction).unwrap();
@@ -444,7 +453,10 @@ mod tests {
         // The first read is given the paragraph, and its quote is found in it.
         let seen = read(&mut store, session, "Debt is a promise made to the future").await;
         assert_eq!(seen.len(), 1);
-        assert!(store.pending_extraction().unwrap().is_empty(), "read to the end: no longer waiting");
+        assert!(
+            store.pending_extraction().unwrap().is_empty(),
+            "read to the end: no longer waiting"
+        );
         let idea = store.ideas(None).unwrap().remove(0);
         let view = store.source_view(idea.evidence[0].id).unwrap();
         assert_eq!(view.highlight, "Debt is a promise made to the future");
@@ -454,7 +466,10 @@ mod tests {
         rewrite(
             &mut store,
             id,
-            &[("aaaaaa", "Debt is a promise made to the future"), ("bbbbbb", "Interest is the price of waiting")],
+            &[
+                ("aaaaaa", "Debt is a promise made to the future"),
+                ("bbbbbb", "Interest is the price of waiting"),
+            ],
         );
         assert_eq!(store.map_note(id).unwrap(), 1);
         assert_eq!(store.pending_extraction().unwrap(), vec![session]);
@@ -509,7 +524,10 @@ mod tests {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
             )
             .unwrap();
-        assert_eq!((kind.as_str(), model.as_str(), title.as_str()), ("note", &*format!("note/{id}"), "A page"));
+        assert_eq!(
+            (kind.as_str(), model.as_str(), title.as_str()),
+            ("note", &*format!("note/{id}"), "A page")
+        );
         assert_eq!((locked, state.as_str(), folder), (1, "pending", ROOT_FOLDER));
     }
 
@@ -557,7 +575,11 @@ mod tests {
         let first_turn = store.turns(session).unwrap()[0].id;
 
         rewrite(&mut store, id, &[("aaaaaa", "one"), ("bbbbbb", "two and more")]);
-        assert_eq!(state(&store, id), "slightly", "1 of 4 words: the edited paragraph is no longer mapped");
+        assert_eq!(
+            state(&store, id),
+            "slightly",
+            "1 of 4 words: the edited paragraph is no longer mapped"
+        );
         assert_eq!(store.map_note(id).unwrap(), 1, "only the changed paragraph");
 
         assert_eq!(
@@ -569,7 +591,11 @@ mod tests {
             ],
             "the old words stay: nothing is lost"
         );
-        assert_eq!(store.turns(session).unwrap()[0].id, first_turn, "the turns already read keep their rows");
+        assert_eq!(
+            store.turns(session).unwrap()[0].id,
+            first_turn,
+            "the turns already read keep their rows"
+        );
         assert_eq!(state(&store, id), "mapped");
 
         // The read picks up from where the last one stopped: only the new turn.
@@ -588,11 +614,19 @@ mod tests {
         store.map_note(id).unwrap();
 
         rewrite(&mut store, id, &[("bbbbbb", "two"), ("cccccc", "three")]);
-        assert_eq!(state(&store, id), "partly", "'two' is mapped, 'three' is new, 'one' no longer counts");
+        assert_eq!(
+            state(&store, id),
+            "partly",
+            "'two' is mapped, 'three' is new, 'one' no longer counts"
+        );
         assert_eq!(store.map_note(id).unwrap(), 1);
         assert_eq!(state(&store, id), "mapped", "a deleted paragraph does not count");
         let said: Vec<String> = turns_of(&store, id).into_iter().map(|(_, t)| t).collect();
-        assert_eq!(said, vec!["one", "two", "three"], "'one' was deleted from the page and is still in the log");
+        assert_eq!(
+            said,
+            vec!["one", "two", "three"],
+            "'one' was deleted from the page and is still in the log"
+        );
     }
 
     #[test]
@@ -635,7 +669,11 @@ mod tests {
             .execute("UPDATE notes SET body = '<p>no ids</p><p>yet</p>' WHERE id = ?1", [note.id])
             .unwrap();
         assert_eq!(store.map_note(note.id).unwrap(), 2);
-        assert_eq!(store.map_note(note.id).unwrap(), 0, "the ids made the first time are the ones used the second");
+        assert_eq!(
+            store.map_note(note.id).unwrap(),
+            0,
+            "the ids made the first time are the ones used the second"
+        );
         assert_eq!(state(&store, note.id), "mapped");
     }
 
@@ -648,7 +686,11 @@ mod tests {
         store.set_extract_state(session, "extracting", None).unwrap();
         rewrite(&mut store, id, &[("aaaaaa", "one"), ("bbbbbb", "two")]);
         assert_eq!(store.map_note(id).unwrap(), 0);
-        assert_eq!(turns_of(&store, id).len(), 1, "turns added mid-read would be marked read without having been");
+        assert_eq!(
+            turns_of(&store, id).len(),
+            1,
+            "turns added mid-read would be marked read without having been"
+        );
     }
 
     #[test]
@@ -759,9 +801,11 @@ mod tests {
         let row = |store: &Store| -> (String, i64, i64) {
             store
                 .conn
-                .query_row("SELECT title, folder_id, archived FROM sessions WHERE id = ?1", [session], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                })
+                .query_row(
+                    "SELECT title, folder_id, archived FROM sessions WHERE id = ?1",
+                    [session],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
                 .unwrap()
         };
         assert_eq!(row(&store), ("A page".to_string(), ROOT_FOLDER, 0));
@@ -840,7 +884,8 @@ mod tests {
             .query_row("SELECT archived FROM ideas WHERE id = 1", [], |r| Ok((r.get(0)?,)))
             .unwrap();
         assert_eq!(archived, 1, "archived, not deleted (invariant 8)");
-        let left: i64 = store.conn.query_row("SELECT COUNT(*) FROM note_map_paras", [], |r| r.get(0)).unwrap();
+        let left: i64 =
+            store.conn.query_row("SELECT COUNT(*) FROM note_map_paras", [], |r| r.get(0)).unwrap();
         assert_eq!(left, 0);
 
         // Restored from the bin it is a page like any other, mapped again as new.
@@ -888,7 +933,10 @@ mod tests {
                 .unwrap();
         }
         store.trash_note(id, None).unwrap();
-        let archived: i64 = store.conn.query_row("SELECT archived FROM ideas WHERE id = 1", [], |r| r.get(0)).unwrap();
+        let archived: i64 = store
+            .conn
+            .query_row("SELECT archived FROM ideas WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(archived, 0, "a conversation still says it");
     }
 

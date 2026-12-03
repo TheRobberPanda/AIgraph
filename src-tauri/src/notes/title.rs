@@ -97,7 +97,8 @@ fn clean_line(line: &str) -> Option<String> {
         let before = title.clone();
         title = without_label(&title).to_string();
         title = text::unquote(&title).to_string();
-        title = title.trim_end_matches(['.', ',', ';', ':', '\u{2026}', '\u{3002}']).trim().to_string();
+        title =
+            title.trim_end_matches(['.', ',', ';', ':', '\u{2026}', '\u{3002}']).trim().to_string();
         if title == before {
             break;
         }
@@ -108,7 +109,8 @@ fn clean_line(line: &str) -> Option<String> {
 /// The words after a `Title:` label, or the text as it is.
 fn without_label(s: &str) -> &str {
     let Some((label, rest)) = s.split_once(':') else { return s };
-    let label = label.trim_matches(|c: char| c.is_whitespace() || "*_#`".contains(c)).to_lowercase();
+    let label =
+        label.trim_matches(|c: char| c.is_whitespace() || "*_#`".contains(c)).to_lowercase();
     if matches!(label.as_str(), "title" | "note title" | "heading" | "name") {
         rest.trim()
     } else {
@@ -147,12 +149,19 @@ mod tests {
             clean("\n\nRest as work\n\nThis title names what the note is about.").as_deref(),
             Some("Rest as work")
         );
-        assert_eq!(clean("Title:\nRest as work").as_deref(), Some("Rest as work"), "a label on its own is skipped");
+        assert_eq!(
+            clean("Title:\nRest as work").as_deref(),
+            Some("Rest as work"),
+            "a label on its own is skipped"
+        );
     }
 
     #[test]
     fn a_question_mark_is_part_of_a_title() {
-        assert_eq!(clean("Is rest part of the work?").as_deref(), Some("Is rest part of the work?"));
+        assert_eq!(
+            clean("Is rest part of the work?").as_deref(),
+            Some("Is rest part of the work?")
+        );
     }
 
     #[test]
@@ -196,7 +205,9 @@ mod tests {
             None,
             "layout is not writing"
         );
-        assert!(worth_titling("rest is part of the work and not a pause from it", Some(hash)).is_some());
+        assert!(
+            worth_titling("rest is part of the work and not a pause from it", Some(hash)).is_some()
+        );
     }
 
     #[test]

@@ -90,7 +90,9 @@ fn collect(nodes: &[Node], in_ai: bool, person: &mut String, ai: &mut String) {
         match node {
             Node::Text(s) => into.push_str(&decode(s)),
             Node::Br => into.push(' '),
-            Node::Mark(m, children) => collect(children, in_ai || matches!(m, Mark::Ai(_)), person, ai),
+            Node::Mark(m, children) => {
+                collect(children, in_ai || matches!(m, Mark::Ai(_)), person, ai)
+            }
         }
     }
 }
@@ -178,7 +180,11 @@ mod tests {
     }
 
     fn index(paras: &[Para], which: &[&str]) -> HashMap<String, i64> {
-        paras.iter().filter(|p| which.contains(&p.pid.as_str())).map(|p| (p.pid.clone(), p.hash())).collect()
+        paras
+            .iter()
+            .filter(|p| which.contains(&p.pid.as_str()))
+            .map(|p| (p.pid.clone(), p.hash()))
+            .collect()
     }
 
     #[test]
@@ -204,7 +210,11 @@ mod tests {
         let paras = paragraphs("<p>no id here</p>");
         assert_eq!(paras.len(), 1);
         assert_eq!(paras[0].pid, "~0", "named for its place until the page is given ids");
-        assert_eq!(map_state(&paras, &HashMap::new()), "none", "a page with words and no ids is not mapped");
+        assert_eq!(
+            map_state(&paras, &HashMap::new()),
+            "none",
+            "a page with words and no ids is not mapped"
+        );
 
         // A block with no words in it is never put in the log.
         let blank = Para { pid: "dddddd".into(), person: String::new(), ai: String::new() };
@@ -254,7 +264,11 @@ mod tests {
             ("cccccc", ten),
             ("dddddd", ten),
         ]));
-        assert_eq!(map_state(&paras, &index(&paras, &["aaaaaa", "bbbbbb", "cccccc"])), "mostly", "75%");
+        assert_eq!(
+            map_state(&paras, &index(&paras, &["aaaaaa", "bbbbbb", "cccccc"])),
+            "mostly",
+            "75%"
+        );
         assert_eq!(map_state(&paras, &index(&paras, &["aaaaaa", "bbbbbb"])), "partly", "50%");
         assert_eq!(map_state(&paras, &index(&paras, &["aaaaaa"])), "slightly", "25%");
         // 66% exactly sits on the line of "mostly" and 33% on the line of "partly".
@@ -310,7 +324,10 @@ mod tests {
     fn only_the_persons_words_count_towards_the_state() {
         let paras = paragraphs(&body(&[
             ("aaaaaa", "my two"),
-            ("bbbbbb", "<span class=\"ai\">a very long reply from the model that says a great deal</span>"),
+            (
+                "bbbbbb",
+                "<span class=\"ai\">a very long reply from the model that says a great deal</span>",
+            ),
         ]));
         // The model's paragraph is not mapped, and the note is still fully mapped.
         assert_eq!(map_state(&paras, &index(&paras, &["aaaaaa"])), "mapped");

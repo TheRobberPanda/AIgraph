@@ -80,10 +80,10 @@ impl Store {
     /// The modes a filed conversation used: ask, edit, chat in that order, and
     /// `["chat"]` when none was recorded.
     pub fn session_modes(&self, session_id: i64) -> Result<Vec<String>> {
-        let joined: Option<String> = self.conn.prepare_cached(
-            "SELECT GROUP_CONCAT(mode) FROM session_modes WHERE session_id = ?1",
-        )?
-        .query_row([session_id], |r| r.get(0))?;
+        let joined: Option<String> = self
+            .conn
+            .prepare_cached("SELECT GROUP_CONCAT(mode) FROM session_modes WHERE session_id = ?1")?
+            .query_row([session_id], |r| r.get(0))?;
         Ok(modes_from_concat(joined))
     }
 
@@ -182,10 +182,7 @@ mod tests {
         }
         let titles: Vec<_> =
             store.note_conversations().unwrap().into_iter().map(|c| (c.title, c.turns)).collect();
-        assert_eq!(
-            titles,
-            vec![("long".into(), 6), ("also two".into(), 2), ("short".into(), 2)]
-        );
+        assert_eq!(titles, vec![("long".into(), 6), ("also two".into(), 2), ("short".into(), 2)]);
     }
 
     #[test]
@@ -309,10 +306,8 @@ mod tests {
         session(&store, 1, "gone", 2);
         store.write_session_modes(1, &["ask", "chat"]).unwrap();
         store.conn.execute("DELETE FROM sessions WHERE id = 1", []).unwrap();
-        let left: i64 = store
-            .conn
-            .query_row("SELECT COUNT(*) FROM session_modes", [], |r| r.get(0))
-            .unwrap();
+        let left: i64 =
+            store.conn.query_row("SELECT COUNT(*) FROM session_modes", [], |r| r.get(0)).unwrap();
         assert_eq!(left, 0, "the rows cascade with the conversation");
     }
 

@@ -2381,7 +2381,8 @@ impl Store {
         // the shape: shared ideas are the only thing connecting one stretch of
         // thinking to another. Filtered against `here` so only links between
         // nodes that are actually on this map survive.
-        let mut from = self.conn.prepare_cached("SELECT DISTINCT session_id, idea_id FROM evidence")?;
+        let mut from =
+            self.conn.prepare_cached("SELECT DISTINCT session_id, idea_id FROM evidence")?;
         for row in from.query_map([], |r| {
             let (s, i): (i64, i64) = (r.get(0)?, r.get(1)?);
             Ok(GraphEdge {
@@ -2466,8 +2467,9 @@ impl Store {
         // most of them. A shared tag is a much weaker claim than "these two
         // thoughts are related", so it earns a fainter, cheaper line rather
         // than the one reconciliation draws.
-        let mut cat_stmt =
-            self.conn.prepare_cached("SELECT id, tag FROM ideas WHERE tag <> '' ORDER BY tag, id")?;
+        let mut cat_stmt = self
+            .conn
+            .prepare_cached("SELECT id, tag FROM ideas WHERE tag <> '' ORDER BY tag, id")?;
         let by_tag: Vec<(i64, String)> = cat_stmt
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;

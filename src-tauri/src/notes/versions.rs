@@ -108,7 +108,10 @@ mod tests {
         let new = ai("bbbbbb", "Their better wording.");
         assert_eq!(
             edited_paragraphs(&old, &new),
-            vec![("bbbbbb".to_string(), "<span class=\"ai\">Their better wording.</span>".to_string())]
+            vec![(
+                "bbbbbb".to_string(),
+                "<span class=\"ai\">Their better wording.</span>".to_string()
+            )]
         );
     }
 
@@ -162,8 +165,18 @@ mod tests {
 
     #[test]
     fn several_at_once_come_in_page_order() {
-        let old = format!("{}{}{}", ai("aaaaaa", "One."), plain("bbbbbb", "Two."), ai("cccccc", "Three."));
-        let new = format!("{}{}{}", ai("aaaaaa", "One!"), plain("bbbbbb", "Two."), plain("cccccc", "Three."));
+        let old = format!(
+            "{}{}{}",
+            ai("aaaaaa", "One."),
+            plain("bbbbbb", "Two."),
+            ai("cccccc", "Three.")
+        );
+        let new = format!(
+            "{}{}{}",
+            ai("aaaaaa", "One!"),
+            plain("bbbbbb", "Two."),
+            plain("cccccc", "Three.")
+        );
         let got = edited_paragraphs(&old, &new);
         let pids: Vec<&str> = got.iter().map(|(p, _)| p.as_str()).collect();
         assert_eq!(pids, ["aaaaaa", "cccccc"]);

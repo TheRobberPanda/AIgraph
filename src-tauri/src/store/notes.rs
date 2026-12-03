@@ -152,9 +152,11 @@ fn summary_from_row(r: &Row, mapped: &MapIndex) -> rusqlite::Result<NoteSummary>
     let body: String = r.get(3)?;
     let (preview, words) = notes::summarise(&body, PREVIEW_CHARS);
     let none = std::collections::HashMap::new();
-    let map_state =
-        notes::mapping::map_state(&notes::mapping::paragraphs(&body), mapped.get(&id).unwrap_or(&none))
-            .to_string();
+    let map_state = notes::mapping::map_state(
+        &notes::mapping::paragraphs(&body),
+        mapped.get(&id).unwrap_or(&none),
+    )
+    .to_string();
     Ok(NoteSummary {
         id,
         folder_id: r.get(1)?,
@@ -321,8 +323,8 @@ impl Store {
              WHERE (?1 IS NULL OR folder_id = ?1) AND archived = ?2
              ORDER BY updated_at DESC, id DESC"
         ))?;
-        let rows = stmt
-            .query_map(params![folder, archived as i64], |r| summary_from_row(r, &mapped))?;
+        let rows =
+            stmt.query_map(params![folder, archived as i64], |r| summary_from_row(r, &mapped))?;
         let mut list: Vec<NoteSummary> = rows.collect::<rusqlite::Result<_>>()?;
         self.preview_blank_from_conversations(&mut list)?;
         Ok(list)
@@ -696,7 +698,12 @@ impl Store {
             "SELECT id, pid, text, created_at FROM note_comments WHERE note_id = ?1 ORDER BY id",
         )?;
         let rows = stmt.query_map([note_id], |r| {
-            Ok(NoteComment { id: r.get(0)?, pid: r.get(1)?, text: r.get(2)?, created_at: r.get(3)? })
+            Ok(NoteComment {
+                id: r.get(0)?,
+                pid: r.get(1)?,
+                text: r.get(2)?,
+                created_at: r.get(3)?,
+            })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -1220,7 +1227,10 @@ mod tests {
         let huge = "a".repeat(notes::MAX_BODY_BYTES + 1);
         assert!(store.save_note(id, "new", &huge, None).is_err());
         let n = store.get_note(id).unwrap();
-        assert_eq!((n.title.as_str(), notes::strip_pids(&n.body).as_str()), ("keep", "<p>kept</p>"));
+        assert_eq!(
+            (n.title.as_str(), notes::strip_pids(&n.body).as_str()),
+            ("keep", "<p>kept</p>")
+        );
         let edge = "a".repeat(notes::MAX_BODY_BYTES);
         assert!(store.save_note(id, "new", &edge, None).is_ok());
     }
@@ -1600,7 +1610,11 @@ mod tests {
         file(&store, 1, "Talk", OLD, Some(OLD), &[("user", long.as_str())]);
         store.link_session_notes(1, &[id]).unwrap();
         let preview = first_preview(&store, id);
-        assert_eq!(preview.chars().count(), PREVIEW_CHARS - 1, "cut at the preview length, trailing space dropped");
+        assert_eq!(
+            preview.chars().count(),
+            PREVIEW_CHARS - 1,
+            "cut at the preview length, trailing space dropped"
+        );
         assert!(preview.starts_with("word word"));
     }
 
@@ -1617,7 +1631,8 @@ mod tests {
     }
 
     #[test]
-    fn the_longest_conversation_gives_the_preview_set_aside_ones_are_passed_over_and_the_source_is_the_fallback() {
+    fn the_longest_conversation_gives_the_preview_set_aside_ones_are_passed_over_and_the_source_is_the_fallback(
+    ) {
         let mut store = Store::open_in_memory().unwrap();
         let id = store.create_note(None).unwrap().id;
         file(&store, 1, "Short", OLD, Some(OLD), &[("user", "short opening"), ("assistant", "ok")]);
@@ -1633,7 +1648,11 @@ mod tests {
         store.link_session_notes(2, &[id]).unwrap();
         assert_eq!(first_preview(&store, id), "long opening", "most turns wins");
         store.conn.execute("UPDATE sessions SET archived = 1 WHERE id = 2", []).unwrap();
-        assert_eq!(first_preview(&store, id), "short opening", "a set-aside conversation is passed over");
+        assert_eq!(
+            first_preview(&store, id),
+            "short opening",
+            "a set-aside conversation is passed over"
+        );
 
         // No conversation about it at all: the one it was made from, if any.
         let made = store.create_note(None).unwrap().id;
@@ -2321,13 +2340,17 @@ mod tests {
     /// The ids of a stored body's blocks, in order.
     fn pids_of(store: &Store, id: i64) -> Vec<String> {
         let body = store.get_note(id).unwrap().body;
-        body.split("data-pid=\"").skip(1).map(|s| s.split('"').next().unwrap().to_string()).collect()
+        body.split("data-pid=\"")
+            .skip(1)
+            .map(|s| s.split('"').next().unwrap().to_string())
+            .collect()
     }
 
     #[test]
     fn a_saved_note_has_an_id_on_every_block_and_keeps_them_across_saves() {
         let mut store = Store::open_in_memory().unwrap();
-        let id = plain_note(&mut store, "T", "<p>one</p><h2>two</h2><blockquote>three</blockquote>");
+        let id =
+            plain_note(&mut store, "T", "<p>one</p><h2>two</h2><blockquote>three</blockquote>");
         let first = pids_of(&store, id);
         assert_eq!(first.len(), 3);
         assert!(first.iter().all(|p| notes::valid_pid(p)));
@@ -2381,15 +2404,19 @@ mod tests {
             .conn
             .execute("UPDATE notes SET body = '<p>a</p><p>b</p>' WHERE id = ?1", [talk])
             .unwrap();
-        let before: String =
-            store.conn.query_row("SELECT updated_at FROM notes WHERE id = ?1", [talk], |r| r.get(0)).unwrap();
+        let before: String = store
+            .conn
+            .query_row("SELECT updated_at FROM notes WHERE id = ?1", [talk], |r| r.get(0))
+            .unwrap();
 
         let opened = store.get_note(talk).unwrap();
         assert_eq!(opened.body.matches("data-pid=").count(), 2);
         assert_eq!(opened.updated_at, before);
         let stored: (String, String) = store
             .conn
-            .query_row("SELECT body, updated_at FROM notes WHERE id = ?1", [talk], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_row("SELECT body, updated_at FROM notes WHERE id = ?1", [talk], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
             .unwrap();
         assert_eq!(stored, (opened.body.clone(), before), "stored, silently");
 
@@ -2419,11 +2446,17 @@ mod tests {
         assert!(DateTime::parse_from_rfc3339(&versions[0].created_at).is_ok());
         let comments = store.list_note_comments(id).unwrap();
         assert_eq!(comments.len(), 2);
-        assert_eq!((comments[0].pid.as_str(), comments[0].text.as_str()), (pid.as_str(), "Say what the plan is."));
+        assert_eq!(
+            (comments[0].pid.as_str(), comments[0].text.as_str()),
+            (pid.as_str(), "Say what the plan is.")
+        );
 
         store.delete_note_comment(c1).unwrap();
         store.delete_note_comment(c1).unwrap();
-        assert_eq!(store.list_note_comments(id).unwrap().iter().map(|c| c.id).collect::<Vec<_>>(), vec![c2]);
+        assert_eq!(
+            store.list_note_comments(id).unwrap().iter().map(|c| c.id).collect::<Vec<_>>(),
+            vec![c2]
+        );
 
         assert_eq!(store.get_note(id).unwrap().updated_at, OLD, "keeping a version is not an edit");
         let other = plain_note(&mut store, "Other", "<p>x</p>");
@@ -2456,7 +2489,12 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         let id = plain_note(&mut store, "T", "<p>one two three</p>");
         store
-            .add_note_version(id, "abc123", "original", "ok <img src=x onerror=alert(1)><script>x()</script> <b>b</b>")
+            .add_note_version(
+                id,
+                "abc123",
+                "original",
+                "ok <img src=x onerror=alert(1)><script>x()</script> <b>b</b>",
+            )
             .unwrap();
         assert_eq!(store.list_note_versions(id).unwrap()[0].html, "ok <strong>b</strong>");
     }
@@ -2469,7 +2507,10 @@ mod tests {
         store.add_note_comment(id, "abc123", "x y").unwrap();
         store.trash_note(id, None).unwrap();
         let count = |table: &str| -> i64 {
-            store.conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap()
+            store
+                .conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap()
         };
         assert_eq!((count("note_versions"), count("note_comments")), (0, 0), "the cascade ran");
     }
@@ -2496,7 +2537,11 @@ mod tests {
         assert_eq!((versions.len(), versions[0].html.as_str()), (1, "was <em>this</em>"));
         assert_eq!(versions[0].pid, pid);
         assert_eq!(store.list_note_comments(id).unwrap()[0].text, "Unclear.");
-        assert_eq!(store.list_note_comments(other).unwrap().len(), 1, "the other note's is its own");
+        assert_eq!(
+            store.list_note_comments(other).unwrap().len(),
+            1,
+            "the other note's is its own"
+        );
     }
 
     #[test]
@@ -2511,7 +2556,13 @@ mod tests {
         store.add_note_version(squatter, "zzz999", "original", "theirs").unwrap();
 
         store.trash_restore(only_bin_entry(&store).id, None).unwrap();
-        let restored = store.list_notes(None, false).unwrap().into_iter().find(|n| n.title == "Mine").unwrap().id;
+        let restored = store
+            .list_notes(None, false)
+            .unwrap()
+            .into_iter()
+            .find(|n| n.title == "Mine")
+            .unwrap()
+            .id;
         assert_ne!(restored, id);
         assert_eq!(store.list_note_versions(restored).unwrap()[0].html, "was");
         assert_eq!(store.list_note_comments(restored).unwrap()[0].text, "Unclear.");
@@ -2571,7 +2622,10 @@ mod tests {
     fn age_versions(store: &Store, id: i64) {
         store
             .conn
-            .execute("UPDATE note_versions SET created_at = ?2 WHERE note_id = ?1", params![id, OLD])
+            .execute(
+                "UPDATE note_versions SET created_at = ?2 WHERE note_id = ?1",
+                params![id, OLD],
+            )
             .unwrap();
     }
 
@@ -2603,9 +2657,23 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         let (id, _) = page_with_model_text(&mut store);
         // The plain paragraph changes; the yellow one does not.
-        store.save_note(id, "T", "<p>Mine, changed.</p><p><span class=\"ai\">Theirs.</span></p>", None).unwrap();
+        store
+            .save_note(
+                id,
+                "T",
+                "<p>Mine, changed.</p><p><span class=\"ai\">Theirs.</span></p>",
+                None,
+            )
+            .unwrap();
         // Only the title changes.
-        store.save_note(id, "Other", "<p>Mine, changed.</p><p><span class=\"ai\">Theirs.</span></p>", None).unwrap();
+        store
+            .save_note(
+                id,
+                "Other",
+                "<p>Mine, changed.</p><p><span class=\"ai\">Theirs.</span></p>",
+                None,
+            )
+            .unwrap();
         assert!(kept(&store, id).is_empty());
     }
 
@@ -2670,19 +2738,32 @@ mod tests {
     #[test]
     fn the_cap_is_per_paragraph() {
         let mut store = Store::open_in_memory().unwrap();
-        let id = plain_note(&mut store, "T", "<p><span class=\"ai\">A</span></p><p><span class=\"ai\">B</span></p>");
+        let id = plain_note(
+            &mut store,
+            "T",
+            "<p><span class=\"ai\">A</span></p><p><span class=\"ai\">B</span></p>",
+        );
         for n in 0..EDITED_KEEP + 3 {
             age_versions(&store, id);
-            let body = format!("<p><span class=\"ai\">A {n}</span></p><p><span class=\"ai\">B</span></p>");
+            let body =
+                format!("<p><span class=\"ai\">A {n}</span></p><p><span class=\"ai\">B</span></p>");
             store.save_note(id, "T", &body, None).unwrap();
         }
         let second = pids_of(&store, id).remove(1);
         store.add_note_version(id, &second, "edited", "b").unwrap();
         let count: i64 = store
             .conn
-            .query_row("SELECT COUNT(*) FROM note_versions WHERE note_id = ?1 AND kind = 'edited'", [id], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM note_versions WHERE note_id = ?1 AND kind = 'edited'",
+                [id],
+                |r| r.get(0),
+            )
             .unwrap();
-        assert_eq!(count, EDITED_KEEP + 1, "the other paragraph's row is not counted against the first's");
+        assert_eq!(
+            count,
+            EDITED_KEEP + 1,
+            "the other paragraph's row is not counted against the first's"
+        );
     }
 
     #[test]
@@ -2703,12 +2784,22 @@ mod tests {
         // The writer typed in the yellow, and that was kept.
         save_second(&mut store, id, "<p><span class=\"ai\">Theirs, typed over</span></p>");
         // Restore, as the window does it: what is replaced, then what goes in, then the save.
-        store.add_note_version(id, &pid, "edited", "<span class=\"ai\">Theirs, typed over, again</span>").unwrap();
+        store
+            .add_note_version(
+                id,
+                &pid,
+                "edited",
+                "<span class=\"ai\">Theirs, typed over, again</span>",
+            )
+            .unwrap();
         store.add_note_version(id, &pid, "edited", "Theirs.").unwrap();
         save_second(&mut store, id, "<p>Theirs.</p>");
         let rows = kept(&store, id);
         assert_eq!(rows.len(), 4);
-        assert_eq!(rows[2].1, "<span class=\"ai\">Theirs, typed over, again</span>", "what was replaced survives");
+        assert_eq!(
+            rows[2].1, "<span class=\"ai\">Theirs, typed over, again</span>",
+            "what was replaced survives"
+        );
     }
 
     #[test]
@@ -2717,7 +2808,9 @@ mod tests {
         let (id, _) = page_with_model_text(&mut store);
         set_updated(&store, id, OLD);
         // Nothing to keep, nothing changed: the date stays where it was.
-        store.save_note(id, "T", "<p>Mine.</p><p><span class=\"ai\">Theirs.</span></p>", None).unwrap();
+        store
+            .save_note(id, "T", "<p>Mine.</p><p><span class=\"ai\">Theirs.</span></p>", None)
+            .unwrap();
         assert_eq!(store.get_note(id).unwrap().updated_at, OLD);
         // A change moves it, as it always did.
         save_second(&mut store, id, "<p>Theirs.</p>");
@@ -2758,7 +2851,11 @@ mod tests {
             store.conn.query_row("SELECT COUNT(*) FROM trash", [], |r| r.get(0)).unwrap();
         assert_eq!(in_the_bin, 0, "there is nothing to restore, so no bin entry");
 
-        assert_eq!(store.purge_empty_notes(Some(&dir)).unwrap(), 0, "a second run has nothing to do");
+        assert_eq!(
+            store.purge_empty_notes(Some(&dir)).unwrap(),
+            0,
+            "a second run has nothing to do"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -2780,10 +2877,7 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         // The note a conversation became.
         let made = conversation_note(&mut store, 1, "");
-        store
-            .conn
-            .execute("UPDATE notes SET title = '', body = '' WHERE id = ?1", [made])
-            .unwrap();
+        store.conn.execute("UPDATE notes SET title = '', body = '' WHERE id = ?1", [made]).unwrap();
         // A conversation was had about this one.
         let talked = store.create_note(None).unwrap().id;
         file(
@@ -2833,7 +2927,9 @@ mod tests {
         assert!(!store.set_auto_title(id, "Not mine", 7, None).unwrap());
         assert_eq!(store.get_note(id).unwrap().title, "Mine");
         // A save that sends the same title back says nothing new about whose it is.
-        store.save_note(id, "Mine", "<p>one two three four five six seven eight</p>", None).unwrap();
+        store
+            .save_note(id, "Mine", "<p>one two three four five six seven eight</p>", None)
+            .unwrap();
         assert_eq!(auto_of(&store, id).0, 0);
         assert!(store.title_candidate(99_999).is_err());
     }
@@ -2867,7 +2963,11 @@ mod tests {
                 None,
             )
             .unwrap();
-        assert_eq!(auto_of(&store, id).0, 1, "saving the title back unchanged does not make it theirs");
+        assert_eq!(
+            auto_of(&store, id).0,
+            1,
+            "saving the title back unchanged does not make it theirs"
+        );
         let again = store.title_candidate(id).unwrap().expect("the words changed");
         assert_ne!(again.hash, job.hash);
         assert!(store.set_auto_title(id, "Counting to nine", again.hash, None).unwrap());
@@ -2900,7 +3000,10 @@ mod tests {
         assert!(store.set_auto_title(id, "First", job.hash, None).unwrap());
         assert!(!store.set_auto_title(id, "Second", job.hash, None).unwrap());
         assert_eq!(store.get_note(id).unwrap().title, "First");
-        assert!(!store.set_auto_title(id, "  ", job.hash + 1, None).unwrap(), "a blank is no title");
+        assert!(
+            !store.set_auto_title(id, "  ", job.hash + 1, None).unwrap(),
+            "a blank is no title"
+        );
     }
 
     #[test]

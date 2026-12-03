@@ -2041,7 +2041,8 @@ mod chat_modes_tests {
     }
 
     #[tokio::test]
-    async fn pressing_done_on_an_empty_conversation_forgets_the_modes_but_the_idle_timer_does_not() {
+    async fn pressing_done_on_an_empty_conversation_forgets_the_modes_but_the_idle_timer_does_not()
+    {
         let (state, dir) = state("empty");
         *state.conversation.lock().await = Some(Conversation::new("m"));
         state.note_chat_mode("ask").await.unwrap();
@@ -2109,12 +2110,7 @@ pub async fn list_sessions(
         Some(other) => return Err(format!("{other:?} is not a kind of session")),
     };
     // Every one: a cap here hid conversations past the hundredth from the rail.
-    state
-        .store
-        .lock()
-        .await
-        .list_sessions_of(i64::MAX, folder, kinds)
-        .map_err(|e| e.to_string())
+    state.store.lock().await.list_sessions_of(i64::MAX, folder, kinds).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -3888,7 +3884,7 @@ pub async fn reextract_session(
     // flagged for a read that never comes. Say so; the note it became is mapped.
     if store.session_kind(session_id).map_err(|e| e.to_string())?.as_deref() == Some("chat") {
         return Err(
-            "Conversations are read through their notes now. Open the note and map it.".into(),
+            "Conversations are read through their notes now. Open the note and map it.".into()
         );
     }
     store.queue_reread_one(session_id).map_err(|e| e.to_string())?;
@@ -7618,7 +7614,8 @@ pub async fn note_auto_title(
     }
     let candidate = state.store.lock().await.title_candidate(note_id).map_err(|e| e.to_string())?;
     let Some(job) = candidate else { return Ok(None) };
-    let reply = note_model(&state, title::system(), title::request(&job.words), Some(false)).await?;
+    let reply =
+        note_model(&state, title::system(), title::request(&job.words), Some(false)).await?;
     let Some(named) = title::clean(&reply) else { return Ok(None) };
     let dir = notes_dir(&state);
     let written = state
@@ -7992,12 +7989,7 @@ pub async fn add_note_comment(
     pid: String,
     text: String,
 ) -> Result<i64, String> {
-    state
-        .store
-        .lock()
-        .await
-        .add_note_comment(note_id, &pid, &text)
-        .map_err(|e| e.to_string())
+    state.store.lock().await.add_note_comment(note_id, &pid, &text).map_err(|e| e.to_string())
 }
 
 /// Every editor's note on a note's paragraphs, oldest first.
@@ -8696,11 +8688,11 @@ mod chat_notes_tests {
 
         let about = state.store.lock().await.note_conversations().unwrap();
         assert_eq!(about.len(), 1);
-        assert_eq!((about[0].note_id, about[0].session_id, about[0].turns), (a, filed.session_id, 2));
-        assert!(
-            !serde_json::to_string(&about).unwrap().contains("A king"),
-            "a link, not the page"
+        assert_eq!(
+            (about[0].note_id, about[0].session_id, about[0].turns),
+            (a, filed.session_id, 2)
         );
+        assert!(!serde_json::to_string(&about).unwrap().contains("A king"), "a link, not the page");
 
         // The next conversation starts bare, so filing it links nothing.
         {

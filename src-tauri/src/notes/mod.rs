@@ -301,7 +301,9 @@ impl Builder {
     /// else, and the model's ink does not hold one: either inside the other
     /// (or a change inside a change) is the outer one's words and nothing more.
     fn open_span(&mut self, t: &Tag) {
-        let open = |m: fn(&Mark) -> bool| self.frames.iter().any(|f| matches!(&f.tag, Open::Mark(k) if m(k)));
+        let open = |m: fn(&Mark) -> bool| {
+            self.frames.iter().any(|f| matches!(&f.tag, Open::Mark(k) if m(k)))
+        };
         let in_edit = open(|m| matches!(m, Mark::Edit(_)));
         let in_ai = open(|m| matches!(m, Mark::Ai(_)));
         if in_edit {
@@ -575,7 +577,8 @@ fn lex(html: &str, at: usize) -> Option<Markup> {
                 {
                     hue = n;
                 }
-                edit = edit.or_else(|| classes.split_ascii_whitespace().find_map(edits::Kind::from_class));
+                edit = edit
+                    .or_else(|| classes.split_ascii_whitespace().find_map(edits::Kind::from_class));
             } else if is_was {
                 // Entities are kept to the allowed six, like any other text; a
                 // value too long to be one of ours is as good as none.
@@ -700,7 +703,8 @@ fn write_nodes(nodes: &[Node], out: &mut String) {
                     Mark::Edit(c) => {
                         // `ingest` kept the six entities and left `"`, `<` and
                         // `>` as they came, which an attribute cannot hold.
-                        let was = c.was.replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;");
+                        let was =
+                            c.was.replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;");
                         out.push_str(&format!(
                             "<span class=\"{}\" data-was=\"{was}\">",
                             c.kind.class()
@@ -821,24 +825,25 @@ pub fn assign_pids_from(body: &str, previous: &str, mut fresh: impl FnMut() -> S
         if block.pid.is_some() {
             continue;
         }
-        let pid = before.get(i).cloned().flatten().filter(|p| !used.contains(p)).unwrap_or_else(|| {
-            // A generator that keeps giving the same answer must not hang a
-            // save: after a few tries the id is made up here.
-            for _ in 0..8 {
-                let p = fresh();
-                if valid_pid(&p) && !used.contains(&p) {
-                    return p;
+        let pid =
+            before.get(i).cloned().flatten().filter(|p| !used.contains(p)).unwrap_or_else(|| {
+                // A generator that keeps giving the same answer must not hang a
+                // save: after a few tries the id is made up here.
+                for _ in 0..8 {
+                    let p = fresh();
+                    if valid_pid(&p) && !used.contains(&p) {
+                        return p;
+                    }
                 }
-            }
-            let mut n = used.len();
-            loop {
-                let p = format!("pid{n:06}");
-                if !used.contains(&p) {
-                    return p;
+                let mut n = used.len();
+                loop {
+                    let p = format!("pid{n:06}");
+                    if !used.contains(&p) {
+                        return p;
+                    }
+                    n += 1;
                 }
-                n += 1;
-            }
-        });
+            });
         used.insert(pid.clone());
         block.pid = Some(pid);
     }
@@ -1427,7 +1432,10 @@ mod tests {
             sanitise("<p><span class=\"ai ai-3\">x</span><span class=\"ai-2 ai\">y</span></p>"),
             "<p><span class=\"ai ai-3\">x</span><span class=\"ai ai-2\">y</span></p>"
         );
-        assert_eq!(sanitise("<p><span class=\"ai ai-0\">x</span></p>"), "<p><span class=\"ai\">x</span></p>");
+        assert_eq!(
+            sanitise("<p><span class=\"ai ai-0\">x</span></p>"),
+            "<p><span class=\"ai\">x</span></p>"
+        );
         for odd in ["ai-6", "ai-99", "ai-x", "ai-", "ai--1", "ai-300"] {
             assert_eq!(
                 sanitise(&format!("<p><span class=\"ai {odd}\">x</span></p>")),
@@ -1515,7 +1523,9 @@ mod tests {
     #[test]
     fn a_change_is_never_inside_ai_ink_or_another_change_and_ink_is_never_inside_one() {
         assert_eq!(
-            sanitise("<p><span class=\"ai\">a<span class=\"chg-fix\" data-was=\"x\">b</span></span></p>"),
+            sanitise(
+                "<p><span class=\"ai\">a<span class=\"chg-fix\" data-was=\"x\">b</span></span></p>"
+            ),
             "<p><span class=\"ai\">ab</span></p>"
         );
         assert_eq!(
@@ -1536,7 +1546,8 @@ mod tests {
 
     #[test]
     fn plain_text_and_markdown_read_the_new_words_not_the_original() {
-        let body = "<p>so <span class=\"chg-clear\" data-was=\"kinda unsure\">uncertain</span> now</p>";
+        let body =
+            "<p>so <span class=\"chg-clear\" data-was=\"kinda unsure\">uncertain</span> now</p>";
         assert_eq!(to_plain(body), "so uncertain now");
         assert_eq!(to_markdown("", body), "so uncertain now\n");
     }
@@ -1830,7 +1841,10 @@ mod tests {
                     <p><span class=\"ai\">all the model's</span></p>\
                     <p>a <em>kept <span class=\"ai\">nested</span></em> one</p>";
         assert_eq!(to_plain_mine(body), "mine  again\n\na kept  one");
-        assert_eq!(to_plain(body), "mine the model's again\n\nall the model's\n\na kept nested one");
+        assert_eq!(
+            to_plain(body),
+            "mine the model's again\n\nall the model's\n\na kept nested one"
+        );
         assert_eq!(to_plain_mine("<p><span class=\"ai\">only the model</span></p>"), "");
         assert_eq!(to_plain_mine(""), "");
     }
@@ -2131,7 +2145,9 @@ mod tests {
             assert_eq!(sanitise(&format!("<p data-pid=\"{bad}\">x</p>")), "<p>x</p>", "{bad}");
         }
         // Idempotent with ids in it, as without.
-        let once = sanitise("<p data-pid=\"abc123\">x <em>y</em></p><blockquote data-pid=\"q12345\">z</blockquote>");
+        let once = sanitise(
+            "<p data-pid=\"abc123\">x <em>y</em></p><blockquote data-pid=\"q12345\">z</blockquote>",
+        );
         assert_eq!(sanitise(&once), once);
     }
 
@@ -2156,7 +2172,10 @@ mod tests {
             "<blockquote data-pid=\"own123\">one</blockquote>"
         );
         // The id is not left over for the paragraph after the quotation.
-        assert_eq!(sanitise("<blockquote data-pid=\"q12345\"></blockquote><p>after</p>"), "<p>after</p>");
+        assert_eq!(
+            sanitise("<blockquote data-pid=\"q12345\"></blockquote><p>after</p>"),
+            "<p>after</p>"
+        );
     }
 
     #[test]
@@ -2186,18 +2205,20 @@ mod tests {
     fn an_invalid_id_is_replaced_and_a_fresh_one_that_is_taken_is_asked_again() {
         // The generator offers the id the second block already holds, then a bad
         // one, then a good one.
-        let mut offers = vec!["bad id!".to_string(), "keep01".to_string(), "fresh1".to_string()].into_iter();
-        let got = assign_pids(
-            "<p data-pid=\"keep01\">one</p><p data-pid=\"NOPE\">two</p>",
-            move || offers.next().unwrap(),
-        );
+        let mut offers =
+            vec!["bad id!".to_string(), "keep01".to_string(), "fresh1".to_string()].into_iter();
+        let got =
+            assign_pids("<p data-pid=\"keep01\">one</p><p data-pid=\"NOPE\">two</p>", move || {
+                offers.next().unwrap()
+            });
         assert_eq!(got, "<p data-pid=\"keep01\">one</p><p data-pid=\"fresh1\">two</p>");
     }
 
     #[test]
     fn a_generator_that_never_varies_cannot_hang_a_save() {
         let got = assign_pids("<p>a</p><p>b</p><p>c</p>", || "samesame".to_string());
-        let ids: Vec<&str> = got.split("data-pid=\"").skip(1).map(|s| s.split('"').next().unwrap()).collect();
+        let ids: Vec<&str> =
+            got.split("data-pid=\"").skip(1).map(|s| s.split('"').next().unwrap()).collect();
         assert_eq!(ids.len(), 3);
         assert_eq!(ids[0], "samesame");
         assert!(ids.iter().all(|i| valid_pid(i)), "{ids:?}");
@@ -2209,7 +2230,10 @@ mod tests {
 
     #[test]
     fn ids_are_given_through_a_messy_body_and_bare_text_too() {
-        let got = assign_pids("bare words<div>in a div</div><p><br></p><ul><li>item</li></ul>", counting());
+        let got = assign_pids(
+            "bare words<div>in a div</div><p><br></p><ul><li>item</li></ul>",
+            counting(),
+        );
         assert_eq!(
             got,
             "<p data-pid=\"a00001\">bare words</p><p data-pid=\"a00002\">in a div</p>\
@@ -2246,7 +2270,10 @@ mod tests {
 
     #[test]
     fn the_inside_of_a_paragraph_is_cut_to_the_subset() {
-        assert_eq!(sanitise_inner("a <strong>b</strong> <script>x()</script>c"), "a <strong>b</strong> c");
+        assert_eq!(
+            sanitise_inner("a <strong>b</strong> <script>x()</script>c"),
+            "a <strong>b</strong> c"
+        );
         assert_eq!(
             sanitise_inner("<span class=\"ai\">new</span> <img src=x onerror=alert(1)>"),
             "<span class=\"ai\">new</span>"
