@@ -1,9 +1,6 @@
 # Changelog
 
-## Unreleased (since 0.9.1)
-
-The version number has not moved from 0.9.1 and nothing after it is tagged; this
-is what has landed on `main` since.
+## 0.9.2
 
 - **The whole interface is Rust now.** Every screen was ported from React to
   Leptos (compiled to WASM) in one pass, with the same markup and class names.

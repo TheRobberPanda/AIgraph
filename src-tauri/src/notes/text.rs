@@ -79,7 +79,7 @@ pub fn has_word(s: &str) -> bool {
 /// `found` says whether a candidate occurs where it must. Nothing is ever
 /// repaired beyond taking off wrapping: a quotation that is not there word for
 /// word is not there.
-pub fn verbatim<'a>(raw: &'a str, found: impl Fn(&str) -> bool) -> Option<&'a str> {
+pub fn verbatim(raw: &str, found: impl Fn(&str) -> bool) -> Option<&str> {
     let trimmed = raw.trim();
     let unquoted = unquote(trimmed);
     let bare = unquoted.trim_end_matches(['.', '\u{2026}']).trim();

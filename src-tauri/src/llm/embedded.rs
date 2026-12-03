@@ -413,9 +413,7 @@ impl Embedded {
         #[cfg(not(target_os = "linux"))]
         {
             let _ = (tag, on_progress);
-            return Err(
-                "building a CUDA llama-server from source is only supported on Linux".into()
-            );
+            Err("building a CUDA llama-server from source is only supported on Linux".into())
         }
         #[cfg(target_os = "linux")]
         {

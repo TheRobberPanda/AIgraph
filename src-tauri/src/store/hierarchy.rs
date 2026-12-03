@@ -15,6 +15,9 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use super::{Result, Store, StoreError, ROOT_FOLDER};
 use crate::hierarchy::{Candidate, Rateable, TITLE_CHARS};
 
+/// Idea id to the ids on one side of it (parents, or children).
+type Family = HashMap<i64, Vec<i64>>;
+
 /// The ideas a request for ideas in a folder may see: not set aside, and either
 /// read out of a conversation that is not set aside and filed there, or a main
 /// idea filed there. `?1` is the folder, null for every folder.
@@ -217,7 +220,7 @@ impl Store {
     /// Every link between ideas that are both still standing, as
     /// (parents of each idea, children of each idea). Read once for a whole
     /// list rather than per idea.
-    pub(super) fn idea_family(&self) -> Result<(HashMap<i64, Vec<i64>>, HashMap<i64, Vec<i64>>)> {
+    pub(super) fn idea_family(&self) -> Result<(Family, Family)> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT l.child_id, l.parent_id
                FROM idea_links l

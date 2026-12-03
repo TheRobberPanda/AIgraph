@@ -39,14 +39,21 @@ by accident.
    It runs the checks CI used to run, builds the deb and AppImage, tags
    `vX.Y.Z`, pushes `main` and the tag, and opens a **draft** release with
    them attached. Then it starts the `Release` workflow on GitHub, which builds
-   the Windows installers (NSIS and MSI) and the rpm and uploads them into the
-   same draft.
+   every installer again on its runners and uploads them into the same draft.
 4. Wait for that run (`gh run watch`), check the files, publish.
 
-Only Windows and rpm are built on GitHub, because they can't be built here:
-Windows installers cannot be made on Linux, and this machine has no
-`rpmbuild`. Everything else stays local because a cold runner takes far too
-long. To add them to a release that already exists, run the workflow by hand
+Every installer the workflow builds comes from GitHub's runners: Windows
+(NSIS and MSI) on `windows-latest`, and deb, AppImage and rpm on Ubuntu 24.04.
+Windows installers cannot be made on Linux, and a Windows machine cannot make
+the Linux ones at all. So from a machine that cannot run `release.sh`, push the
+tag yourself, create the draft, and dispatch the workflow:
+
+```bash
+gh release create vX.Y.Z --draft --title "AIgraph vX.Y.Z" --notes "See CHANGELOG.md. Downloads are below."
+gh workflow run release.yml -f tag=vX.Y.Z
+```
+
+To add files to a release that already exists, run the workflow by hand
 (Actions → Release → Run workflow) with its tag.
 
 Drafts rather than direct publication on purpose: a release is the one thing
