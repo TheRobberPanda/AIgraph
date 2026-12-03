@@ -97,8 +97,14 @@ jobs:
       # the DLLs the installer lists were never copied (0.6.5's first run).
       # `--release`: without it `clean -p` only clears the debug profile, and
       # removed nothing here.
+      # On a cold target the build script copies the DLLs into
+      # target/release/deps before cargo has made that folder, and panics
+      # ("Failed to copy … deps/…"). Make the folder here, before any build.
       - name: Put the speech libraries back into target
-        run: cargo clean --release -p sherpa-rs-sys
+        shell: bash
+        run: |
+          mkdir -p target/release/deps
+          cargo clean --release -p sherpa-rs-sys
         working-directory: src-tauri
 
       # The installer has to carry the sherpa-onnx DLLs beside the exe, or the
