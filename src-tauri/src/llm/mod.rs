@@ -22,6 +22,24 @@ pub mod wire;
 use async_trait::async_trait;
 pub use types::*;
 
+/// A command that opens no console window of its own.
+///
+/// The release app is a window program with no console, so Windows gives each
+/// console program it starts a fresh one: a black window that flashes up, takes
+/// the focus and stalls the machine while it is drawn. Anything the app starts
+/// on Windows goes through here.
+pub(crate) fn quiet_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut cmd = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 /// What a model that accepts documents is asked to do with one.
 ///
 /// Plain transcription, not summary or extraction: the transcript is archived

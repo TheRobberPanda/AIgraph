@@ -8,12 +8,20 @@
 //! for interactive use, and Anthropic could reasonably tighten that at any time.
 //! It is never the default, and the README says so too.
 
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
 use async_trait::async_trait;
 use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
 
 use super::types::ChatRequest;
-use super::{ChatProvider, ChunkKind, IdeaExtractor, LlmError};
+use super::{quiet_command, ChatProvider, ChunkKind, IdeaExtractor, LlmError};
+
+/// How long an answer about whether a CLI is installed is believed. The model
+/// picker asks every few seconds, and a real look starts a program of a few
+/// hundred megabytes.
+const PRESENCE_TTL: Duration = Duration::from_secs(60);
 
 /// Which agent's command-line tool does the answering. Codex and Gemini ride
 /// a ChatGPT or Google subscription the same way `claude` rides Claude's.
@@ -56,13 +64,23 @@ impl ClaudeCli {
     }
 
     pub fn has(cli: Cli) -> bool {
-        std::process::Command::new(cli.program())
+        static SEEN: Mutex<[Option<(Instant, bool)>; 3]> = Mutex::new([None; 3]);
+        let seen = SEEN.lock().unwrap_or_else(|e| e.into_inner())[cli as usize];
+        if let Some((at, there)) = seen {
+            if at.elapsed() < PRESENCE_TTL {
+                return there;
+            }
+        }
+        let there = quiet_command(cli.program())
             .arg("--version")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
             .map(|s| s.success())
-            .unwrap_or(false)
+            .unwrap_or(false);
+        SEEN.lock().unwrap_or_else(|e| e.into_inner())[cli as usize] =
+            Some((Instant::now(), there));
+        there
     }
 
     /// Run one prompt through `claude -p`.
@@ -73,7 +91,7 @@ impl ClaudeCli {
         if self.cli != Cli::Claude {
             return self.run_other(prompt, system).await;
         }
-        let mut cmd = tokio::process::Command::new("claude");
+        let mut cmd = tokio::process::Command::from(quiet_command("claude"));
         cmd.arg("-p")
             .arg("--output-format")
             .arg("json")
@@ -137,7 +155,7 @@ impl ClaudeCli {
     /// directory so an agent has no project around it to go poking at.
     async fn run_other(&self, prompt: &str, system: Option<&str>) -> Result<String, LlmError> {
         let program = self.cli.program();
-        let mut cmd = tokio::process::Command::new(program);
+        let mut cmd = tokio::process::Command::from(quiet_command(program));
         if self.cli == Cli::Codex {
             cmd.arg("exec").arg("--skip-git-repo-check");
         }

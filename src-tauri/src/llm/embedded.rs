@@ -726,7 +726,7 @@ impl Embedded {
             .server_binary()
             .ok_or("no llama-server found — install one below, or put llama-server on PATH")?;
 
-        let mut cmd = std::process::Command::new(&bin);
+        let mut cmd = super::quiet_command(&bin);
         // The binary loads its libraries from beside itself, but "beside" is
         // only found automatically for the loader's default paths — an install
         // that keeps its `.so`s in a `lib/` subdir (as some builds do) died
@@ -1289,7 +1289,7 @@ fn hard_kill(pid: u32) {
 
 #[cfg(not(unix))]
 fn hard_kill(pid: u32) {
-    let _ = std::process::Command::new("taskkill").args(["/PID", &pid.to_string(), "/F"]).status();
+    let _ = super::quiet_command("taskkill").args(["/PID", &pid.to_string(), "/F"]).status();
 }
 
 #[cfg(unix)]
@@ -1304,7 +1304,7 @@ fn kill(pid: u32) {
 
 #[cfg(not(unix))]
 fn kill(pid: u32) {
-    let _ = std::process::Command::new("taskkill").args(["/PID", &pid.to_string(), "/F"]).status();
+    let _ = super::quiet_command("taskkill").args(["/PID", &pid.to_string(), "/F"]).status();
 }
 
 /// Turn the server's parting words into something worth reading.

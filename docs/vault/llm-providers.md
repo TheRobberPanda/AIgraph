@@ -35,6 +35,11 @@ back and when the last of it did), `llm/cancel.rs` (stop tickets).
 `ClaudeCli`) that the MCP `use_as_model` tool can request. `detect.rs` probes the known local ports
 so the app works without configuration. Settings can override.
 
+Every program the app starts on Windows (`claude`, `codex`, `gemini`, `llama-server`, `taskkill`)
+goes through `llm::quiet_command`, which sets `CREATE_NO_WINDOW`; a bare `Command::new` flashes a
+console window in the release build. Whether an agent CLI is installed is remembered for 60 s
+(`ClaudeCli::has`), because the model picker's Local tab calls `detect_local` every 4 s.
+
 Why a subprocess for the embedded model (`embedded.rs` doc): the quantisation format moves faster
 than Rust bindings; GPU backends stay out of the build; a crash of the model is not a crash of the
 app; and `llama-server` already speaks the API `openai_compat` drives.
