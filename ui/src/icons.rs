@@ -568,6 +568,29 @@ pub fn IconCopy() -> impl IntoView {
     }
 }
 
+/// Scissors — cutting.
+#[component]
+pub fn IconCut() -> impl IntoView {
+    view! {
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="6" cy="6" r="3" />
+            <circle cx="6" cy="18" r="3" />
+            <path d="M20 4 8.1 15.9M14.5 14.5 20 20M8.1 8.1 12 12" />
+        </svg>
+    }
+}
+
+/// A clipboard — pasting.
+#[component]
+pub fn IconPaste() -> impl IntoView {
+    view! {
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
+            <rect x="8" y="2" width="8" height="4" rx="1" />
+        </svg>
+    }
+}
+
 /// A label — a conversation's tag.
 #[component]
 pub fn IconTag() -> impl IntoView {

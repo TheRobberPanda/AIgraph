@@ -16,7 +16,6 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
 use crate::components::conv_rail::ConvMiniRail;
-use crate::components::definitions::ModeLabels;
 use crate::components::folders::FolderMismatch;
 use crate::components::folders::MoveTo;
 use crate::components::fork_map::ForkMap;
@@ -32,7 +31,8 @@ use crate::components::quick_tune::QuickTune;
 use crate::components::session_menu::{session_menu_items, SessionChange};
 use crate::format::{auto_name, copy_text, long_date, time_only};
 use crate::icons::{
-    IconBranch, IconChevron, IconClose, IconLoading, IconRemake, IconReturn, IconSpeaker, IconStop,
+    IconBranch, IconChevron, IconClose, IconLoading, IconPencil, IconPlus, IconRemake, IconReturn,
+    IconSpeaker, IconStop,
 };
 use crate::on_bus;
 use crate::shared::chat::{record_chat_mode, Turn};
@@ -40,7 +40,6 @@ use crate::shared::chat_context::auto_first;
 use crate::shared::chat_mode::ChatMode;
 use crate::shared::folders::folder_color;
 use crate::shared::i18n::{t, tv};
-use crate::shared::labels::label_color;
 use crate::shared::notes::{
     chat_notes, note_label, set_chat_notes, NoteSummary, CHAT_NOTES_CHANGED,
 };
@@ -205,18 +204,15 @@ pub(super) fn ChatPane(sh: Shell) -> impl IntoView {
     }
 }
 
-/// The name and date of a fresh conversation, before it is filed.
+/// The name and date of a fresh conversation, before it is filed. There as soon
+/// as anything has been said, because its buttons are the way to file it.
 fn live_head(sh: Shell) -> AnyView {
     let sh_show = sh.clone();
     let show = move || {
         let sh = sh_show.clone();
-        sh.resumed.get().is_none()
-            && sh.turns.with(|t| {
-                t.iter().any(|x| x.role == "user" && !x.content.trim().is_empty())
-            })
+        sh.resumed.get().is_none() && sh.turns.with(|t| !t.is_empty())
     };
     let sh_title = sh.clone();
-    let sh_tag = sh.clone();
     view! {
         <Show when=show>
             <div class="chat-file">
@@ -230,15 +226,8 @@ fn live_head(sh: Shell) -> AnyView {
                             }
                         }}
                     </span>
-                    {move || {
-                        let sh = sh_tag.clone();
-                        sh.annotation.get().and_then(|a| a.category).map(|c| view! {
-                            <span class="chat-file-tag" style=format!("color: {}", label_color(&c))>
-                                {c.clone()}
-                            </span>
-                        })
-                    }}
                 </span>
+                {head_actions(sh)}
                 <span class="chat-file-date">
                     {long_date(&crate::local::now_iso())}
                     <span class="chat-file-time">{time_only(&crate::local::now_iso())}</span>
@@ -249,8 +238,7 @@ fn live_head(sh: Shell) -> AnyView {
     .into_any()
 }
 
-/// The conversation picked back up: its own name, its category, and the date it
-/// started.
+/// The conversation picked back up: its own name and the date it started.
 fn resumed_head(sh: Shell) -> AnyView {
     let sh_show = sh.clone();
     let show = move || {
@@ -286,6 +274,7 @@ fn resumed_head(sh: Shell) -> AnyView {
                 }
             >
                 {move || renamed_or_named(sh_running.clone())}
+                {head_actions(sh)}
                 {move || {
                     let sh = sh_running.clone();
                     sh.resumed.get().and_then(|r| {
@@ -297,10 +286,6 @@ fn resumed_head(sh: Shell) -> AnyView {
                             </span>
                         })
                     })
-                }}
-                {move || {
-                    let sh = sh_running.clone();
-                    sh.resumed.get().map(|r| view! { <ModeLabels modes=r.modes.clone() /> })
                 }}
             </div>
         </Show>
@@ -330,15 +315,6 @@ fn renamed_or_named(sh: Shell) -> AnyView {
                                 }
                             }}
                         </span>
-                        {move || {
-                            let sh = sh.clone();
-                            let cat = sh.resumed_cat.get();
-                            (!cat.is_empty()).then(|| view! {
-                                <span class="chat-file-tag" style=format!("color: {}", label_color(&cat))>
-                                    {cat.clone()}
-                                </span>
-                            })
-                        }}
                     </span>
                 }
                     .into_any(),
@@ -390,6 +366,59 @@ fn renamed_or_named(sh: Shell) -> AnyView {
                         .into_any()
                 }
             }
+        }}
+    }
+    .into_any()
+}
+
+/// New and Make note, as icons right of the conversation's name: they are about
+/// the whole conversation, not about the message being written. Nothing while
+/// nothing has been said, since there is nothing to file.
+fn head_actions(sh: Shell) -> AnyView {
+    view! {
+        {move || {
+            if sh.turns.with(|t| t.is_empty()) {
+                return ().into_any();
+            }
+            let busy = move || sh.streaming.get() || sh.ending.get();
+            view! {
+                <span class="chat-file-actions">
+                    <button
+                        type="button"
+                        class="icon-btn"
+                        data-tip="Start a new conversation — this one stays in the rail"
+                        aria-label="New conversation"
+                        on:click=move |_| {
+                            leptos::task::spawn_local(async move { sh.start_new().await });
+                        }
+                        disabled=busy
+                    >
+                        <IconPlus />
+                    </button>
+                    <button
+                        type="button"
+                        class=move || if sh.ending.get() { "icon-btn busy" } else { "icon-btn" }
+                        data-tip=move || t("chat_make_note_tip")
+                        aria-label=move || {
+                            if sh.ending.get() { t("chat_making_note") } else { t("chat_make_note") }
+                        }
+                        aria-busy=move || sh.ending.get().to_string()
+                        on:click=move |_| {
+                            leptos::task::spawn_local(async move { sh.done().await });
+                        }
+                        disabled=busy
+                    >
+                        {move || {
+                            if sh.ending.get() {
+                                view! { <span class="spinner" aria-hidden="true"></span> }.into_any()
+                            } else {
+                                view! { <IconPencil /> }.into_any()
+                            }
+                        }}
+                    </button>
+                </span>
+            }
+                .into_any()
         }}
     }
     .into_any()
@@ -1123,12 +1152,29 @@ pub(super) fn folder_banner(sh: &Shell) -> AnyView {
     .into_any()
 }
 
-/// What Send and Enter do. In the conversation they say the draft. In Edit the
-/// draft is an instruction for the open note; it does not become a turn, so the
+/// What Send and Enter do. In Chat and Ask they say the draft (in Ask the open
+/// note goes along, attached by `Shell::follow_open_note`). In Edit the draft is
+/// an instruction for the open note; it does not become a turn, so the
 /// conversation stays the writer's own words.
 fn submit(sh: Shell) {
     match sh.mode.get_untracked() {
         ChatMode::Chat => leptos::task::spawn_local(async move { sh.send().await }),
+        ChatMode::Ask => {
+            // Enter reaches here though the button is disabled.
+            if sh.open_note.get_untracked().is_none() {
+                notify(t("chat_ask_no_note"));
+                return;
+            }
+            // Only what will really be sent counts as a use of the mode.
+            if !sh.streaming.get_untracked()
+                && !sh.draft.with_untracked(|d| d.trim().is_empty())
+            {
+                leptos::task::spawn_local(async {
+                    let _ = record_chat_mode("ask").await;
+                });
+            }
+            leptos::task::spawn_local(async move { sh.send().await });
+        }
         ChatMode::Edit => leptos::task::spawn_local(async move { send_edit(sh).await }),
     }
 }
@@ -1177,7 +1223,7 @@ async fn send_edit(sh: Shell) {
 }
 
 /// The composer: the box and the buttons, and the mode pill that turns the box
-/// from talking to editing the open note.
+/// from talking to asking about the open note, or editing it.
 fn composer(sh: Shell) -> AnyView {
     let sh_value = sh.clone();
     let sh_key = sh.clone();
@@ -1185,8 +1231,6 @@ fn composer(sh: Shell) -> AnyView {
     let sh_ghost = sh.clone();
     let sh_send = sh.clone();
     let sh_stop = sh.clone();
-    let sh_new = sh.clone();
-    let sh_done = sh.clone();
     let sh_mic = sh.clone();
     let sh_mic_change = sh.clone();
 
@@ -1194,10 +1238,22 @@ fn composer(sh: Shell) -> AnyView {
         <div class="composer" data-mode=move || sh.mode.get().wire()>
             <ChatNotes reset=sh.rail_version auto=sh.auto_note />
             // In Edit the box changes the open note, and this row says so, or
-            // says why it cannot (no note open), or that the model is at it.
+            // says why it cannot (no note open), or that the model is at it. Ask
+            // needs the row only when there is no note to ask about: the chip
+            // above names the one that goes along.
             {move || {
                 match sh.mode.get() {
                     ChatMode::Chat => return ().into_any(),
+                    ChatMode::Ask => {
+                        return sh
+                            .open_note
+                            .get()
+                            .is_none()
+                            .then(|| view! {
+                                <p class="composer-mode" role="status">{t("chat_ask_no_note")}</p>
+                            })
+                            .into_any();
+                    }
                     ChatMode::Edit => {}
                 }
                 if sh.editing_note.get() {
@@ -1341,12 +1397,14 @@ fn composer(sh: Shell) -> AnyView {
                                     on:click=move |_| submit(sh_click)
                                     disabled=move || {
                                         let sh = sh.clone();
+                                        let mode = sh.mode.get();
                                         sh.draft.with(|d| d.trim().is_empty())
-                                            || (sh.mode.get() == ChatMode::Edit
-                                                && (sh.editing_note.get() || sh.open_note.get().is_none()))
+                                            || (mode == ChatMode::Edit && sh.editing_note.get())
+                                            || (mode != ChatMode::Chat && sh.open_note.get().is_none())
                                     }
                                     data-tip=move || match sh.mode.get() {
                                         ChatMode::Edit => t("chat_edit_send_tip"),
+                                        ChatMode::Ask => t("chat_ask_send_tip"),
                                         ChatMode::Chat => t("chat_send_tip"),
                                     }
                                 >
@@ -1356,74 +1414,6 @@ fn composer(sh: Shell) -> AnyView {
                             }
                                 .into_any()
                         }
-                    }}
-                    {move || {
-                        let sh = sh_new.clone();
-                        if sh.turns.with(|t| t.is_empty()) {
-                            return ().into_any();
-                        }
-                        let sh_click = sh.clone();
-                        view! {
-                            <button
-                                class="btn"
-                                data-tip="Start a new conversation — this one stays in the rail"
-                                on:click=move |_| {
-                                    let sh = sh_click.clone();
-                                    leptos::task::spawn_local(async move { sh.start_new().await });
-                                }
-                                disabled=move || {
-                                    let sh = sh.clone();
-                                    sh.streaming.get() || sh.ending.get()
-                                }
-                            >
-                                "New"
-                            </button>
-                        }
-                            .into_any()
-                    }}
-                    {move || {
-                        let sh = sh_done.clone();
-                        if sh.turns.with(|t| t.is_empty()) {
-                            return ().into_any();
-                        }
-                        let sh_click = sh.clone();
-                        let sh_busy = sh.clone();
-                        let sh_label = sh.clone();
-                        let sh_spinner = sh.clone();
-                        view! {
-                            <button
-                                class=move || {
-                                    let sh = sh_busy.clone();
-                                    if sh.ending.get() { "btn busy" } else { "btn" }
-                                }
-                                data-tip=move || t("chat_make_note_tip")
-                                on:click=move |_| {
-                                    let sh = sh_click.clone();
-                                    leptos::task::spawn_local(async move { sh.done().await });
-                                }
-                                disabled=move || {
-                                    let sh = sh_busy.clone();
-                                    sh.streaming.get() || sh.ending.get()
-                                }
-                                aria-busy=move || sh_busy.ending.get().to_string()
-                            >
-                                {move || {
-                                    let sh = sh_spinner.clone();
-                                    sh.ending.get().then(|| view! {
-                                        <span class="spinner" aria-hidden="true"></span>
-                                    })
-                                }}
-                                {move || {
-                                    let sh = sh_label.clone();
-                                    if sh.ending.get() {
-                                        t("chat_making_note")
-                                    } else {
-                                        t("chat_make_note")
-                                    }
-                                }}
-                            </button>
-                        }
-                            .into_any()
                     }}
                 </div>
             </div>

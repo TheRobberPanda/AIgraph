@@ -15,7 +15,11 @@
 //! original has been kept as a `note_versions` row. Every block also carries a
 //! stable id, `data-pid` ([`assign_pids`]), which is what a kept original or a
 //! comment is tied to; it is read and written by the sanitiser and by nothing
-//! else (the plain-text and markdown views ignore it).
+//! else (the plain-text and markdown views ignore it). A paragraph the Editor
+//! menu split off another also carries `data-split`, the id of the paragraph it
+//! came from, until the writer accepts or denies the split: the sanitiser keeps a
+//! valid one so that a split still pending survives a save, and reads nothing
+//! from it.
 //! HTML rather than markdown because that is what an editable
 //! page hands back, and a subset because the body comes from a webview and from
 //! pasted web pages, and gets put back into a page: every tag, attribute and
@@ -159,6 +163,9 @@ enum Mark {
     Highlight,
     /// The model's words, in the colour numbered here.
     Ai(u8),
+    /// Words of the model's the writer has accepted. Theirs from then on, in
+    /// every view of a body; remembered only so the page may tint them.
+    Kept,
     Edit(Change),
 }
 
@@ -177,6 +184,9 @@ struct Block {
     nodes: Vec<Node>,
     /// The paragraph's stable id, when it has a valid one (`data-pid`).
     pid: Option<String>,
+    /// The id of the paragraph this one was split off, while the split waits for
+    /// the writer (`data-split`).
+    split: Option<String>,
 }
 
 /// An element that is open while parsing. `Plain` is one that is dropped but
@@ -207,6 +217,10 @@ struct Builder {
     /// none of its own: a quotation written as `<blockquote>words</blockquote>`
     /// is one block, and the id belongs to it.
     quote_pid: Option<String>,
+    /// `data-split` of the block being filled, and of a `<blockquote>`, which
+    /// passes to its first line as the id does.
+    split: Option<String>,
+    quote_split: Option<String>,
 }
 
 impl Builder {
@@ -219,6 +233,8 @@ impl Builder {
             marks: 0,
             pid: None,
             quote_pid: None,
+            split: None,
+            quote_split: None,
         }
     }
 
@@ -241,13 +257,15 @@ impl Builder {
         if self.kind.is_none() {
             self.kind = Some(self.plain_kind());
             self.pid = self.quote_pid.take();
+            self.split = self.quote_split.take();
         }
     }
 
-    fn start_block(&mut self, kind: Kind, pid: Option<String>) {
+    fn start_block(&mut self, kind: Kind, pid: Option<String>, split: Option<String>) {
         self.end_block();
         self.kind = Some(kind);
         self.pid = pid.or_else(|| self.quote_pid.take());
+        self.split = split.or_else(|| self.quote_split.take());
     }
 
     fn end_block(&mut self) {
@@ -256,6 +274,7 @@ impl Builder {
         }
         let nodes = std::mem::take(&mut self.frames[0].nodes);
         let pid = self.pid.take();
+        let split = self.split.take();
         let Some(kind) = self.kind.take() else { return };
         let mut space = true;
         let mut nodes = tidy(nodes, &mut space);
@@ -263,7 +282,7 @@ impl Builder {
         // A paragraph with nothing in it is a stray tag, not a blank line. A
         // blank line is `<p><br></p>`, which has a `br` and so survives.
         if !nodes.is_empty() {
-            self.blocks.push(Block { kind, nodes, pid });
+            self.blocks.push(Block { kind, nodes, pid, split });
         }
     }
 
@@ -300,17 +319,23 @@ impl Builder {
     /// tracked change is a replacement for the writer's words and holds nothing
     /// else, and the model's ink does not hold one: either inside the other
     /// (or a change inside a change) is the outer one's words and nothing more.
+    /// Accepted words (`ai-kept`) are the writer's, so the model may write inside
+    /// them; inside its ink or inside each other they add nothing and are dropped.
     fn open_span(&mut self, t: &Tag) {
         let open = |m: fn(&Mark) -> bool| {
             self.frames.iter().any(|f| matches!(&f.tag, Open::Mark(k) if m(k)))
         };
         let in_edit = open(|m| matches!(m, Mark::Edit(_)));
         let in_ai = open(|m| matches!(m, Mark::Ai(_)));
+        let in_kept = open(|m| matches!(m, Mark::Kept));
         if in_edit {
             return self.open_plain();
         }
         if t.ai {
             return self.open_mark(Mark::Ai(t.hue));
+        }
+        if t.kept {
+            return if in_ai || in_kept { self.open_plain() } else { self.open_mark(Mark::Kept) };
         }
         match (t.edit, t.was.as_deref()) {
             (Some(kind), Some(was)) if !was.is_empty() && !in_ai => {
@@ -350,6 +375,7 @@ impl Builder {
                 "blockquote" => {
                     self.quote = self.quote.saturating_sub(1);
                     self.quote_pid = None;
+                    self.quote_split = None;
                     self.end_block();
                 }
                 "em" | "i" => self.close(|o| matches!(o, Open::Mark(Mark::Em))),
@@ -357,7 +383,7 @@ impl Builder {
                 "u" => self.close(|o| matches!(o, Open::Mark(Mark::Under))),
                 "mark" => self.close(|o| matches!(o, Open::Mark(Mark::Highlight))),
                 "span" => self.close(|o| {
-                    matches!(o, Open::Plain | Open::Mark(Mark::Ai(_)) | Open::Mark(Mark::Edit(_)))
+                    matches!(o, Open::Plain | Open::Mark(Mark::Ai(_) | Mark::Kept | Mark::Edit(_)))
                 }),
                 n if BREAKS.contains(&n) => self.end_block(),
                 _ => {}
@@ -367,15 +393,16 @@ impl Builder {
         match name {
             "p" | "div" => {
                 let kind = self.plain_kind();
-                self.start_block(kind, t.pid.clone());
+                self.start_block(kind, t.pid.clone(), t.split.clone());
             }
-            "h1" => self.start_block(Kind::H1, t.pid.clone()),
-            "h2" => self.start_block(Kind::H2, t.pid.clone()),
-            "h3" => self.start_block(Kind::H3, t.pid.clone()),
+            "h1" => self.start_block(Kind::H1, t.pid.clone(), t.split.clone()),
+            "h2" => self.start_block(Kind::H2, t.pid.clone(), t.split.clone()),
+            "h3" => self.start_block(Kind::H3, t.pid.clone(), t.split.clone()),
             "blockquote" => {
                 self.end_block();
                 self.quote += 1;
                 self.quote_pid = t.pid.clone();
+                self.quote_split = t.split.clone();
             }
             "br" => self.br(),
             "em" | "i" => self.open_mark(Mark::Em),
@@ -461,16 +488,20 @@ struct Tag {
     closing: bool,
     /// Whether a `class` attribute names `ai`.
     ai: bool,
+    /// Whether it names `ai-kept`.
+    kept: bool,
     /// Which of the model's colours it names (`ai-N`), 0 when none or unknown.
     hue: u8,
     /// The kind of tracked change a `class` attribute names, if one.
     edit: Option<edits::Kind>,
     /// What a `data-was` attribute says, in stored form: the original of a
-    /// tracked change. `class`, `data-was` and `data-pid` are the only
-    /// attributes ever read.
+    /// tracked change. `class`, `data-was`, `data-pid` and `data-split` are the
+    /// only attributes ever read.
     was: Option<String>,
     /// A block's `data-pid`, when it is a valid id (see [`valid_pid`]).
     pid: Option<String>,
+    /// A block's `data-split`, held to the same rule: it names an id.
+    split: Option<String>,
     /// Where the tag ends, just past its `>`.
     end: usize,
 }
@@ -510,10 +541,12 @@ fn lex(html: &str, at: usize) -> Option<Markup> {
     let name = html[name_start..i].to_ascii_lowercase();
 
     let mut ai = false;
+    let mut kept = false;
     let mut hue = 0u8;
     let mut edit = None;
     let mut was = None;
     let mut pid = None;
+    let mut split = None;
     loop {
         while i < limit && (b[i].is_ascii_whitespace() || b[i] == b'/') {
             i += 1;
@@ -535,6 +568,7 @@ fn lex(html: &str, at: usize) -> Option<Markup> {
         let is_class = b[name_from..i].eq_ignore_ascii_case(b"class");
         let is_was = b[name_from..i].eq_ignore_ascii_case(b"data-was");
         let is_pid = b[name_from..i].eq_ignore_ascii_case(b"data-pid");
+        let is_split = b[name_from..i].eq_ignore_ascii_case(b"data-split");
         while i < limit && b[i].is_ascii_whitespace() {
             i += 1;
         }
@@ -569,6 +603,7 @@ fn lex(html: &str, at: usize) -> Option<Markup> {
             if is_class {
                 let classes = String::from_utf8_lossy(&b[from..to]);
                 ai |= classes.split_ascii_whitespace().any(|c| c == "ai");
+                kept |= classes.split_ascii_whitespace().any(|c| c == "ai-kept");
                 // A colour that is not one of ours is the first.
                 if let Some(n) = classes
                     .split_ascii_whitespace()
@@ -589,10 +624,13 @@ fn lex(html: &str, at: usize) -> Option<Markup> {
                 // is given where it is wanted (`assign_pids`).
                 pid = Some(String::from_utf8_lossy(&b[from..to]).into_owned())
                     .filter(|v| valid_pid(v));
+            } else if is_split {
+                split = Some(String::from_utf8_lossy(&b[from..to]).into_owned())
+                    .filter(|v| valid_pid(v));
             }
         }
     }
-    Some(Markup::Tag(Tag { name, closing, ai, hue, edit, was, pid, end: i }))
+    Some(Markup::Tag(Tag { name, closing, ai, kept, hue, edit, was, pid, split, end: i }))
 }
 
 /// Where the content of a `script` or `style` element ends, just past its
@@ -700,6 +738,7 @@ fn write_nodes(nodes: &[Node], out: &mut String) {
                     Mark::Highlight => out.push_str("<mark>"),
                     Mark::Ai(0) => out.push_str("<span class=\"ai\">"),
                     Mark::Ai(n) => out.push_str(&format!("<span class=\"ai ai-{n}\">")),
+                    Mark::Kept => out.push_str("<span class=\"ai-kept\">"),
                     Mark::Edit(c) => {
                         // `ingest` kept the six entities and left `"`, `<` and
                         // `>` as they came, which an attribute cannot hold.
@@ -717,7 +756,7 @@ fn write_nodes(nodes: &[Node], out: &mut String) {
                     Mark::Strong => "</strong>",
                     Mark::Under => "</u>",
                     Mark::Highlight => "</mark>",
-                    Mark::Ai(_) | Mark::Edit(_) => "</span>",
+                    Mark::Ai(_) | Mark::Kept | Mark::Edit(_) => "</span>",
                 });
             }
         }
@@ -736,10 +775,12 @@ fn write_blocks(blocks: &[Block]) -> String {
         };
         out.push('<');
         out.push_str(tag);
-        if let Some(pid) = &block.pid {
-            out.push_str(" data-pid=\"");
-            out.push_str(pid);
-            out.push('"');
+        for (name, id) in [(" data-pid=\"", &block.pid), (" data-split=\"", &block.split)] {
+            if let Some(id) = id {
+                out.push_str(name);
+                out.push_str(id);
+                out.push('"');
+            }
         }
         out.push('>');
         write_nodes(&block.nodes, &mut out);
@@ -961,8 +1002,9 @@ fn markdown_nodes(nodes: &[Node], out: &mut String) {
         match node {
             Node::Text(s) => out.push_str(&decode(s)),
             Node::Br => out.push('\n'),
-            // A pending change is read as the words now on the page.
-            Node::Mark(Mark::Edit(_), children) => markdown_nodes(children, out),
+            // A pending change is read as the words now on the page, and accepted
+            // words of the model's are the writer's, with nothing to say.
+            Node::Mark(Mark::Edit(_) | Mark::Kept, children) => markdown_nodes(children, out),
             Node::Mark(m, children) => {
                 let mut inner = String::new();
                 markdown_nodes(children, &mut inner);
@@ -981,7 +1023,7 @@ fn markdown_nodes(nodes: &[Node], out: &mut String) {
                     Mark::Under => ("<u>", "</u>"),
                     Mark::Highlight => ("==", "=="),
                     Mark::Ai(_) => ("<ai>", "</ai>"),
-                    Mark::Edit(_) => unreachable!("handled above"),
+                    Mark::Kept | Mark::Edit(_) => unreachable!("handled above"),
                 };
                 out.push_str(lead);
                 out.push_str(open);
@@ -1550,6 +1592,47 @@ mod tests {
             "<p>so <span class=\"chg-clear\" data-was=\"kinda unsure\">uncertain</span> now</p>";
         assert_eq!(to_plain(body), "so uncertain now");
         assert_eq!(to_markdown("", body), "so uncertain now\n");
+    }
+
+    #[test]
+    fn accepted_words_keep_their_mark_and_read_as_the_writers_own() {
+        let body = "<p>a <span class=\"ai-kept\">b <em>c</em></span> d</p>";
+        assert_eq!(sanitise(body), body);
+        assert_eq!(to_plain(body), "a b c d");
+        assert_eq!(to_plain_mine(body), "a b c d");
+        assert_eq!(to_markdown("", body), "a b *c* d\n");
+        let inner = "<span class=\"ai-kept\">x</span> y";
+        assert_eq!(sanitise_inner(inner), inner);
+    }
+
+    #[test]
+    fn accepted_words_nest_only_where_they_mean_something() {
+        // A later rewrite may land inside words accepted earlier.
+        let rewritten =
+            "<p><span class=\"ai-kept\">a <span class=\"ai ai-1\">b</span> c</span></p>";
+        assert_eq!(sanitise(rewritten), rewritten);
+        assert!(!to_plain_mine(rewritten).contains('b'));
+        // Inside the model's ink, each other or a tracked change it says nothing.
+        assert_eq!(
+            sanitise("<p><span class=\"ai\">a <span class=\"ai-kept\">b</span> c</span> d</p>"),
+            "<p><span class=\"ai\">a b c</span> d</p>"
+        );
+        assert_eq!(
+            sanitise(
+                "<p><span class=\"ai-kept\">a <span class=\"ai-kept\">b</span> c</span> d</p>"
+            ),
+            "<p><span class=\"ai-kept\">a b c</span> d</p>"
+        );
+        assert_eq!(
+            sanitise(
+                "<p><span class=\"chg-fix\" data-was=\"x\"><span class=\"ai-kept\">a</span></span></p>"
+            ),
+            "<p><span class=\"chg-fix\" data-was=\"x\">a</span></p>"
+        );
+        assert_eq!(
+            sanitise("<p><span class=\"ai ai-kept\">a</span></p>"),
+            "<p><span class=\"ai\">a</span></p>"
+        );
     }
 
     #[test]
@@ -2176,6 +2259,40 @@ mod tests {
             sanitise("<blockquote data-pid=\"q12345\"></blockquote><p>after</p>"),
             "<p>after</p>"
         );
+    }
+
+    #[test]
+    fn a_pending_split_survives_a_save_and_only_a_valid_id_does() {
+        let body = "<p data-pid=\"head01\">one</p>\
+                    <p data-pid=\"tail01\" data-split=\"head01\">two <strong>bold</strong></p>\
+                    <blockquote data-split=\"head01\">three</blockquote>";
+        assert_eq!(sanitise(body), body);
+        // Written in the one order whatever order it came in, so a save of what
+        // a page hands back is not a change of its own.
+        assert_eq!(
+            sanitise("<p data-split=\"head01\" data-pid=\"tail01\">two</p>"),
+            "<p data-pid=\"tail01\" data-split=\"head01\">two</p>"
+        );
+        for bad in ["ABC123", "abc12", "x\" onclick=\"alert(1)", ""] {
+            assert_eq!(sanitise(&format!("<p data-split='{bad}'>x</p>")), "<p>x</p>", "{bad}");
+        }
+        // Not read off anything but a block.
+        assert_eq!(sanitise("<p>x <em data-split=\"head01\">y</em></p>"), "<p>x <em>y</em></p>");
+        // A quotation's goes to its first line, and no further.
+        assert_eq!(
+            sanitise("<blockquote data-split=\"head01\"><p>one</p><p>two</p></blockquote><p>3</p>"),
+            "<blockquote data-split=\"head01\">one</blockquote><blockquote>two</blockquote><p>3</p>"
+        );
+        // Giving blocks their ids keeps it, and the views never see it.
+        let given = assign_pids("<p>one</p><p data-split=\"a00001\">two</p>", counting());
+        assert_eq!(
+            given,
+            "<p data-pid=\"a00001\">one</p><p data-pid=\"a00002\" data-split=\"a00001\">two</p>"
+        );
+        let plain = "<p data-pid=\"a00001\">one</p><p data-pid=\"a00002\">two</p>";
+        assert_eq!(to_plain(&given), to_plain(plain));
+        assert_eq!(to_plain_mine(&given), to_plain_mine(plain));
+        assert_eq!(to_markdown("T", &given), to_markdown("T", plain));
     }
 
     #[test]

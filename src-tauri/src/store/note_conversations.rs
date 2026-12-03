@@ -1,12 +1,14 @@
-//! Which conversations were had about which note.
+//! Which conversations are filed under which note.
 //!
-//! A conversation is "about" a note when the note was attached to the chat
-//! (`set_chat_notes`) at the moment the conversation was filed. Only the pair of
-//! ids is kept: what the note said rides on the latest message and goes nowhere
-//! else (invariant 1). A note's own conversation, the one it was made from, is
-//! not listed against it, since a conversation is not about the page made of it.
+//! A conversation is filed under its home note, the one open in the editor when
+//! its first message was sent, and the person may move it to another note or to
+//! none ([`Store::file_conversation`]). Notes merely attached to the chat are not
+//! linked, though links made that way before are kept. Only the pair of ids is
+//! stored: what a note said rides on the latest message and goes nowhere else
+//! (invariant 1). A note's own conversation, the one it was made from, is never
+//! listed against it, since a conversation is not about the page made of it.
 //!
-//! The window uses this twice: the Notes list shows the first few conversations
+//! The window uses this twice: the Notes list shows the newest few conversations
 //! under a note's title, and the chat shows one small rail of them.
 //!
 //! The modes a conversation used (`session_modes`: ask, edit, chat) live here
@@ -18,12 +20,12 @@ use rusqlite::params;
 use serde::Serialize;
 
 use super::notes::conversation_title;
-use super::{Result, Store};
+use super::{Result, Store, StoreError};
 
 /// The modes a conversation can have used, in the order they are told.
 pub const MODES: [&str; 3] = ["ask", "edit", "chat"];
 
-/// One conversation that was had about a note.
+/// One conversation filed under a note.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct NoteConversation {
     pub note_id: i64,
@@ -37,6 +39,9 @@ pub struct NoteConversation {
     /// The modes the conversation used, ask, edit, chat in that order. One filed
     /// before modes were recorded reads as `["chat"]`.
     pub modes: Vec<String>,
+    /// True while the page made of this conversation is not listed, so the row
+    /// can offer to make a note of it.
+    pub page_hidden: bool,
 }
 
 /// A comma-joined list of modes as the database hands it over (`GROUP_CONCAT`,
@@ -87,7 +92,36 @@ impl Store {
         Ok(modes_from_concat(joined))
     }
 
-    /// Record that this conversation was about these notes. A note that is gone
+    /// Move a conversation under `note_id`, or out from under every note with
+    /// `None`. Whatever it was filed under before is let go of. A note that is
+    /// gone, or the conversation's own page, is refused before anything changes.
+    pub fn file_conversation(&mut self, session_id: i64, note_id: Option<i64>) -> Result<()> {
+        if let Some(note) = note_id {
+            let takes: bool = self.conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM notes WHERE id = ?2
+                                AND (source_session_id IS NULL OR source_session_id <> ?1))",
+                params![session_id, note],
+                |r| r.get(0),
+            )?;
+            if !takes {
+                return Err(StoreError::Other(
+                    "That conversation cannot be put under that note.".into(),
+                ));
+            }
+        }
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM session_notes WHERE session_id = ?1", [session_id])?;
+        if let Some(note) = note_id {
+            tx.execute(
+                "INSERT INTO session_notes (session_id, note_id) VALUES (?1, ?2)",
+                params![session_id, note],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Record that this conversation belongs under these notes. A note that is gone
     /// is skipped, and so is the conversation's own note. Saying it twice changes
     /// nothing. Returns how many links are new.
     pub fn link_session_notes(&self, session_id: i64, note_ids: &[i64]) -> Result<usize> {
@@ -103,19 +137,19 @@ impl Store {
         Ok(made)
     }
 
-    /// Every conversation that was had about a note, grouped by note and, within
-    /// a note, the longest first (most turns), the newer of two equals first.
-    /// Conversations set aside are left out. The window picks what it shows from
-    /// this: the rail takes three a note, the chat all of them.
+    /// Every conversation filed under a note, grouped by note and, within a
+    /// note, the longest first (most turns), the newer of two equals first.
+    /// Conversations set aside are left out. Each place in the window orders and
+    /// picks from this as it wants: the rail takes the newest few of a note.
     pub fn note_conversations(&self) -> Result<Vec<NoteConversation>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT l.note_id, s.id, s.title, s.started_at,
                     (SELECT COUNT(*) FROM turns t WHERE t.session_id = s.id) AS turns,
-                    (SELECT own.title FROM notes own WHERE own.source_session_id = s.id),
-                    m.modes
+                    own.title, m.modes, own.hidden
              FROM session_notes l
              JOIN sessions s ON s.id = l.session_id
              JOIN notes n ON n.id = l.note_id
+             LEFT JOIN notes own ON own.source_session_id = s.id
              LEFT JOIN (SELECT session_id, GROUP_CONCAT(mode) AS modes
                         FROM session_modes GROUP BY session_id) m ON m.session_id = s.id
              WHERE s.archived = 0
@@ -133,6 +167,7 @@ impl Store {
                 turns: r.get(4)?,
                 started_at,
                 modes: modes_from_concat(r.get(6)?),
+                page_hidden: r.get::<_, Option<i64>>(7)?.unwrap_or(0) != 0,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -257,6 +292,146 @@ mod tests {
         let rows = store.note_conversations().unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].note_id, a);
+    }
+
+    fn under(store: &Store, session: i64) -> Vec<i64> {
+        let rows = store.note_conversations().unwrap();
+        rows.iter().filter(|c| c.session_id == session).map(|c| c.note_id).collect()
+    }
+
+    #[test]
+    fn moving_a_conversation_leaves_it_under_one_note_or_none() {
+        let mut store = Store::open_in_memory().unwrap();
+        let (a, b, c) = (note(&mut store, "A"), note(&mut store, "B"), note(&mut store, "C"));
+        session(&store, 1, "talk", 2);
+        session(&store, 2, "other", 2);
+        store.link_session_notes(1, &[a, b]).unwrap();
+        store.link_session_notes(2, &[a]).unwrap();
+
+        store.file_conversation(1, Some(c)).unwrap();
+        assert_eq!(under(&store, 1), vec![c], "every earlier link is let go of");
+        assert_eq!(under(&store, 2), vec![a], "and nobody else is moved");
+        store.file_conversation(1, Some(c)).unwrap();
+        assert_eq!(under(&store, 1), vec![c]);
+
+        store.file_conversation(1, None).unwrap();
+        assert!(under(&store, 1).is_empty());
+    }
+
+    #[test]
+    fn a_move_that_cannot_be_made_changes_nothing() {
+        let mut store = Store::open_in_memory().unwrap();
+        let a = note(&mut store, "A");
+        session(&store, 1, "talk", 2);
+        store.link_session_notes(1, &[a]).unwrap();
+        let own = store.file_session_page(1, true, None).unwrap().unwrap();
+
+        assert!(store.file_conversation(1, Some(9_999)).is_err());
+        assert!(store.file_conversation(1, Some(own)).is_err(), "never under its own page");
+        assert_eq!(under(&store, 1), vec![a]);
+    }
+
+    #[test]
+    fn a_page_is_hidden_only_by_the_filing_that_makes_it() {
+        let mut store = Store::open_in_memory().unwrap();
+        let a = note(&mut store, "A");
+        session(&store, 1, "quiet", 2);
+        store.link_session_notes(1, &[a]).unwrap();
+
+        let page = store.file_session_page(1, false, None).unwrap().unwrap();
+        assert!(store.note_summary(page).unwrap().hidden);
+        assert!(store.note_conversations().unwrap()[0].page_hidden);
+        assert_eq!(store.sync_session_notes(None).unwrap(), 0, "the page is there already");
+
+        // Make note lists it, and filing the conversation quietly again, as
+        // happens after it has been continued, does not take it away.
+        assert_eq!(store.file_session_page(1, true, None).unwrap(), Some(page));
+        assert!(!store.note_summary(page).unwrap().hidden);
+        assert_eq!(store.file_session_page(1, false, None).unwrap(), Some(page));
+        assert!(!store.note_summary(page).unwrap().hidden);
+        assert!(!store.note_conversations().unwrap()[0].page_hidden);
+    }
+
+    #[test]
+    fn a_page_made_by_the_sync_is_listed() {
+        let mut store = Store::open_in_memory().unwrap();
+        session(&store, 1, "imported", 2);
+        session(&store, 2, "silent", 0);
+        assert_eq!(store.sync_session_notes(None).unwrap(), 1);
+        let page = store.file_session_page(1, false, None).unwrap().unwrap();
+        assert!(!store.note_summary(page).unwrap().hidden);
+        assert_eq!(store.file_session_page(2, false, None).unwrap(), None);
+    }
+
+    #[test]
+    fn changing_a_hidden_page_lists_it_again() {
+        let mut store = Store::open_in_memory().unwrap();
+        session(&store, 1, "talk", 2);
+        let saved = store.file_session_page(1, false, None).unwrap().unwrap();
+
+        // A save that changes nothing is not an edit.
+        let page = store.get_note(saved).unwrap();
+        store.save_note(saved, &page.title, &page.body, None).unwrap();
+        assert!(store.note_summary(saved).unwrap().hidden);
+
+        store.save_note(saved, &page.title, "<p>Mine.</p>", None).unwrap();
+        assert!(!store.note_summary(saved).unwrap().hidden);
+    }
+
+    #[test]
+    fn renaming_a_conversation_leaves_its_hidden_page_hidden() {
+        let mut store = Store::open_in_memory().unwrap();
+        let a = note(&mut store, "A");
+        session(&store, 1, "talk", 2);
+        store.link_session_notes(1, &[a]).unwrap();
+        let page = store.file_session_page(1, false, None).unwrap().unwrap();
+
+        // The rail's Rename writes the page's title, which names the row.
+        store.rename_note(page, "Kept", None).unwrap();
+
+        let summary = store.note_summary(page).unwrap();
+        assert_eq!(summary.title, "Kept");
+        assert!(summary.hidden);
+        let row = &store.note_conversations().unwrap()[0];
+        assert_eq!((row.title.as_str(), row.page_hidden), ("Kept", true));
+    }
+
+    #[test]
+    fn the_bin_takes_a_hidden_page_with_its_conversation_and_brings_it_back_hidden() {
+        let mut store = Store::open_in_memory().unwrap();
+        session(&store, 1, "talk", 2);
+        let page = store.file_session_page(1, false, None).unwrap().unwrap();
+
+        store.trash_session(1).unwrap();
+        assert!(store.note_summary(page).is_err(), "no unseen copy is left behind");
+
+        let entry: i64 = store.conn.query_row("SELECT id FROM trash", [], |r| r.get(0)).unwrap();
+        store.trash_restore(entry, None).unwrap();
+        let back: i64 = store
+            .conn
+            .query_row("SELECT hidden FROM notes WHERE source_session_id IS NOT NULL", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(back, 1);
+    }
+
+    #[test]
+    fn a_database_from_before_hidden_pages_lists_all_of_them() {
+        let dir = std::env::temp_dir().join(format!("aigraph-hidden-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("aigraph.db");
+        let id = {
+            let mut store = Store::open(&path).unwrap();
+            let id = note(&mut store, "Old");
+            store.conn.execute_batch("ALTER TABLE notes DROP COLUMN hidden;").unwrap();
+            id
+        };
+        let store = Store::open(&path).unwrap();
+        assert!(!store.note_summary(id).unwrap().hidden);
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

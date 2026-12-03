@@ -9,15 +9,13 @@ use leptos::html;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
-use crate::components::definitions::{Addenda, ModeLabels};
+use crate::components::definitions::Addenda;
 use crate::components::kit::Sheet;
 use crate::components::main_idea::{attach, detach, EditClaimSheet, IdeaPicker};
 use crate::components::markdown::Markdown;
 use crate::components::resolve::{Resolve, Side};
 use crate::format::{date_time, plain_date};
 use crate::icons::IconChevron;
-use crate::on_bus;
-use crate::shared::categories::{category_of, CATEGORIES_CHANGED};
 use crate::shared::chat::list_all_sessions;
 use crate::shared::hierarchy::{is_strong, parent_choices, refs_for, spark_choices, Forest, IdeaRef};
 use crate::shared::ideas::{
@@ -337,10 +335,6 @@ pub fn ConversationFile(
     // one at a time, so this one waits on it.
     let running_id = RwSignal::new(None::<i64>);
     let covered = Memo::new(move |_| unread.get() && !read_here.get());
-    let category = RwSignal::new(category_of(Some(session_id)));
-    on_bus!(CATEGORIES_CHANGED, move |()| {
-        let _ = category.try_set(category_of(Some(session_id)));
-    });
     let comparing = compare_with.is_some();
 
     let load = move || {
@@ -783,25 +777,6 @@ pub fn ConversationFile(
                         Some(view! {
                             <span class="deep-title">
                                 <span class="muted">{name}</span>
-                                <ModeLabels modes=v.modes.clone() />
-                                // The group rides as a dot in its colour, as
-                                // in the rail — not a word chip. The dot
-                                // names itself on hover.
-                                {move || {
-                                    let c = category.get();
-                                    (!c.is_empty() && !comparing)
-                                        .then(|| {
-                                            view! {
-                                                <span
-                                                    class="group-dot"
-                                                    data-tip=c.clone()
-                                                    aria-label=format!("Category: {c}")
-                                                >
-                                                    <i style=format!("background: {}", label_color(&c))></i>
-                                                </span>
-                                            }
-                                        })
-                                }}
                                 {title_mark.as_ref().map(|m| m.run())}
                             </span>
                         })

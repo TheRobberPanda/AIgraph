@@ -12,11 +12,19 @@
 //! The checks are what makes it safe to write a whole paragraph over the
 //! writer's own, where `edits` could check phrase by phrase:
 //!
-//! - with only the punctuation task, the words are the original's, in order,
-//!   give or take two single-word differences (a typo fixed);
-//! - with any other rewrite task, the paragraph may be shorter or a little
-//!   longer (between a quarter and 130% of the original's words) but must keep
-//!   at least half of the original's distinct words.
+//! - with only the punctuation and split tasks, the words are the original's, in
+//!   order, give or take two single-word differences (a typo fixed);
+//! - with a reasoning order and neither simplify nor repetition, sentences only
+//!   move, so the length stays between 75% and 130% and at least 70% of the
+//!   original's distinct words must survive;
+//! - otherwise the paragraph may be shorter or a little longer (between a
+//!   quarter and 130% of the original's words) but must keep at least half of
+//!   the original's distinct words.
+//!
+//! The split task may give the paragraph back in parts, marked `[BREAK]` in the
+//! reply and joined with newlines in [`Polished::text`]. The checks read the
+//! words of all the parts together, so where it breaks is the model's choice and
+//! what it says is not.
 
 use serde::Serialize;
 
@@ -41,6 +49,9 @@ pub enum Task {
     Punctuation,
     Simplify,
     Repetition,
+    Inductive,
+    Deductive,
+    Split,
     Notes,
 }
 
@@ -50,6 +61,9 @@ impl Task {
             "punctuation" => Some(Task::Punctuation),
             "simplify" => Some(Task::Simplify),
             "repetition" => Some(Task::Repetition),
+            "inductive" => Some(Task::Inductive),
+            "deductive" => Some(Task::Deductive),
+            "split" => Some(Task::Split),
             "notes" => Some(Task::Notes),
             _ => None,
         }
@@ -74,6 +88,21 @@ impl Task {
                 "REPETITION: remove words, phrases and ideas that are repeated inside this paragraph. \
                  Keep one clear statement of each."
             }
+            Task::Inductive => {
+                "INDUCTIVE ORDER: reorder what the paragraph already says so that the particulars \
+                 (observations, examples, reasons) come first and the conclusion they lead to comes \
+                 last. Move and rejoin sentences with as few changed words as possible. Never invent \
+                 a conclusion that is not there."
+            }
+            Task::Deductive => {
+                "DEDUCTIVE ORDER: reorder what the paragraph already says so that its main claim \
+                 comes first and the reasons, details and examples supporting it follow. Move and \
+                 rejoin sentences with as few changed words as possible. Never invent a claim."
+            }
+            Task::Split => {
+                "SPLIT: decide whether the paragraph holds more than one distinct point. If it does, \
+                 break it at the natural places into two or more paragraphs; if not, leave it whole."
+            }
             Task::Notes => {
                 "NOTES: do NOT rewrite for this task. Instead give at most one short editor's comment \
                  (240 characters at most) about what is unclear, weak or missing in the paragraph, as \
@@ -83,7 +112,8 @@ impl Task {
     }
 }
 
-/// The tasks named on the wire: at least one, each known, none twice.
+/// The tasks named on the wire: at least one, each known, none twice, and not
+/// both reasoning orders, which would undo each other.
 pub fn parse_tasks(names: &[String]) -> Result<Vec<Task>, String> {
     let mut out: Vec<Task> = Vec::new();
     for name in names {
@@ -97,6 +127,9 @@ pub fn parse_tasks(names: &[String]) -> Result<Vec<Task>, String> {
     if out.is_empty() {
         return Err("Pick at least one thing for the editor to do.".into());
     }
+    if out.contains(&Task::Inductive) && out.contains(&Task::Deductive) {
+        return Err("Pick one reasoning order, not both.".into());
+    }
     Ok(out)
 }
 
@@ -108,14 +141,26 @@ fn comments(tasks: &[Task]) -> bool {
     tasks.contains(&Task::Notes)
 }
 
-/// Punctuation and nothing else that rewrites: the words must all stay.
-fn only_punctuation(tasks: &[Task]) -> bool {
-    tasks.contains(&Task::Punctuation)
+/// Punctuation, splitting or both, and nothing else that rewrites: the words
+/// must all stay.
+fn keeps_every_word(tasks: &[Task]) -> bool {
+    rewrites(tasks)
+        && tasks
+            .iter()
+            .filter(|t| t.rewrites())
+            .all(|t| matches!(t, Task::Punctuation | Task::Split))
+}
+
+/// A reasoning order with nothing that cuts words: sentences move, and little
+/// else should change.
+fn reorders_only(tasks: &[Task]) -> bool {
+    tasks.iter().any(|t| matches!(t, Task::Inductive | Task::Deductive))
         && !tasks.iter().any(|t| matches!(t, Task::Simplify | Task::Repetition))
 }
 
 /// What the editor gave back for one paragraph. An empty `text` means the
 /// paragraph is to stay as it is; an empty `comment` means there is no note.
+/// A `text` with newlines in it is a split: one paragraph a line.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Polished {
     pub text: String,
@@ -148,10 +193,13 @@ pub fn system(tasks: &[Task]) -> String {
         if tasks.iter().filter(|t| t.rewrites()).count() > 1 {
             out.push_str("\nDo all of the rewriting tasks together, in one rewrite.");
         }
-        out.push_str(
-            "\n\nReply on a line of its own, and nothing else, in the form:\n\
-             TEXT: the whole paragraph, rewritten, as one paragraph with no line breaks",
-        );
+        out.push_str("\n\nReply on a line of its own, and nothing else, in the form:\n");
+        out.push_str(if tasks.contains(&Task::Split) {
+            "TEXT: the whole paragraph (rewritten only if another task asks); where you split it, \
+             put [BREAK] between the parts; everything on one line, no line breaks or blank lines"
+        } else {
+            "TEXT: the whole paragraph, rewritten, as one paragraph with no line breaks"
+        });
         if comments(tasks) {
             out.push_str("\nNOTE: the editor's comment, or NONE");
         }
@@ -220,22 +268,25 @@ pub fn check_rewrite(was: &str, now: &str, tasks: &[Task]) -> Result<(), String>
     if after.is_empty() {
         return Err("The editor's rewrite had no words in it.".into());
     }
-    if only_punctuation(tasks) {
+    if keeps_every_word(tasks) {
         // The same words in the same order, give or take a typo or two.
         let differing = before.iter().zip(&after).filter(|(a, b)| a != b).count();
         if before.len() != after.len() || differing > 2 {
-            return Err("The editor changed more than the punctuation, so it was left out.".into());
+            return Err("The editor changed the words themselves, so it was left out.".into());
         }
         return Ok(());
     }
-    if after.len() * 4 < before.len() || after.len() * 10 > before.len() * 13 {
+    // The least of the length, and of the distinct words, that must be left, in
+    // hundredths of the original's.
+    let (least_long, least_kept) = if reorders_only(tasks) { (75, 70) } else { (25, 50) };
+    if after.len() * 100 < before.len() * least_long || after.len() * 10 > before.len() * 13 {
         return Err("The editor's rewrite was much shorter or longer than the paragraph, so it was left out.".into());
     }
     let mut distinct: Vec<&String> = before.iter().collect();
     distinct.sort();
     distinct.dedup();
     let kept = distinct.iter().filter(|w| after.contains(w)).count();
-    if kept * 2 < distinct.len() {
+    if kept * 100 < distinct.len() * least_kept {
         return Err(
             "The editor's rewrite lost too much of what the paragraph said, so it was left out."
                 .into(),
@@ -311,6 +362,21 @@ fn unwrapped<'a>(value: &'a str, original: &str) -> &'a str {
     }
 }
 
+/// A `TEXT:` value cut at each `[BREAK]`, in any case.
+fn at_breaks(value: &str) -> Vec<&str> {
+    const MARK: &str = "[break]";
+    // Lowering ASCII alone moves no byte, so the places hold in `value` too.
+    let lower = value.to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut from = 0;
+    for (at, _) in lower.match_indices(MARK) {
+        out.push(&value[from..at]);
+        from = at + MARK.len();
+    }
+    out.push(&value[from..]);
+    out
+}
+
 /// The comment in a `NOTE:` value, or nothing when the model said `NONE`.
 fn clean_note(raw: &str) -> String {
     let one = text::collapse(text::unquote(text::strip_marker(raw)));
@@ -334,14 +400,22 @@ pub fn parse(raw: &str, tasks: &[Task], paragraph: &str) -> Result<Polished, Str
     let mut out = Polished::default();
     if rewrites(tasks) {
         let value = text_value.ok_or("The editor did not give a rewrite. Try again.")?;
-        // One paragraph: line breaks and runs of spaces are folded.
-        let now = text::collapse(unwrapped(&value, paragraph));
-        if !text::has_word(&now) {
+        // Each part is one paragraph: line breaks and runs of spaces are
+        // folded, and a part with no words in it is none.
+        let parts: Vec<String> = at_breaks(unwrapped(&value, paragraph))
+            .into_iter()
+            .map(text::collapse)
+            .filter(|p| text::has_word(p))
+            .collect();
+        if parts.is_empty() {
             return Err("The editor's rewrite had no words in it.".into());
         }
-        if now != text::collapse(paragraph) {
-            check_rewrite(paragraph, &now, tasks)?;
-            out.text = now;
+        let whole = parts.join(" ");
+        // A marker nobody asked for is only taken out.
+        let split = tasks.contains(&Task::Split) && parts.len() > 1;
+        if split || whole != text::collapse(paragraph) {
+            check_rewrite(paragraph, &whole, tasks)?;
+            out.text = if split { parts.join("\n") } else { whole };
         }
     }
     if comments(tasks) {
@@ -655,6 +729,142 @@ mod tests {
         assert!(check_rewrite(was, "red green blue lime teal", &t).is_err(), "three of eight kept");
     }
 
+    // ── reasoning order and splitting ───────────────────────────────────────
+
+    const TWO_POINTS: &str = "the harvest was late this year. the mill needs a new belt.";
+
+    #[test]
+    fn the_new_tasks_are_known_and_both_orders_are_refused() {
+        assert_eq!(tasks(&["inductive"]), vec![Task::Inductive]);
+        assert_eq!(tasks(&["Deductive ", "split"]), vec![Task::Deductive, Task::Split]);
+        let both = parse_tasks(&["inductive".into(), "split".into(), "deductive".into()]);
+        assert_eq!(both, Err("Pick one reasoning order, not both.".to_string()));
+    }
+
+    #[test]
+    fn each_new_task_has_its_brief_and_only_a_split_asks_for_breaks() {
+        let inductive = system(&tasks(&["inductive"]));
+        assert!(inductive.contains("INDUCTIVE ORDER") && !inductive.contains("DEDUCTIVE ORDER"));
+        assert!(inductive.contains("Never invent a conclusion"));
+        let deductive = system(&tasks(&["deductive"]));
+        assert!(
+            deductive.contains("DEDUCTIVE ORDER") && deductive.contains("Never invent a claim")
+        );
+        for s in [&inductive, &deductive] {
+            assert!(s.contains("as one paragraph with no line breaks") && !s.contains("[BREAK]"));
+        }
+
+        let split = system(&tasks(&["split"]));
+        assert!(split.contains("SPLIT:") && split.contains("put [BREAK] between the parts"));
+        assert!(split.contains("TEXT:") && !split.contains("NOTE:"));
+        assert!(!split.contains("as one paragraph with no line breaks"));
+        let noted = system(&tasks(&["split", "notes"]));
+        assert!(noted.contains("[BREAK]") && noted.contains("NOTE: the editor's comment"));
+    }
+
+    #[test]
+    fn a_split_comes_back_as_one_paragraph_a_line() {
+        for raw in [
+            "TEXT: The harvest was late this year. [BREAK] The mill needs a new belt.",
+            "TEXT: The harvest was late this year.[break]The mill needs a new belt.",
+            "TEXT: The harvest was late this year.\n[Break]\nThe mill needs a new belt.",
+            "TEXT: [BREAK] The harvest was late this year. [BREAK] [BREAK] The mill needs a new belt. [BREAK]",
+        ] {
+            let got = parse(raw, &tasks(&["split", "punctuation"]), TWO_POINTS).unwrap();
+            assert_eq!(
+                got.text, "The harvest was late this year.\nThe mill needs a new belt.",
+                "{raw}"
+            );
+        }
+        // The words need not change at all for it to be a split.
+        let raw = "TEXT: the harvest was late this year. [BREAK] the mill needs a new belt.";
+        assert_eq!(
+            parse(raw, &tasks(&["split"]), TWO_POINTS).unwrap().text,
+            "the harvest was late this year.\nthe mill needs a new belt."
+        );
+    }
+
+    #[test]
+    fn a_paragraph_left_whole_is_nothing_to_apply() {
+        for raw in [
+            format!("TEXT: {TWO_POINTS}"),
+            format!("TEXT: {TWO_POINTS} [BREAK]"),
+            format!("TEXT: [BREAK] {TWO_POINTS}"),
+        ] {
+            let got = parse(&raw, &tasks(&["split"]), TWO_POINTS);
+            assert_eq!(got, Ok(Polished::default()), "{raw}");
+        }
+        assert!(parse("TEXT: [BREAK]", &tasks(&["split"]), TWO_POINTS).is_err());
+    }
+
+    #[test]
+    fn a_break_nobody_asked_for_is_taken_out() {
+        let got = parse(
+            "TEXT: The harvest was late this year. [BREAK] The mill needs a new belt.",
+            &tasks(&["punctuation"]),
+            TWO_POINTS,
+        )
+        .unwrap();
+        assert_eq!(got.text, "The harvest was late this year. The mill needs a new belt.");
+        let same = format!("TEXT: {}", TWO_POINTS.replace(". ", ". [BREAK] "));
+        assert_eq!(parse(&same, &tasks(&["punctuation"]), TWO_POINTS), Ok(Polished::default()));
+    }
+
+    #[test]
+    fn splitting_alone_or_with_punctuation_keeps_every_word() {
+        for names in [vec!["split"], vec!["split", "punctuation"], vec!["split", "notes"]] {
+            let t = tasks(&names);
+            // Words gone from one of the parts are refused.
+            let fewer = "TEXT: The harvest was late. [BREAK] The mill needs a new belt.";
+            assert!(parse(fewer, &t, TWO_POINTS).is_err(), "{names:?}");
+            // So are the same words in another order.
+            let moved = "TEXT: The mill needs a new belt. [BREAK] The harvest was late this year.";
+            assert!(parse(moved, &t, TWO_POINTS).is_err(), "{names:?}");
+        }
+        // With a task that may cut words, the split is held to that task's rule.
+        let got = parse(
+            "TEXT: The harvest was late. [BREAK] The mill needs a belt.",
+            &tasks(&["split", "simplify"]),
+            TWO_POINTS,
+        )
+        .unwrap();
+        assert_eq!(got.text, "The harvest was late.\nThe mill needs a belt.");
+    }
+
+    #[test]
+    fn a_reasoning_order_moves_sentences_but_keeps_the_words() {
+        let was = "the roof leaks. the walls are damp. we should repair the house.";
+        let moved = "We should repair the house. The roof leaks. The walls are damp.";
+        let most_gone = "We should repair the house.";
+        for order in ["inductive", "deductive"] {
+            for names in [vec![order], vec![order, "punctuation"], vec![order, "split"]] {
+                let t = tasks(&names);
+                assert!(check_rewrite(was, moved, &t).is_ok(), "{names:?}");
+                // Most of it gone, which simplify would allow, is not a reorder.
+                assert!(check_rewrite(was, most_gone, &t).is_err(), "{names:?}");
+            }
+            let cut = tasks(&[order, "simplify"]);
+            assert!(check_rewrite(was, most_gone, &cut).is_ok(), "{order}");
+        }
+    }
+
+    #[test]
+    fn the_reorder_limits_are_three_quarters_the_length_and_seven_tenths_of_the_words() {
+        let t = tasks(&["inductive"]);
+        let was = "ha ha ha ha ha ha ha ha ha ha ha ha";
+        let n = |k: usize| vec!["ha"; k].join(" ");
+        assert!(check_rewrite(was, &n(9), &t).is_ok(), "exactly three quarters");
+        assert!(check_rewrite(was, &n(8), &t).is_err(), "under three quarters");
+        assert!(check_rewrite(was, &n(15), &t).is_ok());
+        assert!(check_rewrite(was, &n(16), &t).is_err(), "over 130%");
+
+        let was = "one two three four five six seven eight nine ten";
+        let seven = "one two three four five six seven so then here";
+        assert!(check_rewrite(was, seven, &t).is_ok(), "seven of ten kept");
+        let six = "one two three four five six but so then here";
+        assert!(check_rewrite(was, six, &t).is_err(), "six of ten kept");
+    }
+
     // ── the comment ─────────────────────────────────────────────────────────
 
     #[test]
@@ -740,10 +950,13 @@ mod tests {
             "```",
             "``````",
             "TEXT: a\nNOTE: b\nTEXT: c",
+            "TEXT: [BREAK][BREAK",
+            "TEXT: \u{130}[BrEaK]\u{130}",
         ] {
             let _ = parse(raw, &tasks(&["punctuation", "notes"]), WAS);
             let _ = parse(raw, &tasks(&["notes"]), WAS);
             let _ = parse(raw, &tasks(&["simplify"]), "tiny");
+            let _ = parse(raw, &tasks(&["split", "deductive"]), WAS);
         }
     }
 }

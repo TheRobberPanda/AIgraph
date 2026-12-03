@@ -14,7 +14,7 @@ words, the UI word is what the person sees and the code word is in parentheses.
 - **Live conversation** — the one being had right now, held in memory and journaled.
   (`commands::Conversation`, `journal::Live`.)
 - **Turn** — one message, from the person or from the model. Stored in `turns`.
-- **Session** — an archived conversation (`sessions` row, `kind = 'chat'`). Has a category, subtags, a
+- **Session** — an archived conversation (`sessions` row, `kind = 'chat'`). Has a category (only if the person set one, or from before categories stopped being guessed), subtags, a
   title, an extraction state, a note once filed.
 - **Source session (of a note)** — the hidden session (`sessions.kind = 'note'`) that logs what has been
   mapped of one note: its turns are the note's mapped paragraphs. Not a conversation; the reading pipeline
@@ -78,12 +78,18 @@ words, the UI word is what the person sees and the code word is in parentheses.
 - **Folder** — where thinking is filed. A conversation is in one folder. Folders can be
   merged; the merge is kept and can be taken apart (`folder_merges`).
 - **Category** — one word saying what a conversation *is* ("a project, a story, a piece
-  of politics"). Each conversation wears exactly one. (`category_kinds`,
-  `hidden_categories`.)
+  of politics"). A conversation wears at most one, set by the person; the app does not guess it and no
+  chip is drawn in a conversation's head. (`category_kinds`, `hidden_categories`.)
 - **Tag** — an idea's subject, may span several words. Different from category.
 - **Note** — a page in the notebook (home screen). Written by the person; model text is
   marked as AI and only inserted. (`notes` table, `notes/`.) A finished conversation is also a note
   (`source_session_id`), kept in step with it.
+- **Home note** — the note open in the editor when a conversation's first message was sent; the conversation is
+  filed under it (`session_notes`) and can be dragged to another or to none. See [[note-conversations]].
+- **Hidden page** — the note of a conversation filed without Make note (`notes.hidden`): it exists, but the rail's
+  list does not give it a row (a find still does). Editing it, or **Make note** on its conversation's row, lists it;
+  renaming does not.
+- **Noteless conversations** — the ones filed under no note; a folding section under the notes in the rail.
 - **Probe / reading** — what the model says a few notes seem to be about: a thesis, a conclusion and
   questions (`note_probe`, `notes/reading.rs`). Shown, not stored. No screen calls it any more: the "What is
   all this about?" panel was removed; the backend command and module stay.
@@ -96,12 +102,15 @@ words, the UI word is what the person sees and the code word is in parentheses.
   accepted or reverted. Still drawn and still has its hover menu; nothing makes a new one.
 - **Yellow** — pending AI text: every `<span class="ai">` is yellow (`--gold`), or in another colour (`ai ai-N`, one
   per edit), until the person takes it as their own (Accept all changes, the accept button beside a paragraph, or
-  Accept changes on a right-click). Only the words that are new are ink; the ones that were there stay plain.
+  the check on the right-click menu for one change). Only the words that are new are ink; the ones that were there
+  stay plain.
+- **Accepted words** — `<span class="ai-kept">`: what the model wrote and the person took. Theirs in every way;
+  tinted only with the setting `ai_tint_kept`.
 - **Paragraph id (`pid`)** — the `data-pid` every block of a note carries (`notes::assign_pids`). Versions and
   editor's notes are tied to it.
 - **Version** — one kept stage of a paragraph (`note_versions`): `original` (what it said before the model's words went
   over it), `ai` (what the model wrote into it) or `edited` (after the person changed model text still in yellow).
-  **Revert to my version** puts the latest `original` back; the **History** window lists every version and has
+  The deny buttons put the latest `original` back; the **History** window lists every version and has
   **Restore** for each ([[notes-subsystem]], "Version history").
 - **Editor note** — a comment the editor left on a paragraph (`note_comments`, the Editor menu's "Editor notes" task).
 - **Quality / rating** — a 0..1 score and one sentence for a note (`notes.quality`,
@@ -109,24 +118,25 @@ words, the UI word is what the person sees and the code word is in parentheses.
   columns stay, the Notes list and editor no longer rate or show it); and for an idea (`ideas.quality`,
   `quality_why`), made by `rate_idea` / `rate_ideas` so the strong ones can be highlighted on the map. An
   opinion beside the note or idea, not an edit, and null until rated.
-- **Attached notes** — notes attached to the live chat (`set_chat_notes`): by the person, or automatically for
-  the note that is open in the editor. They ride on the latest message under a `[notes]` block, are re-read
+- **Attached notes** — notes attached to the live chat (`set_chat_notes`): by the person, or, in Ask mode,
+  automatically for the note that is open in the editor. They ride on the latest message under a `[notes]` block, are re-read
   every send, and are never stored. See [[chat-pipeline]].
-- **Mode** — what the chat's box does with what is sent: **Ask** (a question put to the notes, answered in a card
-  above the box), **Edit** (an instruction that changes the open note) or **Chat** (the conversation). Chosen from
-  the pill in the composer bar (`ChatMode`, `Shell::mode`). Ask and Edit are not turns. A filed conversation keeps
-  the modes it used as labels (`session_modes`). See [[note-conversations]].
+- **Mode** — what the chat's box does with what is sent: **Chat** (the conversation, nothing attached for the
+  person), **Ask** (the conversation about the open note, which is attached) or **Edit** (an instruction that changes
+  the open note; not a turn). Chosen from the pill in the composer bar (`ChatMode`, `Shell::mode`). A filed
+  conversation keeps the modes it used (`session_modes`); nothing draws them. See [[note-conversations]].
 - **AI span** — `<span class="ai">` in a note body; the model's words.
 - **Editor** — the editor toolbar's one accent-filled button: a menu of what to do (punctuation, simpler wording,
-  repetition, notes), and **Rewrite**, which goes through the page a paragraph at a time (`note_polish`,
+  repetition, splitting paragraphs, a reasoning order — inductive or deductive — and notes), and **Rewrite**, which goes through the page a paragraph at a time (`note_polish`,
   `notes/editor_menu.rs`). It replaced the Editor and Simplify windows (`EditorSheet`, gone).
 - **Make** — writing a document from a folder's conversations: the composer behind the Outputs place's
   "Create new" book (`components/make.rs`). Outputs are `make_outputs`. Not part of the map.
 - **Outputs** — the place (it was Make) whose front page is a shelf of books, one per thing the folder has been
   made into, with "Create new" first (`components/books.rs`). Opening a book shows that output (`OutputFile`).
-- **Ask** — a question put to a folder's conversations. It was a place of its own (`Place::Ask`), then a mode of the
-  chat's box with an answer card; both are gone. A question about a passage is asked from the three-dot menu a
-  selection in a note offers.
+- **Ask** — today, the chat mode that talks about the open note (see *Mode*). Earlier it was a question put to a
+  folder's conversations: a place of its own (`Place::Ask`), then an answer card in the chat; both are gone, and
+  the `ask_*` commands have no caller. A question about a passage is also asked from the three-dot menu a selection
+  in a note offers.
 - **Book** — a folder's ideas set as a PDF (`book/`), or written chapter by chapter in
   the person's voice (`writer/`, "book writer, beta").
 - **Helper / Bubik** — the in-app helper character at the top left. Its talks are kept

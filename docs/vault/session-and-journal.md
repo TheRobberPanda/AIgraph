@@ -16,9 +16,9 @@ before it is anywhere else. See [[invariants]] #8 and #9.
 | Transcript rendering: text and offsets produced together, once | `src-tauri/src/session/transcript.rs` — `render`, `absolute`, `TurnSpan` |
 | Reading a conversation from another assistant (roles, human detection) | `src-tauri/src/session/import.rs` |
 | Journal: live file, draft, filed copies, running marker, readable copies | `src-tauri/src/journal.rs` |
-| End of session | `commands.rs` — `end_session`, `end_session_inner` (around line 1729) |
+| End of session | `commands.rs` — `end_session`, `end_session_inner` (around line 1690) |
 | Idle check | `commands.rs` — `is_session_idle`; ticker in `lib.rs` `setup` |
-| Crash recovery at start | `commands.rs` — `recover_live` (around line 1554); `journal::mark_running`; `AppState::note_crash` |
+| Crash recovery at start | `commands.rs` — `recover_live` (around line 1490); `journal::mark_running`; `AppState::note_crash` |
 | UI | `ui/src/components/crash_notice.rs`, `ui/src/components/queue.rs` (waiting page), `ui/src/app/read_button.rs` |
 
 ## On-disk layout
@@ -27,7 +27,7 @@ Under the app data directory:
 
 ```
 journal/
-  live.json        the live conversation; rewritten on every change
+  live.json        the live conversation (and its home note, `home`); rewritten on every change
   draft.txt        typed but not yet sent
   running          marker: present while the app runs, so a crash is noticed
   filed/           every filed journal, kept; never deleted
@@ -51,8 +51,11 @@ mid-write leaves the previous copy whole (`journal.rs` module doc).
    All three archive. The transcript is rendered once (`transcript::render`), forks are split
    off (`journal::split_forks`, stored by `set_session_forks`), recall mentions are filed
    (`file_recall_mentions`), and the live journal is moved to `filed/` (`retire_live`). The
-   session row now exists in `sessions`. `session:archived` is emitted and the note is made
-   (`sync_notes`). Reading back is not started, and the conversation itself is **never queued**: the map
+   session row now exists in `sessions`, linked to its home note if it is new and the note still
+   exists, and its note is made in the same hold of the store (`file_session_page`), listed only if
+   the person pressed Make note (`keep_page`; [[note-conversations]]). `session:archived` is emitted,
+   then `notes_after_filing` syncs any other missing note and emits `notes:changed` (not in
+   `AppClosing`). Reading back is not started, and the conversation itself is **never queued**: the map
    is made from notes, so what waits "to be read" is the note it became, once the person maps it
    (`map_notes`; [[notes-subsystem]]). A conversation filed before this stays filed, whatever its
    `extract_state` says.
@@ -65,7 +68,8 @@ At start, before the window opens, `recover_live`:
 
 1. loads `live.json` if it exists;
 2. saves the draft, if any, so typed words survive;
-3. renders the transcript, applies forks, files it as a session, and retires the live file;
+3. renders the transcript, applies forks, files it as a session (linked to its home note, with a hidden
+   page), and retires the live file;
 4. if the `running` marker says the last run did not shut down, `note_crash` tells the window,
    and the crash notice offers to open the conversations folder.
 

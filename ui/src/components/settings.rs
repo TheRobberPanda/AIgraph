@@ -24,10 +24,10 @@ use crate::shared::i18n::t;
 use crate::shared::imports::{learn_document, remember_import};
 use crate::shared::note_questions;
 use crate::shared::settings::{
-    apply_accent, apply_theme, apply_ui_scale, embedded_status, get_settings, install_voice,
-    reset_presets, reextract_all, save_settings, set_transcripts_dir, transcripts_dir, voice_list,
-    Download, EmbeddedStatus, Settings as S, VoiceEntry, ACCENTS, ANSWER_STYLES, LANGUAGES,
-    OUTPUT_FORMATS, SERVER_DOWNLOAD, VOICE_DOWNLOAD,
+    apply_accent, apply_ai_tint, apply_theme, apply_ui_scale, embedded_status, get_settings,
+    install_voice, reset_presets, reextract_all, save_settings, set_transcripts_dir,
+    transcripts_dir, voice_list, Download, EmbeddedStatus, Settings as S, VoiceEntry, ACCENTS,
+    ANSWER_STYLES, LANGUAGES, OUTPUT_FORMATS, SERVER_DOWNLOAD, VOICE_DOWNLOAD,
 };
 use crate::shared::small::{
     categories_in_rows, download_speech_model, set_categories_in_rows, speech_model_status,
@@ -61,6 +61,11 @@ const QUIET_MINUTES: [(f64, &str); 4] = [(10.0, "10 min"), (30.0, "30 min"), (60
 
 const RECENT_COUNTS: [(f64, &str); 5] =
     [(0.0, "Off"), (5.0, "5"), (8.0, "8"), (15.0, "15"), (25.0, "25")];
+
+/// How many conversations show under each note. "All" is stored as a number no
+/// note will reach.
+const CONVS_PER_NOTE: [(f64, &str); 5] =
+    [(0.0, "Off"), (2.0, "2"), (4.0, "4"), (8.0, "8"), (1000.0, "All")];
 
 /// The questions the pane is sorted by.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -411,10 +416,12 @@ pub fn Settings() -> impl IntoView {
     let auto_file = field(s, |x| x.auto_file);
     let idle_minutes = field(s, |x| x.idle_minutes);
     let accent = field(s, |x| x.accent.clone());
+    let ai_tint = field(s, |x| x.ai_tint_kept);
     let ui_scale = field(s, |x| x.ui_scale);
     let layout = field(s, |x| x.layout.clone());
     let advanced_swap = field(s, |x| x.advanced_swap);
     let rail_recent_count = field(s, |x| x.rail_recent_count);
+    let rail_convs_per_note = field(s, |x| x.rail_convs_per_note);
     let map_lock_nodes = field(s, |x| x.map_lock_nodes);
     let voice = field(s, |x| x.voice.clone());
     let voice_id = field(s, |x| x.voice_id.clone());
@@ -634,6 +641,15 @@ pub fn Settings() -> impl IntoView {
                                 </For>
                             </div>
                         </SetRow>
+                        <SwitchRow
+                            name=t("settings_ai_tint")
+                            desc=t("settings_ai_tint_desc")
+                            on=ai_tint
+                            on_change=Callback::new(move |v| {
+                                apply_ai_tint(v);
+                                update(s, error, move |st| st.ai_tint_kept = v)
+                            })
+                        />
                         <SetRow name="Interface size" desc="Scales text and controls together. Applies when you let go.">
                             <div class="row scale-row">
                                 <input
@@ -713,6 +729,21 @@ pub fn Settings() -> impl IntoView {
                                 on_change=Callback::new(move |v: String| {
                                     let count = v.parse::<f64>().unwrap_or(8.0);
                                     update(s, error, move |st| st.rail_recent_count = count)
+                                })
+                            />
+                        </SetRow>
+                        <SetRow name="Conversations under a note" desc="How many show under each note before “more”.">
+                            <Seg
+                                value=Signal::derive(move || num(rail_convs_per_note.get()))
+                                options=Signal::derive(|| {
+                                    CONVS_PER_NOTE
+                                        .iter()
+                                        .map(|(v, l)| SegOption::new(num(*v), *l))
+                                        .collect::<Vec<_>>()
+                                })
+                                on_change=Callback::new(move |v: String| {
+                                    let count = v.parse::<f64>().unwrap_or(2.0);
+                                    update(s, error, move |st| st.rail_convs_per_note = count)
                                 })
                             />
                         </SetRow>

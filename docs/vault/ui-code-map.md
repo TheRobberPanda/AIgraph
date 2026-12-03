@@ -29,17 +29,19 @@ Read the module's `//!` comment for why it is the way it is. Find a symbol with 
   note attached for the person because it is open first, with a small "open note" label (`Shell::auto_note`).
   `folder_banner` is "This note goes in …" with its Change: it no longer sits above the composer but is
   the footer `places::note_list` hands to every Notes list. The composer's **mode pill** (`ModeMenu`,
-  `Shell::mode`) turns Send and Enter (`submit`) from saying the draft (Chat) to `send_edit`, which asks
-  `components::notes::instruct_note` to change the open note (Edit), or `send_ask`, which puts it to the notes as
-  a question (Ask); see [[notes-subsystem]] "Modes". `ChatPane` also draws the answer card (`AskCard`) above the
-  composer and the "Other conversations" bar (`OtherConversations`) below it.
+  `Shell::mode`) decides what Send and Enter (`submit`) do: Chat and Ask say the draft (`Shell::send`; Ask only with
+  a note open, and records the mode), Edit goes to `send_edit`, which asks `components::notes::instruct_note` to
+  change the open note; see [[notes-subsystem]] "Modes". The conversation's head (`live_head`, `resumed_head`)
+  carries New and Make note as icons (`head_actions`). `ChatPane` also draws the "Other conversations" bar
+  (`OtherConversations`) below the composer.
 - `app/overlays.rs` — everything that opens over the window.
 - `app/places.rs` — the places (`Place`: Notes, NoteList, Chat, Outputs, Map, Ideas, Definitions, Archive, Trash)
   and what each draws (the Map is `MapPlace`: the Map ideas strip, `MapStrip`, above the map); `note_list` wires the Notes
   list to the shell; `note_callback` turns `show_note` into the callback the components take.
   There is no Ask place: the slug `ask` parses as Chat (and `Tab::from_slug("ask")` as the Chat tab), `make` as
   Outputs, so an old layout or a saved address still opens something sensible. `Shell::follow_open_note`
-  (in `shell.rs`) keeps the chat's attached notes following the open note, by `shared/chat_context.rs`.
+  (in `shell.rs`) keeps the chat's attached notes following the open note while the mode is Ask, by
+  `shared/chat_context.rs`.
 - `app/topbar.rs` — top bar, ribbon, status bar.
 - `app/read_button.rs` — Map ideas (was Read, in the Notes list head): the button in the Map place's strip; shows
   progress, a click opens the waiting page, "Map ideas (3)" counts the folder's notes waiting to be mapped
@@ -61,8 +63,12 @@ Conversation and reading:
   list (no Recently opened, Notes (n) or Likely repeated sections), and a deleted row waits 8 s behind a bar that
   drains (`DeletedNotice`, `.rail-deleted-bar`). One row menu for every note (`menu_items`, unfolds under the row as
   `RailMenu`: Rename first, Open the transcript (greyed, with a reason, for a note with no conversation), Set aside
-  (hint "Archive"), Move to folder, Delete, repeat actions). The conversations had about a note are child rows under
-  it (`Line::Conv`, `conv_row`, `conv_menu_items`); see [[note-conversations]]. No category, rating, reading-state or
+  (hint "Archive"), Move to folder, Delete, repeat actions). The conversations filed under a note are child rows under
+  it (`Line::Conv`, `conv_row`, `conv_menu_items`), its newest `rail_convs_per_note` with a more/less line
+  (`Line::More`, `more_row`); below the notes, the folding "Noteless conversations" (`Line::Loose`, `loose_row`,
+  `rail.looseOpen`). `notes_list/drag.rs` (`Drag`, `DragLayer`) drags a conversation's row to another note or out, by
+  pointer events. A conversation's hidden page is not a row (`listed_rows`) except while the find box holds a query.
+  See [[note-conversations]]. No category, rating, reading-state or
   "what is all this about?" UI is here any more, and the Read button is gone from the head (it is Map ideas, in the
   Map place). Was `conversations_rail.rs`, itself `ConversationsRail.tsx`. Each note row shows two lines of its note under
   the name (`rail-preview`, text from `shared::notes::row_preview`: `NoteSummary.preview` less what the name already
@@ -90,17 +96,17 @@ Conversation and reading:
 - `main_idea.rs` — the windows that make or change a main idea: `GatherSheet`, `SuggestSheet`, `IdeaPicker`,
   `EditClaimSheet`, and `attach` / `detach`.
 - `fork_map.rs`, `fork_minimap.rs` — the forks of a conversation.
-- `conv_rail.rs` — the conversations had about a note: `use_conversations` / `use_conversations_by_note` keep the list
+- `conv_rail.rs` — the conversations filed under notes: `use_conversations` / `use_conversations_by_note` keep the list
   current (the Notes list draws them as child rows itself) and `ConvMiniRail` is the chat's small rail, first child
-  of `.think`. Logic and tests in `shared/note_convs.rs`. See [[note-conversations]].
+  of `.think`. Logic and tests in `shared/note_convs.rs` (`by_note`, `noteless`, `for_chat`, `behind_more`, and
+  the `file_conversation` / `show_conversation_page` wrappers). See [[note-conversations]].
 - `graph.rs` — the map: canvas-2D force graph, hand-rolled simulation (no d3, no WebGL). Main ideas (kind `main`)
   and `holds` edges are drawn and laid out here; "Separate" mode picks ideas to gather (see [[ui-architecture]]).
 - `session_menu.rs` — the actions a conversation has, wherever it is right-clicked.
 - `category_picker.rs`, `category_manager.rs` — filing a conversation under one category; the categories table.
 - `folders.rs` — folder picker, folder-mismatch question, moving conversations.
 - `bin.rs` — trash and archive. Was `Trash.tsx` and `Archive.tsx`.
-- `addenda.rs`, `no_ideas.rs`, `definitions.rs` — addenda, empty state, definitions, and `ModeLabels` (the ask / edit /
-  chat pills on a conversation; they replaced the `ConvTag` marks).
+- `addenda.rs`, `no_ideas.rs`, `definitions.rs` — addenda, empty state, definitions.
   Definitions has the "Coin terms" button; a coined row (`origin == "coined"`) opens its first note, not a conversation.
 - `coin_terms.rs` — "Terms from your notes": the model's proposals (`coin_terms`), kept (`accept_term`) or dismissed.
 - `file_panel.rs` — a node's or row's file, opened beside it.
@@ -111,8 +117,8 @@ Import:
 - `import_batches.rs` — past imports as batches. Was `ImportBatches.tsx`.
 
 Making and asking:
-- `mode_menu.rs` — `ModeMenu`: the composer's mode pill and the small menu it opens above itself (Chat, Edit; number
-  keys, Up/Down + Enter, Esc through the layer stack, an outside press). The keys are taken in the capture phase.
+- `mode_menu.rs` — `ModeMenu`: the composer's mode pill and the small menu it opens above itself (Chat, Ask, Edit;
+  number keys 1 to 3, Up/Down + Enter, Esc through the layer stack, an outside press). The keys are taken in the capture phase.
   (`ask_card.rs`, Ask mode's answer card, was deleted with Ask mode.)
 - `other_convs.rs` — `OtherConversations`: the bar under the box, "Other conversations (N)", with an upward menu of
   `chat_context::other_conversations`; a row picks the conversation back up.
@@ -121,8 +127,8 @@ Making and asking:
   grid of books, "Create new" first).
 - `notes.rs` — the editor `NoteEditor` (the Notes place; contenteditable page, the selection bar and the three-dot
   menu `SelectionMenu`, the Continue arrow, **Accept all changes** and the page-wide before/after flip in the head,
-  the page's right-click menu (`AiMenu`: How do I continue from here?; over the model's words also Accept changes,
-  Revert to my version), paragraph ids in the live page (`ensure_pids`, `block_by_pid`), the model naming an unnamed note a
+  the page's right-click menu (`context.rs`: spelling suggestions, accept/deny of one change, cut/copy/paste),
+  paragraph ids in the live page (`ensure_pids`, `block_by_pid`), the model naming an unnamed note a
   minute after the last edit or after opening it (`Ed::schedule_title` / `name_note`, `TITLE_QUIET_MS`, the title
   field's placeholder follows `auto_title`; [[notes-subsystem]] "Automatic titles"), and the tracked-change menu
   `ChangeMenu` for pages that still hold one; `instruct_note` is how the chat's Edit mode puts yellow changes
@@ -135,12 +141,18 @@ Making and asking:
   - `notes/changes.rs` — `ChangeLayer`: per paragraph with the model's ink, accept and deny in the left margin and a
     before/after flip under it (`EditSpot`, `Ed::edits`, `Ed::before`); `accept_edit`, `deny_edit`, `accept_all`,
     `flip_all`; the ink's colour and diff pieces as html (`page_hue`, `pieces_html`); the removed-word markers
-    (`mark_removed`, `decorate`, `decorate_all`). Pure parts are `shared/word_diff.rs`.
+    (`mark_removed`, `decorate`, `decorate_all`); one change at a time (`changes_in`, `change_under`,
+    `accept_one`, `deny_one`, `baseline`); a split paragraph (`split_block` cuts it, `Split`, `accept_split`,
+    `deny_split`, `rejoin`: `accept_edit` and `deny_edit` send a member of a split group there). Pure parts are
+    `shared/word_diff.rs` and `shared/polish.rs`.
+  - `notes/context.rs` — the page's right-click menu (`at_click`, `ContextBox`): spelling rows (`spell_suggest`,
+    `word_at`), accept / deny the change clicked on, cut / copy / paste (`insert_pasted` in `notes.rs`).
   - `notes/selbar.rs` — `SelectionBar` (bold, underline, highlight, three dots) and `Ed::highlight` (`<mark>` wrap and
     unwrap). The three dots open `SelectionMenu` in `notes.rs`; its two first questions come from
     `shared/note_questions.rs`, edited in Settings (`NoteQuestions`).
   - `notes/editor_menu.rs` — `EditorMenu`: the accent-filled toolbar button, its panel (`EditorPanel`: scope line,
-    four ticks remembered as `editor-tasks`, Rewrite / progress and Stop), and the run (`start_rewrite`,
+    the ticks remembered as `editor-tasks`, the Reasoning order fold remembered as `editor-order-open`, Rewrite /
+    progress and Stop), and the run (`start_rewrite`,
     `run_rewrite`, `polish_one`, `apply_polished`): `POLISH_PARALLEL` requests in flight, each reply applied as it
     comes after the paragraph's `original` version is kept. The Editor and Simplify windows (`EditorSheet`,
     `simplify_page`) are gone.
@@ -211,13 +223,14 @@ Data and logic, no drawing (except pure text helpers).
 - `categories.rs` — the category a conversation is filed under (one word saying what it is).
 - `labels.rs` — colours for labels (tag, category).
 - `settings.rs` — settings, runtime, providers, voices.
-- `chat_mode.rs` — `ChatMode` (Ask, Edit, Chat): names, tips, number keys, stepping. Tested.
-- `chat_context.rs` — the open note as the chat's context (`follow`: which ids to attach, with `Context` and `Why`) and
+- `chat_mode.rs` — `ChatMode` (Chat, Ask, Edit): names, tips, number keys, stepping. Tested.
+- `chat_context.rs` — the open note as Ask mode's context (`follow`: which ids to attach, with `Context` and `Why`) and
   the other conversations about the chat's notes (`other_conversations`). Plain logic, tested.
 - `compose.rs` — Make's commands, outputs, the book writer, asking a folder (`ask_load`, `ask_send`, `ask_clear`).
 - `document.rs` — a made document read the way its file will be written.
 - `notes.rs` — note types and one wrapper per notes command; how the Notes list joins notes to conversations
-  (`NoteRow`, `join_rows`), orders (`sort_rows`, `Metric`), searches and sections them; AI paragraph html;
+  (`NoteRow`, `join_rows`), orders (`sort_rows`, `Metric`), searches and sections them, and leaves out hidden
+  conversation pages (`listed_rows`, `NoteSummary.hidden`; not while finding); AI paragraph html;
   `NOTES_CHANGED`, `NOTE_CHANGED`, `CHAT_NOTES_CHANGED` (the chat chip) and `OPEN_NOTE` (a panel asks the window
   to open a note). The map is made from notes: `NoteSummary.map_state`, `map_state_key` (the string key that says
   it, none for an empty note), and the wrappers `map_notes` / `map_note`. The model's help lives here too, as
@@ -233,10 +246,12 @@ Data and logic, no drawing (except pure text helpers).
   `prompts/self.txt`.
 - `talks.rs` — every talk with Bubik, kept apart from real work.
 - `imports.rs` — bringing conversations in from outside; each import is a batch. Was `import.ts`, `imports.ts`.
-- `polish.rs` — the Editor menu's logic with no drawing in it: `Task` and how the ticks are remembered, `plan` (which
-  paragraphs a run takes: `p` blocks of 3 words or more, inside the selection, not wholly yellow), `selection_scope`,
-  `neighbours`, `fix_pids` (paragraph ids, same rule as the backend's `assign_pids`), `Tally`/`Outcome` for a run's
-  notice, `rows_by_para` for the chat's Edit mode, `POLISH_PARALLEL`, `PID_ATTR`. Tested.
+- `polish.rs` — the Editor menu's logic with no drawing in it: `Task`, `set_task` (one reasoning order at most) and
+  how the ticks are remembered, `plan` (which paragraphs a run takes: `p` blocks of 3 words or more, inside the
+  selection, with nothing pending), `selection_scope`, `neighbours`, `fix_pids` (paragraph ids, same rule as the
+  backend's `assign_pids`), a split reply and a pending split (`reply_parts`, `same_words`, `part_starts`,
+  `SplitMark`, `split_groups`, `in_split`), `Tally`/`Outcome` for a run's notice, `rows_by_para` for the chat's Edit
+  mode, `POLISH_PARALLEL`, `PID_ATTR`, `SPLIT_ATTR`. Tested.
 - `history.rs` — the History window's logic: `group` (versions by paragraph, newest first, in page order, with the
   paragraphs that left the page set apart; which row is `current`), `plain` (a version's words), `unwrap_spans`,
   `restore_plan` (what a Restore keeps first and what it puts in), `Kind`, `Row`, `Card`, `History`. Tested.
@@ -257,6 +272,6 @@ Data and logic, no drawing (except pure text helpers).
 
 ## Tests in `ui/`
 
-`graph.rs` (23), `hierarchy.rs` in shared (16), `models.rs` (6), `review.rs` (7), `notes.rs` in shared (37), `polish.rs` in shared (16), `history.rs` in shared (10), `small.rs` (1), `recall.rs` (7), `helper.rs`
+`graph.rs` (23), `hierarchy.rs` in shared (16), `models.rs` (6), `review.rs` (7), `notes.rs` in shared (38), `polish.rs` in shared (24), `history.rs` in shared (10), `small.rs` (1), `recall.rs` (7), `helper.rs`
 (7), `voice.rs` (4), `markdown.rs` (3), `format.rs` (3), `forks.rs` (3), `similarity.rs` (3),
-`notes_list.rs` (7), `lists.rs` (5), `note_convs.rs` in shared (6), `live_read.rs` (3), and a few more. Run `cargo test --manifest-path ui/Cargo.toml`.
+`notes_list.rs` (9), `lists.rs` (5), `note_convs.rs` in shared (7), `live_read.rs` (3), and a few more. Run `cargo test --manifest-path ui/Cargo.toml`.

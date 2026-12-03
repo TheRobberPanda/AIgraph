@@ -57,7 +57,7 @@ pub struct ConversationView {
     #[serde(default)]
     pub ai_profile: BTreeMap<String, Option<String>>,
     /// What the conversation was used for: a subset of "ask", "edit", "chat".
-    /// Empty until the backend sends it with the view.
+    /// Kept by the backend and not drawn.
     #[serde(default)]
     pub modes: Vec<String>,
     /// `"note"` when this is the log of what was mapped of a note, which the

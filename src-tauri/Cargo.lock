@@ -69,6 +69,7 @@ dependencies = [
  "ttf-parser 0.25.1",
  "ureq 2.12.1",
  "uuid",
+ "windows 0.61.3",
  "zip",
 ]
 

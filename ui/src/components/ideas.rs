@@ -21,7 +21,7 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
 use crate::components::deep::{ConversationFile, IdeaFile};
-use crate::components::definitions::{Addenda, ModeLabels};
+use crate::components::definitions::Addenda;
 use crate::components::folders::MoveTo;
 use crate::components::idea_tree::{IdeaTree, IdeasView, ViewSwitch};
 use crate::components::import_chat::ImportChat;
@@ -337,7 +337,6 @@ fn CurrentGroup(
     let sid = session.id;
     let label = label_of(&session);
     let tip = head_tip(&session, count);
-    let modes = session.modes.clone();
     let empty_line = nothing_under(&session, reload);
     // Held rather than captured: the right-click handler owns it for longer
     // than the row is being built.
@@ -360,7 +359,6 @@ fn CurrentGroup(
                 <span class="selected-mark" aria-hidden="true">"Selected"</span>
                 <button class="tree-title" on:click=move |_| open_conversation(panel, sid, None)>
                     {label.clone()}
-                    <ModeLabels modes=modes.clone() />
                 </button>
                 <span class="tree-meta" data-tip=tip.clone()>{count}</span>
                 {move || {
@@ -418,7 +416,6 @@ fn GroupRow(
     let count = session_ideas.with_value(Vec::len);
     let label = label_of(&session);
     let tip = head_tip(&session, count);
-    let modes = session.modes.clone();
     let for_menu = StoredValue::new(session.clone());
     let collapsed = Signal::derive(move || !opened.with(|o| o.contains(&sid)));
     let is_renaming =
@@ -516,7 +513,6 @@ fn GroupRow(
                         on:click=move |_| open_conversation(panel, sid, None)
                     >
                         {label.clone()}
-                        <ModeLabels modes=modes.clone() />
                     </button>
                     // Date and count on hover rather than in the row: they are
                     // the same length as the title and were taking half of it.
@@ -1200,7 +1196,6 @@ pub fn Ideas(
                                                     .map(|session| {
                                                         let sid = session.id;
                                                         let label = short_title(&label_of(&session), SHORT);
-                                                        let modes = session.modes.clone();
                                                         let turns = session.turn_count;
                                                         let archived = session.archived;
                                                         let to_drop = session.clone();
@@ -1219,7 +1214,6 @@ pub fn Ideas(
                                                                     <span class="dot" aria-hidden="true"></span>
                                                                     <span class="row-main">
                                                                         {label}
-                                                                        <ModeLabels modes=modes />
                                                                     </span>
                                                                     <span class="row-meta">
                                                                         {format!("{turns} turns")}

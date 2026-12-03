@@ -36,7 +36,13 @@ const session = (id: number, title: string, over: Args = {}) => ({
 });
 
 // The conversations the Notes list joins to its notes (`source_session_id`).
-const sessions = [session(9, "On rest"), session(10, "Habits", { idea_count: 0 })];
+const sessions = [
+  session(9, "On rest"),
+  session(10, "Habits", { idea_count: 0 }),
+  session(11, "What the Tuesday review is for"),
+  session(12, "Why I stopped planning", { turn_count: 2 }),
+  session(13, "A walk without the phone", { turn_count: 6 }),
+];
 
 // A mapped note has a hidden source session, titled by the note. It is listed
 // only when asked for (`kinds: "note" | "all"`), never as a conversation.
@@ -107,6 +113,8 @@ type MockNote = {
   archived: boolean;
   created_at: string;
   updated_at: string;
+  // A conversation's page that was never asked for: the list leaves it out.
+  hidden?: boolean;
 };
 
 const mockNote = (id: number, title: string, body: string, over: Partial<MockNote> = {}): MockNote => ({
@@ -144,6 +152,19 @@ const notes: MockNote[] = [
     "Reading list",
     "<h2>This autumn</h2><p>Start with <em>The Overstory</em>, then something short. <strong>Finish</strong> one before buying the next.</p>",
   ),
+  // The pages of the conversations filed without Make note.
+  mockNote(51, "What the Tuesday review is for", '<p><span class="ai">A made-up page.</span></p>', { source_session_id: 11, hidden: true }),
+  mockNote(52, "Why I stopped planning", '<p><span class="ai">A made-up page.</span></p>', { source_session_id: 12, hidden: true }),
+  mockNote(53, "A walk without the phone", '<p><span class="ai">A made-up page.</span></p>', { source_session_id: 13, hidden: true }),
+];
+// Which conversation is filed under which note. Note 1 has four, so two wait
+// behind "more"; the walk is filed under none.
+const links: { note_id: number; session_id: number }[] = [
+  { note_id: 1, session_id: 9 },
+  { note_id: 1, session_id: 10 },
+  { note_id: 1, session_id: 11 },
+  { note_id: 1, session_id: 12 },
+  { note_id: 3, session_id: 10 },
 ];
 let nextNote = 5;
 let nextTrash = 100;
@@ -175,6 +196,7 @@ const noteSummary = (n: MockNote) => {
     archived: n.archived,
     updated_at: n.updated_at,
     map_state: mapState(n),
+    hidden: Boolean(n.hidden),
   };
 };
 const findNote = (id: unknown) => {
@@ -343,6 +365,8 @@ function emit(event: string, payload: unknown = null): void {
   }, 0);
 }
 
+const savedSettings: Args = {};
+
 const handlers: Record<string, (a: Args) => unknown> = {
   // Every field the backend's `Settings` has: a missing one is a deserialisation
   // error, and the app then draws its error line instead of the window.
@@ -403,12 +427,21 @@ const handlers: Record<string, (a: Args) => unknown> = {
     digest_talks: false,
     auto_title: true,
     rail_recent_count: 5,
+    rail_convs_per_note: 2,
     answer_styles: [],
     accent: "",
+    ai_tint_kept: false,
     presets: [],
     router_routes: {},
     ask_presets: [],
+    ...savedSettings,
   }),
+  // What was changed is kept and announced, so the window follows it.
+  save_settings: (a) => {
+    Object.assign(savedSettings, a.settings);
+    emit("settings:changed", handlers.get_settings({}));
+    return handlers.get_settings({});
+  },
   startup: () => ({ servers: [], selected: null }),
   startup_crash: () => null,
   recovered_session: () => null,
@@ -609,6 +642,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
     const at = sessions.findIndex((s) => s.id === a.sessionId);
     if (at < 0) return null;
     const [gone] = sessions.splice(at, 1);
+    for (let i = links.length - 1; i >= 0; i--) if (links[i].session_id === gone.id) links.splice(i, 1);
     state.trash.push({ id: nextTrash++, kind: "session", label: gone.title || "Conversation", detail: `${gone.turn_count} turns`, deleted_at: iso(0) });
     const note = notes.findIndex((n) => n.source_session_id === gone.id);
     if (note >= 0) {
@@ -651,7 +685,9 @@ const handlers: Record<string, (a: Args) => unknown> = {
   },
   save_note: (a) => {
     const n = findNote(a.noteId);
-    Object.assign(n, { title: String(a.title ?? ""), body: String(a.body ?? ""), updated_at: iso(0) });
+    const next = { title: String(a.title ?? ""), body: String(a.body ?? "") };
+    if (next.title !== n.title || next.body !== n.body) n.hidden = false;
+    Object.assign(n, next, { updated_at: iso(0) });
     emit("notes:changed");
     return noteSummary(n);
   },
@@ -723,6 +759,9 @@ const handlers: Record<string, (a: Args) => unknown> = {
     return ["What is the strongest objection?", "Say it more simply", "Give me an example"];
   },
 
+  // The system spell checker, stood in for by one misspelling.
+  spell_suggest: (a) => (String(a.word).toLowerCase() === "helo" ? ["hello", "help", "halo"] : null),
+
   // The Editor menu, one paragraph at a time. The mock cannot edit, so it applies a
   // small rule per ticked task after a pause like a model's. A rewrite that is the
   // paragraph again comes back with no text, as the backend sends it, and a
@@ -742,6 +781,9 @@ const handlers: Record<string, (a: Args) => unknown> = {
       text = text.charAt(0).toUpperCase() + text.slice(1);
       if (!/[.!?"”]$/.test(text)) text += ".";
     }
+    // A split comes back as one paragraph a line: here, a sentence to a paragraph.
+    // The mock does not reorder, so the two reasoning orders change nothing.
+    if (tasks.includes("split")) text = text.trim().split(/(?<=[.!?])\s+/).join("\n");
     const comment = tasks.includes("notes") ? (paragraph.length > 90 ? "This runs long: which of these is the point?" : "Say who or what this is about.") : "";
     return { text: tasks.some((t) => t !== "notes") && text !== paragraph ? text : "", comment };
   },
@@ -853,19 +895,32 @@ const handlers: Record<string, (a: Args) => unknown> = {
     }
     return answer;
   },
-  // Ask and Edit are not turns; the backend only keeps a label for each, with
-  // the conversation, when it is filed.
+  // The transcript does not say a message was sent in Ask or an instruction in
+  // Edit; the backend keeps that with the conversation when it is filed.
   record_chat_mode: () => null,
-  // Conversations had about a note (it was attached to the chat when they were
-  // filed). The list draws each as a child row under its note, newest first;
-  // note 1 has four. `modes` is what the conversation was used for.
-  note_conversations: () => [
-    { note_id: 1, session_id: 9, title: "On rest", turns: 8, started_at: iso(5), modes: ["chat"] },
-    { note_id: 1, session_id: 10, title: "Habits", turns: 6, started_at: iso(2), modes: ["ask", "chat"] },
-    { note_id: 1, session_id: 20, title: "What the Tuesday review is for", turns: 4, started_at: iso(3), modes: ["edit", "chat"] },
-    { note_id: 1, session_id: 21, title: "Why I stopped planning", turns: 2, started_at: iso(4), modes: ["chat"] },
-    { note_id: 3, session_id: 10, title: "Habits", turns: 6, started_at: iso(2), modes: ["ask", "chat"] },
-  ],
+  // The conversations filed under notes, for the child rows in the list and
+  // the chat's small rail.
+  note_conversations: () =>
+    links.flatMap(({ note_id, session_id }) => {
+      const s = sessions.find((s) => s.id === session_id && !s.archived);
+      if (!s || !notes.some((n) => n.id === note_id)) return [];
+      const own = notes.find((n) => n.source_session_id === session_id);
+      return [{ note_id, session_id, title: own?.title || s.title, turns: s.turn_count, started_at: s.started_at, modes: ["chat"], page_hidden: Boolean(own?.hidden) }];
+    }),
+  file_conversation: (a) => {
+    const under = a.noteId == null ? null : findNote(a.noteId).id;
+    for (let i = links.length - 1; i >= 0; i--) if (links[i].session_id === a.sessionId) links.splice(i, 1);
+    if (under !== null) links.push({ note_id: under, session_id: a.sessionId as number });
+    emit("notes:changed");
+    return null;
+  },
+  show_conversation_page: (a) => {
+    const n = notes.find((n) => n.source_session_id === a.sessionId);
+    if (!n) throw "That conversation has nothing to make a note of.";
+    n.hidden = false;
+    emit("notes:changed");
+    return n.id;
+  },
 };
 
 const calls: string[] = [];

@@ -3,8 +3,8 @@
 //!
 //! One per conversation. The category names a kind, not a subject, so it stays
 //! small enough to sort the rail and colour the map by. A category is given by
-//! the person: the picker offers the defaults and whatever is already in use,
-//! and the app's own guesses may only ever choose from those.
+//! the person: the picker offers the defaults and whatever is already in use.
+//! The app does not guess one.
 //!
 //! Kept on this machine rather than in the store: it is a label for finding
 //! and grouping, not part of what was said. The store carries a copy so the
@@ -200,10 +200,10 @@ pub fn prune_categories(live_ids: &HashSet<i64>) {
     }
 }
 
-/// Bring assigned categories — the live annotation's, the digest's — into the
-/// cache, so the list the picker offers is the list the categories on
-/// conversations come from. What the cache already holds stays: the person's
-/// own pick does not move because a read filed something else.
+/// Bring the categories the store holds into the cache, so the list the picker
+/// offers is the list the categories on conversations come from. What the cache
+/// already holds stays: the person's own pick does not move because the store
+/// says something else.
 pub fn seed_from<'a>(sessions: impl IntoIterator<Item = (i64, &'a str)>) {
     let mut all = categories();
     let mut moved_any = false;

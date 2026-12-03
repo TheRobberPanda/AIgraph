@@ -30,8 +30,7 @@ use crate::format::{auto_name, model_name};
 use crate::local::{self, now_ms, on_cleanup};
 use crate::on_bus;
 use crate::shared::categories::{
-    category_of, prune_categories, sync_catalog, Catalog, CATEGORIES_CHANGED,
-    OPEN_CATEGORY_MANAGER,
+    prune_categories, sync_catalog, Catalog, OPEN_CATEGORY_MANAGER,
 };
 use crate::shared::chat::{
     self, answer_turn, category_kinds, continue_session, delete_turn, end_session, list_sessions,
@@ -61,9 +60,9 @@ use crate::shared::notice::{
     enable_reasoning_for, notify, warn, CONTENT_REFUSED, REASONING_TURNED_ON,
 };
 use crate::shared::settings::{
-    active_models, apply_accent, apply_theme, apply_ui_scale, fit_topbar, get_settings,
-    install_voice, live_settings, openrouter_credits, runtime_status, save_settings, voice_status,
-    Download, Settings, VOICE_DOWNLOAD,
+    active_models, apply_accent, apply_ai_tint, apply_theme, apply_ui_scale, fit_topbar,
+    get_settings, install_voice, live_settings, openrouter_credits, runtime_status, save_settings,
+    voice_status, Download, Settings, VOICE_DOWNLOAD,
 };
 use crate::shared::small::{
     get_making, mark_read, start_dictation, stop_dictation, Making, MAKING_CHANGED,
@@ -325,7 +324,6 @@ pub(super) enum VoiceKind {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Annotation {
     pub title: Option<String>,
-    pub category: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -455,19 +453,20 @@ pub(super) struct Shell {
     pub recovered_id: RwSignal<Option<i64>>,
     pub resumed: RwSignal<Option<SessionSummary>>,
     pub annotation: RwSignal<Option<Annotation>>,
-    pub resumed_cat: RwSignal<String>,
     pub opening: RwSignal<Option<i64>>,
     pub rail_version: RwSignal<usize>,
     pub rail_open: RwSignal<bool>,
     pub wait_tick: RwSignal<usize>,
-    /// What the composer's box does with what is sent: ask the notes, change the
-    /// open note, or say it in the conversation. Kept while the person moves
-    /// between conversations; never remembered, so every start is a chat.
+    /// What the composer's box does with what is sent: say it in the
+    /// conversation, ask about the open note, or change that note. Kept while the
+    /// person moves between conversations; never remembered, so every start is a
+    /// chat.
     pub mode: RwSignal<ChatMode>,
     /// The model is changing the note; another instruction waits.
     pub editing_note: RwSignal<bool>,
-    /// The note attached to the chat for the person because it is open, if there
-    /// is one: the chip above the box marks it. See `shared::chat_context`.
+    /// The note attached to the chat for the person because it is open in Ask,
+    /// if there is one: the chip above the box marks it. See
+    /// `shared::chat_context`.
     pub auto_note: RwSignal<Option<i64>>,
 
     // ── where you are ───────────────────────────────────────────────────────
@@ -644,7 +643,6 @@ impl Shell {
             recovered_id,
             resumed,
             annotation: RwSignal::new(None),
-            resumed_cat: RwSignal::new(String::new()),
             opening,
             rail_version: RwSignal::new(0),
             rail_open: RwSignal::new(true),
@@ -885,6 +883,7 @@ impl Shell {
             if let Ok(s) = get_settings().await {
                 apply_theme(&s.theme);
                 apply_accent(&s.accent);
+                apply_ai_tint(s.ai_tint_kept);
                 apply_ui_scale(s.ui_scale);
             }
         });
@@ -894,6 +893,7 @@ impl Shell {
         let sh2 = self.clone();
         Effect::new(move |_| {
             let Some(s) = live.get() else { return };
+            apply_ai_tint(s.ai_tint_kept);
             sh2.show_timing.set(s.show_timing);
             sh2.reasoning_on.set(s.reasoning);
             sh2.reasoning_auto.set(s.reasoning_auto);
@@ -950,29 +950,6 @@ impl Shell {
         on_bus!(OPEN_CATEGORY_MANAGER, move |_: bool| {
             deep.set(None);
             view.set(Tab::Settings);
-        });
-        // The picked-up conversation's category as the rail shows it — the
-        // cache the picker writes, so a pick made after opening shows here too.
-        let sh = self.clone();
-        Effect::new(move |_| {
-            let resumed = sh.resumed.get();
-            let cat = match &resumed {
-                Some(r) => category_of(Some(r.id)),
-                None => String::new(),
-            };
-            let cat = if cat.is_empty() {
-                resumed.map(|r| r.category).unwrap_or_default()
-            } else {
-                cat
-            };
-            sh.resumed_cat.set(cat);
-        });
-        on_bus!(CATEGORIES_CHANGED, move |()| {
-            if let Some(r) = self.resumed.get() {
-                let cat = category_of(Some(r.id));
-                let cat = if cat.is_empty() { r.category.clone() } else { cat };
-                self.resumed_cat.set(cat);
-            }
         });
     }
 
@@ -1081,18 +1058,12 @@ impl Shell {
             });
         });
         // The backend names a fresh conversation as it is being had; here so
-        // the window shows the working title and subject before it is filed.
+        // the window shows the working title before it is filed.
         let sh = self.clone();
         listen_scoped::<chat::SessionAnnotation>(chat::SESSION_ANNOTATION, move |a| {
-            sh.annotation.update(|old| {
-                let old = old.get_or_insert_with(|| Annotation { title: None, category: None });
-                if a.title.is_some() {
-                    old.title = a.title.clone();
-                }
-                if a.category.is_some() {
-                    old.category = a.category.clone();
-                }
-            });
+            if a.title.is_some() {
+                sh.annotation.set(Some(Annotation { title: a.title.clone() }));
+            }
         });
         // Sessions can also end without the user doing anything.
         let talking = self.talking;
@@ -1166,16 +1137,22 @@ impl Shell {
         });
     }
 
-    /// The open note is the chat's context: what is attached to the chat follows
-    /// the page. The rules are `shared::chat_context`; this is what makes the
-    /// three things that can change the answer look again, and one at a time.
+    /// In Ask, the open note is the chat's context: what is attached to the chat
+    /// follows the page. The rules are `shared::chat_context`; this is what
+    /// makes the things that can change the answer look again, and one at a
+    /// time.
     fn follow_open_note(self) {
-        // The page changed, or closed.
+        // The page changed or closed, or the mode did.
         let sh = self.clone();
-        Effect::new(move |_| {
+        Effect::new(move |was: Option<ChatMode>| {
             let _ = sh.open_note.get();
-            let sh = sh.clone();
+            let mode = sh.mode.get();
+            // Picking Ask is asking for the page, even one taken off before.
+            if mode == ChatMode::Ask && was.is_some_and(|w| w != mode) {
+                sh.context.update_value(|c| c.off = None);
+            }
             leptos::task::spawn_local(async move { sh.sync_context(Why::Opened).await });
+            mode
         });
         // A conversation was filed, which starts the next with nothing attached.
         let sh = self.clone();
@@ -1222,7 +1199,11 @@ impl Shell {
     async fn look_at_context(self, why: Why) {
         let Ok(list) = chat_notes().await else { return };
         let attached: Vec<i64> = list.into_iter().map(|n| n.id).collect();
-        let plan = follow(self.context.get_value(), why, self.open_note.get_untracked(), &attached);
+        // Only Ask hands the model the page: to Chat and Edit none is open.
+        let open = (self.mode.get_untracked() == ChatMode::Ask)
+            .then(|| self.open_note.get_untracked())
+            .flatten();
+        let plan = follow(self.context.get_value(), why, open, &attached);
         self.context.set_value(plan.context);
         self.auto_note.set(plan.context.auto);
         match plan.attach {
@@ -2119,13 +2100,13 @@ impl Shell {
                 self.center_place.set(None);
                 self.expanded.set(None);
                 self.view.set(Tab::Chat);
-                // The backend let go of what was attached to the last chat; the
-                // open note, if there is one, is this chat's context again.
+                // The backend let go of what was attached to the last chat; in
+                // Ask, the open note, if there is one, is this chat's context
+                // again.
                 let sh = self.clone();
                 leptos::task::spawn_local(async move { sh.sync_context(Why::Filed).await });
-                // The rail knows the title and category; the chat does not, and
-                // there is no command for one conversation, so it is picked out
-                // of the list.
+                // The rail knows the title; the chat does not, and there is no
+                // command for one conversation, so it is picked out of the list.
                 let _ = marked;
                 if let Ok(listed) = list_sessions(None).await {
                     self.resumed.set(listed.into_iter().find(|s| s.id == id));
@@ -2367,7 +2348,8 @@ impl Shell {
             reasoning_painter.soon();
         };
 
-        let sent = send_message(&text, on_content, on_reasoning).await;
+        let open = self.open_note.get_untracked();
+        let sent = send_message(&text, open, on_content, on_reasoning).await;
         painter.stop();
 
         let mut refusal = None;
@@ -2406,21 +2388,10 @@ impl Shell {
                         });
                         self.remake.set_value(None);
                         self.forking.set(None);
-                        // A working name or category may have been settled
-                        // alongside the reply.
-                        if sent.title.is_some() || sent.category.is_some() {
-                            self.annotation.update(|old| {
-                                let old = old.get_or_insert_with(|| Annotation {
-                                    title: None,
-                                    category: None,
-                                });
-                                if sent.title.is_some() {
-                                    old.title = sent.title.clone();
-                                }
-                                if sent.category.is_some() {
-                                    old.category = sent.category.clone();
-                                }
-                            });
+                        // A working name may have been settled alongside the
+                        // reply.
+                        if sent.title.is_some() {
+                            self.annotation.set(Some(Annotation { title: sent.title.clone() }));
                         }
                         if let Some(open) = open {
                             if follow {
@@ -2830,7 +2801,8 @@ impl Shell {
             self.ending.set(false);
             return;
         }
-        match end_session("done").await {
+        // Make note: the page is asked for, so it is listed.
+        match end_session("done", true).await {
             Ok(archived) => {
                 // A null result means nothing was said — no empty sessions in
                 // the archive.
@@ -2883,7 +2855,7 @@ impl Shell {
             self.ending.set(false);
             return;
         }
-        match end_session("done").await {
+        match end_session("done", false).await {
             Ok(_) => {
                 self.turns.update(|t| t.retain(|x| x.queued));
                 self.recovered_id.set(None);
@@ -3207,7 +3179,9 @@ impl Shell {
     pub(super) fn placeholder(&self) -> String {
         match self.mode.get() {
             ChatMode::Edit => return t("chat_edit_placeholder"),
-            ChatMode::Chat => {}
+            // With no model yet, Ask says what Chat says: why it waits.
+            ChatMode::Ask if self.provider.get().is_some() => return t("chat_ask_placeholder"),
+            ChatMode::Ask | ChatMode::Chat => {}
         }
         if self.provider.get().is_some() {
             return t("chat_placeholder_ready");
@@ -3225,8 +3199,8 @@ impl Shell {
     pub(super) fn ghost(&self) -> String {
         let draft = self.draft.get();
         let suggestion = self.suggestion.get();
-        // Ask and Edit are not the conversation, so there is no guess at their
-        // next words.
+        // Only plain Chat gets a guess: in Ask the next words are a question
+        // about the note, and in Edit an instruction for it.
         if self.streaming.get()
             || self.mode.get() != ChatMode::Chat
             || suggestion.is_empty()

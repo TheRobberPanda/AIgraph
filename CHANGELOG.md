@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+- **Chat, Ask, Edit.** The composer's mode menu has three modes again. Ask sends
+  the open note along with your message; Chat no longer does, so it knows only
+  what you type (plus recall and any note you attach yourself). Edit changes the
+  open note.
+- **No more tags on conversations.** Category chips and mode pills are gone, and
+  the app no longer guesses a category. A conversation is still given a title.
+- **Conversation head.** New and Make note are icons beside the conversation's
+  title. A side panel's "Open" button now says "Expand".
+- **A right-click menu of its own in notes.** Spelling suggestions (Windows),
+  accept or deny one of the AI's changes at a time, and cut, copy and paste. "How
+  do I continue from here?" is no longer on it.
+- **Accepted words.** An optional tint (off by default) keeps the AI's words in a
+  dimmed shade of the accent after you accept them.
+- **Editor menu.** Split paragraphs lets the AI decide where a paragraph can
+  break into more, accepted or denied as a whole; Reasoning order rewrites a
+  paragraph details-first (Inductive) or main-point-first (Deductive).
+- **Conversations file themselves under a note.** The note open when you send a
+  conversation's first message is its home; merely attaching a note no longer
+  links it. Make note puts the conversation's page in the list. New, switching
+  conversations, going idle or closing the app file it without a row of its own:
+  Make note in its right-click menu, or editing the page, lists it (renaming does
+  not). The rail's Find box still finds it.
+- **Conversations in the rail.** Each note shows its two newest, with "more" for
+  the rest (Settings, Layout: Off, 2, 4, 8 or All). Those under no note are in a
+  folding "Noteless conversations" section, shut by default. Drag a conversation
+  onto another note, or onto that section to take it out; if it would land behind
+  "more", the note opens out.
+- **Bubik's tidying.** He now offers it when five or more conversations have no
+  title, and only proposes new names.
+
 ## 0.9.2
 
 - **The whole interface is Rust now.** Every screen was ported from React to

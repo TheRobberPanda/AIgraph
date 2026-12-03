@@ -27,7 +27,9 @@ attached notes. See [[invariants]] #1 and the exceptions in the same note.
 
 ## Flow for one message
 
-1. UI calls `send_message(text)`. Empty text is rejected in Rust.
+1. UI calls `send_message(text, note_id)`. Empty text is rejected in Rust. `note_id` is the note open in
+   the editor; it is kept only when this message starts a conversation, as the home it is filed under
+   (`record_home`, `AppState.chat_home`, journaled; never part of the request). See [[note-conversations]].
 2. `commands.rs` reads the active provider (`Active`: provider, kind, model). If none is
    chosen, the call fails and the UI offers the model picker.
 3. If recall is on (`Settings.recall`, **default true**), `choose_recall` takes the most
@@ -51,8 +53,9 @@ attached notes. See [[invariants]] #1 and the exceptions in the same note.
 9. The reply is cleaned: recall markers and echoed text are removed. Confirm at the call site in
    `send_message` which text is stored before you rely on it. Extraction later reads the turn, and condenses long replies separately
    ([[extraction]]).
-10. `SentReply` returns: the reply, timing (`ReplyTiming`), and, if the message settled them, a
-   working `title` and `category` for the live conversation.
+10. `SentReply` returns: the reply, timing (`ReplyTiming`), and, if the message settled it, a
+   working `title` for the live conversation. The title is asked of the model once, after the first
+   message (`annotate_live`); no category is guessed, for a live conversation or at filing.
 
 ## Settings that shape the chat
 
@@ -66,11 +69,12 @@ attached notes. See [[invariants]] #1 and the exceptions in the same note.
 - Attached notes are not a setting: they live in memory on `AppState.chat_notes` (ids only), are set
   by `set_chat_notes` and read back by `chat_notes`, and are cleared when the live conversation is
   filed (`end_session_inner`), when a filed one is picked up (`continue_session`), and when the person
-  presses Make note (the composer button that replaced Done) on a conversation that has no turns yet.
+  presses Make note (the pencil beside the conversation's title, which replaced Done) on a conversation that has
+  no turns yet.
   The idle timer on an empty conversation does not clear them. Recall may be on at the same time.
-  Just before they are cleared at filing, `end_session_inner` records which notes the conversation was
-  about (`Store::link_session_notes`, table `session_notes`): ids only, never the block. It records the modes the
-  conversation used the same way (`Store::write_session_modes`, table `session_modes`, from
+  What is attached is not what a conversation is filed under: `end_session_inner` links only its home note
+  (`Store::link_session_notes`, table `session_notes`: ids only, never the block). It records the modes the
+  conversation used beside it (`Store::write_session_modes`, table `session_modes`, from
   `AppState.chat_modes` plus `chat`). See [[note-conversations]].
 - `call_mode` — voice conversation; the same chat, a different screen ([[ui-architecture]]).
 
@@ -88,13 +92,14 @@ attached notes. See [[invariants]] #1 and the exceptions in the same note.
   stripped; keep both working if you touch the parser.
 - The chat and the extractor are different objects. Do not share a `Conversation` between
   them.
-- The composer's **Edit** and **Ask** modes are not the chat. In Edit, Send runs `note_instruct` against the open
-  note; in Ask it puts a question to the folder (`ask_send`). Nothing in either reaches `send_message`, the journal
-  or the transcript ([[notes-subsystem]], "Modes"). Keep it that way: an instruction to change a page, or a question
-  put to the notes, is not something the person said to the model. The window only reports that one happened
-  (`record_chat_mode`, kept in `AppState.chat_modes` until filing).
-- **The open note is attached automatically** (`ui/src/shared/chat_context.rs`, run by `Shell::follow_open_note`): the
-  window calls `set_chat_notes` itself as the open note changes, so nothing here is new to the backend and the purity
+- The composer's **Edit** mode is not the chat. Send runs `note_instruct` against the open note, and nothing
+  reaches `send_message`, the journal or the transcript ([[notes-subsystem]], "Modes"). Keep it that way: an
+  instruction to change a page is not something the person said to the model.
+- **Ask** mode is the chat: Send calls `send_message` as Chat does, with the open note attached. It does not use
+  `ask_send`. For both Ask and Edit the window reports that the mode was used (`record_chat_mode`, kept in
+  `AppState.chat_modes` until filing).
+- **In Ask mode only, the open note is attached automatically** (`ui/src/shared/chat_context.rs`, run by `Shell::follow_open_note`): the
+  window calls `set_chat_notes` itself as the open note or the mode changes, so nothing here is new to the backend and the purity
   test still describes the request. The `[notes]` block, the 12-note limit and "ids only, never stored" are
   unchanged.
 - Messages are journaled before they are sent. Do not move the journal write after the model

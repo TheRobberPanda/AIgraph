@@ -26,7 +26,6 @@ use crate::components::mic::Mic;
 use crate::format::copy_text;
 use crate::local::{listen_capture, listen_dom, now_ms, on_cleanup, store, stored};
 use crate::on_bus;
-use crate::shared::categories::category_of;
 use crate::shared::chat::list_sessions;
 use crate::shared::compose::{stop_generation, Token};
 use crate::shared::escape::use_escape_layer;
@@ -214,12 +213,12 @@ const STILL_MS: u64 = 60_000;
 /// Nothing touched for this long and the app counts as free.
 const QUIET_MS: f64 = 90_000.0;
 
-/// How often he may offer to tidy up names and categories at most.
+/// How often he may offer to tidy up names at most.
 const TIDY_EVERY_MS: f64 = 24.0 * 60.0 * 60.0 * 1000.0;
 const TIDY_KEY: &str = "bubik.tidyAt";
 
 /// Shown to him as the person's message when he pops out to offer a tidy.
-const TIDY_ASK: &str = "(The person is away and the app has been quiet. Look at the conversations in the state: some have no category, and some titles may not say what the conversation is about. If a handful would be helped by it, offer to sort them out — one short line saying what you propose, with a rename_conversations or retag_conversations card (or both) naming the actual conversations from the state. If nothing is worth changing, say one short warm line and no cards.)";
+const TIDY_ASK: &str = "(The person is away and the app has been quiet. Look at the conversations in the state: some have no title, and some titles may not say what the conversation is about. If a handful would be helped by it, offer to rename them — one short line saying what you propose, with a rename_conversations card naming the actual conversations from the state. If nothing is worth changing, say one short warm line and no cards.)";
 
 /// Said for him when he is opened knowing nothing personal yet: he starts.
 const OPENER: &str = "(The person just opened you and has not said anything. You know nothing personal about them yet. Start the conversation yourself: pick one of their own ideas from the state and ask them one plain, curious question about it — what they meant, why it matters to them, where it came from. One or two short sentences, no preamble, no actions.)";
@@ -826,7 +825,7 @@ impl Bubble {
         );
     }
 
-    /// Every once in a while, quietly, offer to name and categorise the pile.
+    /// Every once in a while, quietly, offer to name the pile.
     async fn maybe_offer_tidy(self) {
         let last: f64 = stored(TIDY_KEY).and_then(|s| s.parse().ok()).unwrap_or(0.0);
         if now_ms() - last < TIDY_EVERY_MS {
@@ -837,7 +836,7 @@ impl Bubble {
         if sessions.len() < 8 {
             return;
         }
-        if sessions.iter().filter(|s| category_of(Some(s.id)).is_empty()).count() < 5 {
+        if sessions.iter().filter(|s| s.title.trim().is_empty()).count() < 5 {
             return;
         }
         store(TIDY_KEY, &now_ms().to_string());

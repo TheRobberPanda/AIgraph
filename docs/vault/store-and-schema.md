@@ -104,11 +104,15 @@ Outputs and notes:
   edited since), `title_auto` (1 when the title is the model's, or the writer cleared it: the note is
   "unnamed" and may be named again; 0 for a title the writer typed and for every note from before the
   column), `titled_hash` (FNV-1a of the writer's words when the model last titled the note, so the same
-  words are never titled twice; null until then), `archived`. A note with no title, no words, no
+  words are never titled twice; null until then), `archived`, `hidden` (`NOT NULL DEFAULT 0`, added by migration:
+  1 for the page of a conversation filed without Make note, which the rail's list leaves out; set only by the filing
+  that creates the page (`file_session_page`), cleared by `save_note` when something changed and by
+  `show_conversation_page`; `rename_note` leaves it alone). A note with no title, no words, no
   conversation, versions or comments is deleted for good at exit and start-up (`purge_empty_notes`). See
   [[notes-subsystem]] "Empty notes" and "Automatic titles".
-- `session_notes`: `session_id`, `note_id` (primary key both, both `ON DELETE CASCADE`): which notes a
-  conversation was about, written at filing from the notes attached to the chat. A link, never the
+- `session_notes`: `session_id`, `note_id` (primary key both, both `ON DELETE CASCADE`): which note a
+  conversation is filed under: its home at filing, or where the person dragged it (`file_conversation`). The
+  table allows several, and rows made before this from attached notes may have them. A link, never the
   notes' text. Not synced. See [[note-conversations]].
 - `session_modes`: `session_id` (cascade), `mode` (`CHECK` in `ask`, `edit`, `chat`), primary key both: which modes of the
   chat a conversation used. Written at filing from what the window reported (`record_chat_mode`) plus `chat`; a
@@ -120,7 +124,8 @@ Outputs and notes:
   `pid` is the paragraph's stable id (`data-pid` in the note's body, `notes::assign_pids`), not a row of anything
   (a paragraph is not a table), and `html` is the inside of the paragraph in the body's subset
   (`notes::sanitise_inner`). `original` and `ai` rows are written by the page (`add_note_version`) when the model
-  rewrites a paragraph; `edited` rows by `save_note` itself (`record_edited_snapshots`, same transaction) when the person
+  rewrites a paragraph, and a further `original` when the person accepts one change of several (the latest one is
+  what the editor goes back to); `edited` rows by `save_note` itself (`record_edited_snapshots`, same transaction) when the person
   changes model text that was still yellow, and by a Restore. An `edited` row that is the paragraph's latest and younger
   than 60 seconds is rewritten in place by the next such save, and a paragraph keeps its 50 newest `edited` rows. An
   `original` or `ai` row is never deleted by the app except with its note. Not synced, not an edit of the note
@@ -219,8 +224,7 @@ Everything that treated "an idea with no evidence" as dead, or as a candidate, h
 | `delete_folder`, `merge_folders` | a main idea left in a folder that is gone | move `folder_id` with the folder |
 
 Queries that join `evidence` need no guard and say nothing about main ideas: `list_sessions`'s counts,
-`selectable` (Make's list), `book_rows`, `idea_threads`, `recalls_elsewhere`, the extraction's own
-`uncategorised_read_sessions`. **Make, Book and Ask never offer a main idea**, because they are built
+`selectable` (Make's list), `book_rows`, `idea_threads`, `recalls_elsewhere`. **Make, Book and Ask never offer a main idea**, because they are built
 on what was said; if that changes, decide it in [[invariants]] #12/#25 first. `export_everything`
 writes a main idea as an ordinary idea note with no "From" section, and `ideas.json` carries the new
 fields. The MCP `search_ideas` returns `kind`; `map` still lists read ideas only; `get_idea` gives a
@@ -244,11 +248,11 @@ always resolve. `Kinds` (`Chats` / `Notes` / `All`) is how a listing says which 
 | `archived_sessions` (Archive place) | **hidden**: conversations only; a set-aside note is in the Notes list |
 | `pending_extraction(_in)`, `queue_reread*`, `stalled`, `diagnostics.sessions_pending`, `drain_pending_in` | **notes only**: a conversation is never queued, read automatically or counted as waiting |
 | `reextract_session` on a conversation | refused with a plain sentence (the note is what is mapped) |
-| `sync_session_notes` | **hidden**: never makes a note of a source session |
+| `sync_session_notes`, `file_session_page` | **hidden**: never makes a note of a source session |
 | `folder_turns` (Make and Ask packing) | **hidden**: the note's words are the record, and a conversation's note would repeat its turns |
 | `has_transcript` (import duplicate check) | **hidden** |
 | `folders().session_count` (conversations per folder) | **hidden** |
-| `session_categories_in`, `category_usage`, `uncategorised_read_sessions` | **hidden** (the category lists are of conversations); `rename_category`/`delete_category` still touch every row |
+| `session_categories_in`, `category_usage` | **hidden** (the category lists are of conversations); `rename_category`/`delete_category` still touch every row |
 | `selectable` (Make's picker) | **shown once it has ideas**, titled by the note |
 | `graph` conversation nodes | **shown once it has ideas**, labelled by the note, with `note_id` so the menu opens the note |
 | `ideas`, `idea_view`, `book_rows`, `idea_threads`, `recalls_elsewhere`, `recall_ideas`, `tags_in`, `engine_pool`, `ideas_for_sweep`, `definitions_where`, `hierarchy.rs` joins | **shown**: they go through `evidence`, and ideas read from notes are the person's ideas |

@@ -420,6 +420,11 @@ CREATE TABLE IF NOT EXISTS notes (
     titled_hash       INTEGER,
     -- Put out of the way without being thrown away.
     archived          INTEGER NOT NULL DEFAULT 0,
+    -- 1 for the page of a conversation nobody asked to see as a page: the
+    -- conversation is listed under the note it belongs to (or among the
+    -- noteless) instead, and the page stays out of the rail until the person
+    -- asks for it or changes it. Everything else about it is an ordinary note.
+    hidden            INTEGER NOT NULL DEFAULT 0,
     created_at        TEXT NOT NULL,
     updated_at        TEXT NOT NULL
 );
@@ -441,9 +446,9 @@ CREATE TABLE IF NOT EXISTS session_notes (
 
 CREATE INDEX IF NOT EXISTS idx_session_notes_note ON session_notes(note_id);
 
--- Which modes of the chat a conversation used: `ask` (questions put to the notes,
--- answered beside the chat and never turns), `edit` (instructions to change the
--- open note, likewise never turns) and `chat` (turns were said). Written at
+-- Which modes of the chat a conversation used: `ask` (messages sent with the
+-- open note), `edit` (instructions to change the open note, never turns) and
+-- `chat` (turns were said). Written at
 -- filing from what the window recorded (`record_chat_mode`); `chat` is added
 -- there because a filed conversation always has turns. A conversation with no
 -- rows here (every one filed before this existed) reads as `chat` alone. Not
@@ -554,9 +559,8 @@ pub fn migrate(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
         .prepare("SELECT name FROM pragma_table_info('sessions')")?
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    // A conversation's category, told while it is being had and re-told when it
-    // is read. Renamed from `tag`: the words are the person's, and the concept
-    // is what the conversation is, singular.
+    // A conversation's category. Renamed from `tag`: the words are the
+    // person's, and the concept is what the conversation is, singular.
     if session_cols.iter().any(|c| c == "tag") && !session_cols.iter().any(|c| c == "category") {
         conn.execute_batch("ALTER TABLE sessions RENAME COLUMN tag TO category;")?;
     }
@@ -587,8 +591,8 @@ pub fn migrate(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     if !session_cols.iter().any(|c| c == "category_locked") {
-        // Set once the person picks a category by hand, so the app's own
-        // guesses — from the first words, or from a read — never move it again.
+        // Set once the person picks a category by hand. The app guesses none
+        // now, but older ones were guessed, and this tells the two apart.
         conn.execute_batch(
             "ALTER TABLE sessions ADD COLUMN category_locked INTEGER NOT NULL DEFAULT 0;",
         )?;
@@ -603,7 +607,7 @@ pub fn migrate(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
              WHEN 'game' THEN 'project' END
          WHERE category IN ('health', 'politics', 'game') AND category_locked = 0;
          -- The kind a category the person added sits under, and what it holds,
-         -- so the app's guesses can choose it as well as a default.
+         -- as a default has.
          CREATE TABLE IF NOT EXISTS category_kinds (
              name TEXT PRIMARY KEY,
              kind TEXT NOT NULL,
@@ -1116,6 +1120,10 @@ pub fn migrate(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
     }
     if !note_cols.is_empty() && !note_cols.iter().any(|c| c == "titled_hash") {
         conn.execute_batch("ALTER TABLE notes ADD COLUMN titled_hash INTEGER;")?;
+    }
+    // Pages that are not listed. Every note there already is stays listed.
+    if !note_cols.is_empty() && !note_cols.iter().any(|c| c == "hidden") {
+        conn.execute_batch("ALTER TABLE notes ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;")?;
     }
 
     // Every folder merge, kept for good, so one can be taken apart again

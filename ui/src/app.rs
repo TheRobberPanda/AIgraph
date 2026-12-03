@@ -247,7 +247,7 @@ fn workspace(sh: Shell) -> AnyView {
                                         {move || if sh.expanded.get() == Some(Side::Center) {
                                             "Close"
                                         } else {
-                                            "Open"
+                                            "Expand"
                                         }}
                                     </button>
                                     <button

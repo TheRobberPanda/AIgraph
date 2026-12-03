@@ -104,10 +104,16 @@ pub struct Settings {
     pub auto_title: bool,
     /// How many conversations the rail's "Recently opened" section holds.
     pub rail_recent_count: f64,
+    /// How many of a note's conversations the rail shows under it before "more".
+    /// 0 shows none; "All" is a number no note will reach.
+    pub rail_convs_per_note: f64,
     /// Extra ways of answering, on top of how it responds.
     pub answer_styles: Vec<String>,
     /// The accent colour id. Empty means the theme's own.
     pub accent: String,
+    /// The model's words keep a dimmed tint of the accent after they are
+    /// accepted. Off. Only the drawing: the backend keeps the mark either way.
+    pub ai_tint_kept: bool,
     /// The one-click instructions on the Outputs place's Create new page, yours to edit.
     pub presets: Vec<Preset>,
     /// Which OpenRouter provider each model goes through, by model id.
@@ -371,6 +377,17 @@ pub fn apply_theme(theme: &str) {
         let _ = root.remove_attribute("data-theme");
     } else {
         let _ = root.set_attribute("data-theme", theme);
+    }
+}
+
+/// Say on the document whether accepted words of the model's are tinted; the
+/// stylesheet does the rest, in whatever the accent then is.
+pub fn apply_ai_tint(on: bool) {
+    let root = root();
+    if on {
+        let _ = root.set_attribute("data-ai-tint", "");
+    } else {
+        let _ = root.remove_attribute("data-ai-tint");
     }
 }
 

@@ -45,6 +45,10 @@ pub struct Live {
     /// The branches of it that are not on screen. See [`Fork`].
     #[serde(default)]
     pub forks: Vec<Fork>,
+    /// The note open in the editor when the first message was sent, which the
+    /// conversation is filed under. A journal from before this has none.
+    #[serde(default)]
+    pub home: Option<i64>,
 }
 
 /// A branch of the live conversation that is not the one being shown: an

@@ -45,7 +45,7 @@ Grep for the name before relying on it; some names are passed through variables.
 | `extraction:progress` | progress snapshot: phase, counts, pending | `commands.rs` / read button, queue |
 | `ideas:changed` | none | `commands.rs` (also from `accept_term`, `move_note`, `archive_note`, `delete_note`, `delete_session`, and the idea hierarchy: `create_main_idea`, `link_ideas`, `unlink_ideas`, `rate_idea`, and `rate_ideas` once at the end if any were rated) / UI: the ideas and definitions lists, the map |
 | `session:archived` | the archived session | `lib.rs` idle ticker and `commands.rs` / UI (grep the name) |
-| `session:annotation` | annotation for a session | `commands.rs` |
+| `session:annotation` | `{ title }`: the working title of the live conversation (no category) | `commands.rs` `annotate_live` / `app/shell.rs` |
 | `settings:changed` | the settings | `commands.rs` |
 | `model:changed` | selected kind, label, model | `commands.rs` |
 | `notes:changed` | none | emitted by every command that changes a note or the note list: `create_note`, `save_note`, `rename_note`, `move_note`, `archive_note`, `delete_note`, `note_auto_title` (only when it wrote a title), `delete_session` (when it binned notes), `restore_trash_item`, `move_session`, `set_session_archived` (a conversation and its note move together), `sync_notes`, `rate_note`, `rate_notes` (once, at the end, only if any were rated), `map_notes`, `map_note`, and the end of every read (`extract_session`, the queue drain: a note's wording and idea count move with it). UI constant `NOTES_CHANGED` in `ui/src/shared/notes.rs` |
@@ -68,6 +68,7 @@ to look. Argument names are in the Rust signature in `commands.rs`.
   `startup_crash`, `recovered_session`.
 - **Chat and conversations:** `send_message`, `transcript`, `stop_generation`, `end_session`, `record_chat_mode`,
   `session_idle`, `list_sessions`, `session_turns`, `conversation_view`, `source_view`,
+  `file_conversation`, `show_conversation_page` (the rail; shapes below),
   `delete_session`, `delete_turn`, `rewind_conversation`, `continue_session`, `set_session_archived`,
   `rename_session`, `move_session`, `mark_session_opened`, `set_session_category`, `pending_sessions`,
   `archived_sessions`, `set_forks`, `live_forks`, `save_draft`, `load_draft`, `answer_turn`,
@@ -91,11 +92,15 @@ to look. Argument names are in the Rust signature in `commands.rs`.
   when it writes a title; wrapper `note_auto_title` in `ui/src/shared/notes.rs`).
   **The Editor menu:** `note_polish`, `add_note_version`, `list_note_versions`, `add_note_comment`,
   `list_note_comments`, `delete_note_comment`.
+  **Spelling:** `spell_suggest(word) -> string[] | null` (`spell.rs`, not `commands.rs`; no state, no event).
+  `null`: spelt correctly, or cannot be checked (not Windows, no dictionary, over 64 characters, holds a digit).
+  A list (at most 5, may be empty): misspelt by every dictionary there is (app language, user's locale, en-US).
+  Wrapper `spell_suggest` in `ui/src/shared/notes.rs`; asked by the note page's right-click menu.
 - **Reading the notebook (the model reads notes, the person decides):** `note_probe`, `note_styles`,
   `note_edits`, `note_simplify` (these four are no longer called by the UI), `note_instruct`, `note_edit_other`, `rate_note`, `rate_notes`, `coin_terms`, `accept_term`. **Chat grounded in notes:** `set_chat_notes`,
   `chat_notes` ([[chat-pipeline]]), and `note_conversations` ([[note-conversations]]). Argument and return shapes below.
-- **Make, Ask, book, helper:** (the `ask_*` commands have no caller now: the chat's Ask mode, and its card
-  `ask_card.rs`, were removed, and the Ask place went before that) `compose_load`, `compose_selectable`, `compose_select`, `compose_clear`,
+- **Make, Ask, book, helper:** (the `ask_*` commands have no caller now: the folder question, its card
+  `ask_card.rs` and the Ask place were removed; the chat's Ask mode uses `send_message`) `compose_load`, `compose_selectable`, `compose_select`, `compose_clear`,
   `compose_send`, `compose_save_output`, `compose_revise_output`, `ask_load`, `ask_clear`, `ask_send`,
   `make_outputs`, `make_output`, `update_make_output`, `delete_make_output`,
   `set_make_output_archived`, `clear_output_thread`, `export_composed`, `export_book`, `book_project`,
@@ -120,7 +125,7 @@ be shown.
 |---|---|---|---|
 | `get_note` | `note_id: i64` | `Note`. A body with a block that has no paragraph id is given ids first and stored that way, silently (no `updated_at`, no event) | none |
 | `save_note` | `note_id`, `title`, `body` | the note's `NoteSummary`. The body is sanitised and every block given a paragraph id of its own (`notes::assign_pids_from`: a block without one takes the id the block in the same place had before). A paragraph that held model text and now says something else is also kept as an `edited` version (debounced to one row a minute, at most 50 a paragraph; [[notes-subsystem]] "Version history"), in the same transaction | `notes:changed` |
-| `note_polish` | `tasks: Vec<String>` (a non-empty subset of `"punctuation"`, `"simplify"`, `"repetition"`, `"notes"`; an unknown name is an error), `paragraph: String` (3 words or more, at most 6,000 characters; the model is shown this), `before: String`, `after: String` (the paragraphs beside it, read-only context, cut to 300 characters) | `Polished { text: string, comment: string }`. `text` is the whole paragraph rewritten, or empty for "leave it"; `comment` is the editor's note of at most 240 characters, or empty. A reply that fails `notes/polish.rs`'s checks is an error. Nothing is stored or applied | none |
+| `note_polish` | `tasks: Vec<String>` (a non-empty subset of `"punctuation"`, `"simplify"`, `"repetition"`, `"inductive"`, `"deductive"`, `"split"`, `"notes"`; an unknown name is an error, and so is `"inductive"` with `"deductive"`), `paragraph: String` (3 words or more, at most 6,000 characters; the model is shown this), `before: String`, `after: String` (the paragraphs beside it, read-only context, cut to 300 characters) | `Polished { text: string, comment: string }`. `text` is the whole paragraph rewritten, or empty for "leave it"; with `"split"` ticked it may hold two or more paragraphs joined with `\n` (never otherwise); `comment` is the editor's note of at most 240 characters, or empty. A reply that fails `notes/polish.rs`'s checks is an error. Nothing is stored or applied | none |
 | `add_note_version` | `note_id`, `pid: String` (a valid paragraph id), `kind: String` (`"original"`, `"ai"` or `"edited"`), `html: String` (the inside of the paragraph; cut to the body's subset) | the version's id; an error for a missing note, a bad id or kind | none; not an edit of the note |
 | `list_note_versions` | `note_id` | `Vec<NoteVersion { id, pid, kind, html, created_at }>`, oldest first. Read by the editor (the latest `original` of each id) and by the History window (all of them) | none |
 | `add_note_comment` | `note_id`, `pid`, `text` (needs a word; cut to 1,000 characters) | the comment's id | none; not an edit of the note |
@@ -141,8 +146,12 @@ be shown.
 | `list_sessions` | `folder: Option<i64>`, `kinds: Option<String>` (`"chat"` default, `"note"`, `"all"`; anything else is an error) | `Vec<SessionSummary>`; the default is conversations only, a note's source session is never one | none |
 | `set_chat_notes` | `note_ids: Vec<i64>` (empty detaches; more than 12 is an error; unknown ids ignored) | `()` | none |
 | `chat_notes` | none | `Vec<NoteSummary>` of what is attached now, in order | none |
-| `note_conversations` | none | `Vec<NoteConversation { note_id, session_id, title, turns, started_at, modes }>`: every conversation that was had about a note (it was attached when the conversation was filed), grouped by note, longest first; a note's own conversation is not among them; conversations set aside are left out. `modes` is the modes the conversation used, sorted ask, edit, chat (`["chat"]` for one filed before modes were kept) | none |
-| `record_chat_mode` | `mode: String` (`"ask"` or `"edit"`; `"chat"` and anything else is an error: chat is implied by there being turns) | `()` | none. Remembered in `AppState.chat_modes` until the conversation is filed (`end_session_inner` writes `session_modes`), cleared when it is filed or another is picked up, seeded from the stored rows when a filed one is (`continue_session`) |
+| `note_conversations` | none | `Vec<NoteConversation { note_id, session_id, title, turns, started_at, modes, page_hidden }>`: every conversation filed under a note ([[note-conversations]]), grouped by note, longest first; a note's own conversation is not among them; conversations set aside are left out. `modes` is the modes the conversation used, sorted ask, edit, chat (`["chat"]` for one filed before modes were kept); `page_hidden` is true while the page made of it is not listed | none |
+| `send_message` | `text: String`, `note_id: Option<i64>` (the note open in the editor; kept only if this message starts a conversation, as its home) | `SentReply` ([[chat-pipeline]]) | the chat events |
+| `end_session` | `reason: EndReason`, `keep_page: Option<bool>` (true only from Make note; absent is false: the conversation's page is made hidden) | `Option<Archived { session_id, reason, turn_count }>` (null: nothing to file) | `session:archived`, `notes:changed` |
+| `file_conversation` | `session_id: i64`, `note_id: Option<i64>` (null: under no note) | `()`; replaces whatever it was filed under; a missing note or the conversation's own page is an error and nothing changes | `notes:changed` |
+| `show_conversation_page` | `session_id: i64` | the note's id: its page, made if missing and listed again; an error for a conversation that gets no page | `notes:changed` |
+| `record_chat_mode` | `mode: String` (`"ask"`: a message sent about the open note; or `"edit"`: an instruction given for it; `"chat"` and anything else is an error: chat is implied by there being turns) | `()` | none. Remembered in `AppState.chat_modes` until the conversation is filed (`end_session_inner` writes `session_modes`), cleared when it is filed or another is picked up, seeded from the stored rows when a filed one is (`continue_session`) |
 
 `list_sessions` and `archived_sessions` return `SessionSummary`, which gained `modes: Vec<String>` (the same list as
 `NoteConversation.modes`, read in the one list query by a left join, never per row), and `kind: String` (`"chat"` or
@@ -151,7 +160,8 @@ be shown.
 `archived_sessions` stays conversations. `ConversationView` (from `conversation_view`) and `SourceView` (from
 `source_view`) gained `kind`/`note_id` and `note_id`, so click-to-source can offer **Open the note**; a `graph`
 conversation node carries `note_id` when it is a note's log. `NoteSummary` and `Note` gained `map_state`
-(`"empty"`, `"none"`, `"slightly"`, `"partly"`, `"mostly"`, `"mapped"`). `reextract_session` on a conversation is an
+(`"empty"`, `"none"`, `"slightly"`, `"partly"`, `"mostly"`, `"mapped"`). `NoteSummary` also has `hidden: bool` (a
+conversation's page that was never asked for; only the rail's list leaves it out, [[note-conversations]]). `reextract_session` on a conversation is an
 error ("Conversations are read through their notes now"); `rename_session`, `move_session`,
 `set_session_archived`, `delete_session` on a note's source session are refused ("That is the record of a note's
 words, not a conversation"). `extract_now` reads the queue, which is notes; the window runs `map_notes` first.

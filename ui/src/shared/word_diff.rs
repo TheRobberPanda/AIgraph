@@ -145,6 +145,59 @@ pub fn removals(pieces: &[Piece]) -> Vec<(usize, String)> {
     out
 }
 
+/// A quotation mark or bracket that opens: a word comes straight after it.
+fn opens(c: char) -> bool {
+    "([{“‘«„¿¡".contains(c)
+}
+
+/// Removed words as they go back between the characters `before` and `after`,
+/// with the spaces they need there.
+pub fn put_back(before: Option<char>, words: &str, after: Option<char>) -> String {
+    let words = words.trim();
+    if words.is_empty() {
+        return String::new();
+    }
+    let mut out = String::new();
+    if before.is_some_and(|c| !c.is_whitespace() && !opens(c) && c != '—') {
+        out.push(' ');
+    }
+    out.push_str(words);
+    // Not before a space or the punctuation that closes what was said.
+    if after.is_some_and(|c| c.is_alphanumeric() || opens(c)) {
+        out.push(' ');
+    }
+    out
+}
+
+/// What taking some of the model's words out leaves to tidy.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Gap {
+    /// The space left before the place goes.
+    pub trim_before: bool,
+    /// The space left after it goes.
+    pub trim_after: bool,
+    /// Two words are left touching, so a space is needed.
+    pub join: bool,
+}
+
+/// The tidying for `taken` leaving from between `before` and `after`, so that no
+/// double space is left, none before a full stop, and no words run together.
+pub fn close_gap(before: Option<char>, taken: &str, after: Option<char>) -> Gap {
+    let mut gap = Gap::default();
+    let closes = |c: char| ".,;:!?)]}”’»…".contains(c);
+    if before.map_or(true, char::is_whitespace) && after.is_some_and(char::is_whitespace) {
+        gap.trim_after = true;
+    } else if before.is_some_and(char::is_whitespace) && after.map_or(true, closes) {
+        gap.trim_before = true;
+    } else if before.is_some_and(char::is_alphanumeric)
+        && after.is_some_and(char::is_alphanumeric)
+        && (taken.starts_with(char::is_whitespace) || taken.ends_with(char::is_whitespace))
+    {
+        gap.join = true;
+    }
+    gap
+}
+
 /// The colour for the next edit on a page whose ink already uses the colours in
 /// `used` (a bare `ai` is 0): the one after the highest, wrapping round. A page
 /// with none starts at the first.
@@ -266,6 +319,38 @@ mod tests {
         assert_eq!(removals(&d), vec![(3, "cat".to_string())]);
         let d = word_diff("é gone x", "é x");
         assert_eq!(removals(&d), vec![(2, "gone".to_string())]);
+    }
+
+    #[test]
+    fn removed_words_go_back_with_the_spaces_they_need() {
+        assert_eq!(put_back(Some(' '), "cat ", Some('s')), "cat ");
+        assert_eq!(put_back(Some('e'), "cat", Some(' ')), " cat");
+        assert_eq!(put_back(Some('e'), "cat", Some('.')), " cat");
+        assert_eq!(put_back(Some('e'), "cat", Some('s')), " cat ");
+        assert_eq!(put_back(None, "cat", Some(' ')), "cat");
+        assert_eq!(put_back(Some('\u{a0}'), "cat", None), "cat");
+        assert_eq!(put_back(Some('('), "see", Some(')')), "see");
+        assert_eq!(put_back(Some(' '), "so", Some('(')), "so ");
+        assert_eq!(put_back(Some('a'), "  ", Some('b')), "");
+    }
+
+    #[test]
+    fn words_taken_out_leave_no_double_space_and_join_none() {
+        let none = Gap::default();
+        let after = Gap { trim_after: true, ..Gap::default() };
+        let before = Gap { trim_before: true, ..Gap::default() };
+        let join = Gap { join: true, ..Gap::default() };
+        // "a [new] b", "[New] b", "a [new]." and "a [new]".
+        assert_eq!(close_gap(Some(' '), "new", Some(' ')), after);
+        assert_eq!(close_gap(None, "New", Some(' ')), after);
+        assert_eq!(close_gap(Some(' '), "new", Some('.')), before);
+        assert_eq!(close_gap(Some('\u{a0}'), "new", None), before);
+        // "a[ new ]b" would run the two together.
+        assert_eq!(close_gap(Some('a'), " new ", Some('b')), join);
+        assert_eq!(close_gap(Some('a'), "new", Some('b')), none);
+        // The space is already there: "a [new ]b".
+        assert_eq!(close_gap(Some(' '), "new ", Some('b')), none);
+        assert_eq!(close_gap(None, "all of it", None), none);
     }
 
     #[test]

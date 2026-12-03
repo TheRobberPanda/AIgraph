@@ -57,6 +57,11 @@ ttf-parser = "0.25.1"
 [target."cfg(unix)".dependencies]
 libc = "0.2"
 
+# The system spell checker, for the editor's right-click menu — see `spell`.
+# The version Tauri already builds, so nothing is compiled twice.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = ["Win32_Globalization", "Win32_System_Com"] }
+
 # The ONNX runtime under fastembed has no Android build, and its downloader
 # drags in OpenSSL. The phone saves ideas unmerged; the desktop merges them
 # when the two sync — see `embed::Embedder`.

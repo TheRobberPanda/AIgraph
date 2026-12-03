@@ -56,6 +56,10 @@ pub struct AppState {
     /// conversation is filed or another is picked up, and seeded from the
     /// stored rows when a filed one is.
     chat_modes: Mutex<std::collections::BTreeSet<String>>,
+    /// The conversation's home: the note open in the editor when its first
+    /// message was sent, which it is filed under. Journalled with the
+    /// conversation, so a crash does not forget it.
+    chat_home: Mutex<Option<i64>>,
     /// The Make tab's conversation, kept apart from the thinking one above.
     ///
     /// Two reasons they are not the same object. The context is different — a
@@ -145,7 +149,6 @@ impl AppState {
     ) -> Result<Self, crate::store::StoreError> {
         let settings = Settings::load(db_path.parent().unwrap_or(std::path::Path::new(".")));
         let mut store = Store::open(db_path)?;
-        file_missing_categories(&mut store);
         if let Err(e) = store.repair_leaked_titles() {
             tracing::warn!(error = %e, "could not repair conversation titles");
         }
@@ -161,6 +164,7 @@ impl AppState {
             conversation: Mutex::new(None),
             chat_notes: Mutex::new(Vec::new()),
             chat_modes: Mutex::new(Default::default()),
+            chat_home: Mutex::new(None),
             compose: Mutex::new(None),
             ask: Mutex::new(None),
             output_threads: Mutex::new(Default::default()),
@@ -564,12 +568,10 @@ pub struct SentReply {
     /// Reasoning was off, the model would not answer without it, and it has
     /// been switched on — so the window can say so.
     reasoning_on: bool,
-    /// A working name and category for the live conversation, if the message
-    /// just sent settled them.
+    /// A working name for the live conversation, if the message just sent
+    /// settled it.
     #[serde(skip_serializing_if = "Option::is_none")]
     title: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    category: Option<String>,
 }
 
 /// The ideas attached to one message: the folder's ideas closest to it.
@@ -701,6 +703,7 @@ pub async fn send_message(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     text: String,
+    note_id: Option<i64>,
 ) -> Result<SentReply, String> {
     let started = std::time::Instant::now();
     let mut timing = ReplyTiming::default();
@@ -735,6 +738,9 @@ pub async fn send_message(
             }
         }
     }
+
+    // Before the journal is written, so it has the home from the first line.
+    state.record_home(note_id).await;
 
     // On disk before anything else happens: choosing recall and asking the
     // model can take seconds, and the words must not exist only in memory
@@ -973,7 +979,7 @@ pub async fn send_message(
     // Called right before the reply is returned, so the annotation runs under
     // the same lock-free window as the rest of this command.
     let need_title = state.session.lock().await.as_ref().and_then(|s| s.title.as_ref()).is_none();
-    let annotation = annotate_live(&state, &app, need_title).await;
+    let title = if need_title { annotate_live(&state, &app).await } else { None };
 
     log_action(
         &state,
@@ -989,38 +995,23 @@ pub async fn send_message(
         }),
     );
 
-    Ok(SentReply {
-        reply,
-        timing,
-        reasoning_on,
-        title: annotation.as_ref().and_then(|a| a.title.clone()),
-        category: annotation.as_ref().and_then(|a| a.category.clone()),
-    })
+    Ok(SentReply { reply, timing, reasoning_on, title })
 }
 
 /// What a just-heard message let the conversation be called, live.
 #[derive(Debug, Clone, Serialize)]
 pub struct SessionAnnotation {
     pub title: Option<String>,
-    pub category: Option<String>,
-    /// The kind the model named, only to settle the category by.
-    #[serde(skip)]
-    pub kind: Option<String>,
 }
 
-/// Name the live conversation — a short working title and its category — from
-/// the words just sent. The title is written once, from the first message, so
-/// the conversation has a name while it is still being had rather than only
-/// after the digest; the category is (re)told each message so it keeps up.
+/// Give the live conversation a short working title from the words just sent.
+/// Asked for only while it has none, so it has a name while it is still being
+/// had rather than only after the digest. Conversations are not categorised
+/// here or anywhere else on their own: a category is the person's to give.
 ///
 /// Never fatal: a model that is busy, refuses a structured answer, or is absent
-/// must not fail the message that prompted it. `do_title` is false on later
-/// messages, which only refresh the category.
-async fn annotate_live(
-    state: &AppState,
-    app: &tauri::AppHandle,
-    do_title: bool,
-) -> Option<SessionAnnotation> {
+/// must not fail the message that prompted it.
+async fn annotate_live(state: &AppState, app: &tauri::AppHandle) -> Option<String> {
     let (provider, model, text) = {
         let active = state.active.lock().await;
         let a = active.as_ref()?;
@@ -1032,31 +1023,11 @@ async fn annotate_live(
         (a.provider.clone(), a.model.clone(), text)
     };
 
-    // The categories already in use in this folder, plus the defaults. The
-    // model may only choose from these: a category is the person's to give, and
-    // the app never coins a new one.
-    let folder = *state.current_folder.lock().await;
-    let (allowed, custom) = {
-        let store = state.store.lock().await;
-        (guessable_categories(&store, Some(folder)), store.category_meta().unwrap_or_default())
-    };
-    let menu = category_menu(&allowed, &custom);
-
-    // The kind first, because it is the easy, broad question; the category is
-    // then one of that kind's few. Left to itself the model names the subject
-    // ("health", "politics") instead of what the person is doing.
-    let instruction = format!(
-        "Give this message from the person a short name for the \
+    let instruction = "Give this message from the person a short name for the \
          conversation it starts. Return JSON only, nothing else, on one line: \
-         {{\"title\":\"...\",\"kind\":\"...\",\"category\":\"...\"}}. title: a working name for the \
-         conversation, 2-5 words, title case, no punctuation, naming the subject. \
-         kind: ONE of the kinds below — what the person is DOING in this conversation. \
-         category: ONE category listed under that kind, exactly as written. \
-         Both name the activity, never the topic: a talk about a doctor visit is personal, \
-         explaining how insulin works is study, designing a game to make is project, \
-         arguing about an election is opinion. If no category under the kind fits, give \
-         only the kind. Never invent a category.\n{menu}"
-    );
+         {\"title\":\"...\"}. title: a working name for the conversation, 2-5 words, \
+         title case, no punctuation, naming the subject."
+        .to_string();
 
     let req = ChatRequest {
         model: model.clone(),
@@ -1067,55 +1038,21 @@ async fn annotate_live(
     let Ok(reply) = provider.chat_stream(&req, &|_kind, _text| {}).await else {
         return None;
     };
-    let parsed = parse_annotation(&reply);
-    if parsed.title.is_none() && parsed.category.is_none() && parsed.kind.is_none() {
-        return None;
-    }
-    // Only the first message may name the conversation; later ones just refresh
-    // the category, so a name already settled is not overwritten mid-thought.
-    // A category is only filled in while there is none: once the person (or an
-    // earlier guess) has filed it, that stands.
-    let has_category = {
-        let session = state.session.lock().await;
-        session.as_ref().and_then(|s| s.category.as_deref()).map_or(true, str::is_empty)
-    };
-    let parsed = SessionAnnotation {
-        title: if do_title { parsed.title } else { None },
-        category: if has_category {
-            resolve_category(parsed.kind, parsed.category, &allowed, &custom)
-        } else {
-            None
-        },
-        kind: None,
-    };
-
-    {
-        let mut session = state.session.lock().await;
-        if let Some(s) = session.as_mut() {
-            if parsed.title.is_some() {
-                s.title = parsed.title.clone();
-            }
-            if parsed.category.is_some() {
-                s.category = parsed.category.clone();
-            }
-        }
+    let title = parse_title(&reply)?;
+    if let Some(s) = state.session.lock().await.as_mut() {
+        s.title = Some(title.clone());
     }
 
-    let _ = app.emit("session:annotation", parsed.clone());
-    Some(parsed)
+    let _ = app.emit("session:annotation", SessionAnnotation { title: Some(title.clone()) });
+    Some(title)
 }
 
-/// Pull `title` and `category` out of a model reply that may wrap them in prose
-/// or backticks. Tolerant by design: this is a nicety, not a contract.
-fn parse_annotation(reply: &str) -> SessionAnnotation {
-    let title = json_field(reply, "title")
+/// Pull `title` out of a model reply that may wrap it in prose or backticks.
+/// Tolerant by design: this is a nicety, not a contract.
+fn parse_title(reply: &str) -> Option<String> {
+    json_field(reply, "title")
         .map(|t| crate::extract::prompt::clean_title(&t))
-        .filter(|t| !t.is_empty());
-    SessionAnnotation {
-        title,
-        category: json_field(reply, "category"),
-        kind: json_field(reply, "kind"),
-    }
+        .filter(|t| !t.is_empty())
 }
 
 /// One string field out of a model reply that may wrap its JSON in prose or
@@ -1166,10 +1103,10 @@ fn sanitize_category(raw: String, allowed: &[String]) -> Option<String> {
     Some(w)
 }
 
-/// The categories the app's own guesses may choose from in a folder: the
-/// defaults, then those already in use. A retired default a person kept by
-/// hand stays theirs but is not guessed, unless they gave it a kind. A default
-/// the person hid is never guessed.
+/// The categories a folder's talks may be sorted by, as the model is shown them
+/// when the person adds one: the defaults, then those already in use. A retired
+/// default a person kept by hand stays theirs but is left out, unless they gave
+/// it a kind. A default the person hid is never offered.
 fn guessable_categories(store: &Store, folder: Option<i64>) -> Vec<String> {
     let custom = store.category_meta().unwrap_or_default();
     let hidden = store.hidden_categories().unwrap_or_default();
@@ -1229,73 +1166,6 @@ fn category_menu(allowed: &[String], custom: &[CategoryMeta]) -> String {
         }
     }
     out
-}
-
-/// The category a live guess settles on, from the kind and category the model
-/// named. A category under the named kind stands; one under another kind, or
-/// none, falls back to the kind's first category — the kind is the easier
-/// question, so it is the one trusted. With no usable kind, the category stands
-/// on its own.
-fn resolve_category(
-    kind: Option<String>,
-    category: Option<String>,
-    allowed: &[String],
-    custom: &[CategoryMeta],
-) -> Option<String> {
-    let category = category.and_then(|c| sanitize_category(c, allowed));
-    let Some(kind) = kind
-        .map(|k| k.trim().to_lowercase())
-        .filter(|k| crate::store::CATEGORY_KINDS.iter().any(|(name, _)| name == k))
-    else {
-        return category;
-    };
-    match category {
-        Some(c) if kind_of(&c, custom).map_or(true, |k| k == kind) => Some(c),
-        _ => allowed.iter().find(|c| kind_of(c, custom) == Some(kind.as_str())).cloned(),
-    }
-}
-
-/// The category a digest files a conversation under: the one its ideas' tags
-/// name most often, among the categories the person could have given.
-///
-/// The tags are collapsed to categories *before* they are counted. Counting
-/// the raw tags and reading only the top one meant a conversation whose ideas
-/// named "politics" among more common subjects stayed uncategorised even
-/// though a category was right there. A tie settles by name, so re-reading a
-/// conversation files the same category as the read before it.
-fn best_category<'a>(tags: impl Iterator<Item = &'a str>, allowed: &[String]) -> Option<String> {
-    let mut counts: std::collections::HashMap<String, usize> = Default::default();
-    for tag in tags {
-        if let Some(category) = sanitize_category(tag.trim().to_string(), allowed) {
-            *counts.entry(category).or_default() += 1;
-        }
-    }
-    let mut ranked: Vec<(String, usize)> = counts.into_iter().collect();
-    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    ranked.into_iter().next().map(|(category, _)| category)
-}
-
-/// File a category on read conversations an older digest left bare, from the
-/// tags their ideas already carry — the same choice a re-read would make now,
-/// without the re-read. Never over a category the person chose or cleared.
-fn file_missing_categories(store: &mut Store) {
-    let bare = match store.uncategorised_read_sessions() {
-        Ok(b) => b,
-        Err(e) => {
-            tracing::warn!(error = %e, "could not list uncategorised conversations");
-            return;
-        }
-    };
-    let mut allowed_in: std::collections::HashMap<Option<i64>, Vec<String>> = Default::default();
-    for (id, folder, tags) in bare {
-        let allowed =
-            allowed_in.entry(folder).or_insert_with(|| guessable_categories(store, folder));
-        if let Some(category) = best_category(tags.iter().map(String::as_str), allowed) {
-            if let Err(e) = store.file_session_category(id, &category) {
-                tracing::warn!(error = %e, "could not file the conversation's category");
-            }
-        }
-    }
 }
 
 /// One line per reply in the log, naming where the time went.
@@ -1463,7 +1333,7 @@ pub async fn answer_turn(
             "outcome": "ok",
         }),
     );
-    Ok(SentReply { reply, timing, reasoning_on: false, title: None, category: None })
+    Ok(SentReply { reply, timing, reasoning_on: false, title: None })
 }
 
 /// The window's branches of the live conversation. With `messages`, the
@@ -1596,6 +1466,7 @@ async fn persist_live(state: &AppState, pending: Option<&str>) {
         messages,
         pending: pending.map(str::to_string),
         forks: state.forks.lock().await.clone(),
+        home: *state.chat_home.lock().await,
     };
     // The two writes fsync, which would otherwise block the async runtime
     // (and the chat stream) while the disk flushes. Awaited, so the existing
@@ -1656,8 +1527,19 @@ pub async fn recover_live(state: &AppState) {
                 )
                 .inspect(|id| {
                     let _ = store.set_session_folder(*id, live.folder);
+                    if let Some(note) = live.home {
+                        if let Err(e) = store.link_session_notes(*id, &[note]) {
+                            tracing::warn!(error = %e, "could not file it under its note");
+                        }
+                    }
                 }),
         }
+        // Nobody asked for a page, so the one made here is not listed.
+        .inspect(|id| {
+            if let Err(e) = store.file_session_page(*id, false, Some(&notes_dir(state))) {
+                tracing::warn!(error = %e, "recovered, but without a page");
+            }
+        })
     };
     match filed {
         Ok(id) => {
@@ -1725,11 +1607,9 @@ pub async fn continue_session(
     state: State<'_, AppState>,
     session_id: i64,
 ) -> Result<usize, String> {
-    if let Some(a) = end_session_inner(&state, EndReason::Done).await? {
-        let _ = app.emit("session:archived", a);
-        if let Err(e) = sync_notes(&app, &state).await {
-            tracing::warn!(error = %e, "could not make a note of the conversation just filed");
-        }
+    if let Some(a) = end_session_inner(&state, EndReason::Done, false).await? {
+        announce_archived(&app, &a);
+        notes_after_filing(&app, &state).await;
     }
 
     let (turns, spans) = {
@@ -1771,8 +1651,10 @@ pub async fn continue_session(
     let n = turns.len();
     *state.conversation.lock().await = Some(convo);
     *state.continuing.lock().await = Some(session_id);
-    // A different conversation: what was attached to the last one stays there.
+    // A different conversation: what was attached to the last one stays there,
+    // and this one keeps the links it was filed with rather than taking a home.
     state.chat_notes.lock().await.clear();
+    *state.chat_home.lock().await = None;
     // Its modes come back with it, so filing it again keeps them.
     let used = state.store.lock().await.session_modes(session_id).unwrap_or_default();
     *state.chat_modes.lock().await = used.into_iter().collect();
@@ -1795,12 +1677,17 @@ pub struct Archived {
 
 /// Finish the current session: archive it, then clear the stream.
 ///
+/// Filing makes the conversation's page as well. `keep_page` is the person
+/// asking for it (Make note): otherwise a page made here is hidden from the
+/// rail's list, where the conversation stands for itself.
+///
 /// Archiving comes first and the stream is only cleared if it succeeded. Losing
 /// someone's thinking to a failed write would be the worst bug this app could
 /// have, and "it looked like it saved" is exactly how that happens.
 pub async fn end_session_inner(
     state: &AppState,
     reason: EndReason,
+    keep_page: bool,
 ) -> Result<Option<Archived>, String> {
     let (rendered, model) = {
         let guard = state.conversation.lock().await;
@@ -1811,6 +1698,7 @@ pub async fn end_session_inner(
             if reason == EndReason::Done {
                 state.chat_notes.lock().await.clear();
                 state.chat_modes.lock().await.clear();
+                *state.chat_home.lock().await = None;
             }
             return Ok(None);
         }
@@ -1848,17 +1736,25 @@ pub async fn end_session_inner(
         .collect()
     };
 
-    let session_id = match resumed {
-        Some(id) => {
-            let mut store = state.store.lock().await;
-            store
-                .extend_session(id, &rendered, &model, Some(&state.md_dir))
-                .map_err(|e| e.to_string())?;
-            id
-        }
-        None => {
-            let mut store = state.store.lock().await;
-            store
+    // Read before the store is taken: `send_message` locks the session first and
+    // the store second.
+    let title = state.session.lock().await.as_ref().and_then(|s| s.title.clone());
+    let folder = *state.current_folder.lock().await;
+    let home = *state.chat_home.lock().await;
+
+    // One hold of the store from the row to its page: a `sync_session_notes`
+    // from the window arriving in between would make the page itself, and list
+    // it.
+    let session_id = {
+        let mut store = state.store.lock().await;
+        let session_id = match resumed {
+            Some(id) => {
+                store
+                    .extend_session(id, &rendered, &model, Some(&state.md_dir))
+                    .map_err(|e| e.to_string())?;
+                id
+            }
+            None => store
                 .archive_session_with(
                     &rendered,
                     &model,
@@ -1866,8 +1762,34 @@ pub async fn end_session_inner(
                     Some(&state.md_dir),
                     &ai_profile,
                 )
-                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?,
+        };
+
+        // A conversation's working name goes with it to disk, so the rail shows
+        // it before the digest has run. No category: the empty one keeps
+        // whatever the stored row already has.
+        if let Some(title) = title.as_deref() {
+            if let Err(e) = store.set_session_annotation(session_id, title, "") {
+                tracing::error!(error = %e, "could not save the live annotation");
+            }
         }
+
+        if resumed.is_none() {
+            let _ = store.set_session_folder(session_id, folder);
+            // Under its home note, and no other: what was merely attached to the
+            // chat is not linked. Only the pair of ids, never anything the page
+            // says. A home that has since gone is skipped.
+            if let Some(note) = home {
+                if let Err(e) = store.link_session_notes(session_id, &[note]) {
+                    tracing::warn!(error = %e, "could not file the conversation under its note");
+                }
+            }
+        }
+
+        if let Err(e) = store.file_session_page(session_id, keep_page, Some(&notes_dir(state))) {
+            tracing::warn!(error = %e, "could not make a note of the conversation");
+        }
+        session_id
     };
 
     // The live conversation's own identifier and clock, read before the state
@@ -1886,41 +1808,12 @@ pub async fn end_session_inner(
         tracing::error!(error = %e, "could not record where the branches were filed");
     }
 
-    // The notes the chat was grounded in, kept as links so the notebook can say
-    // which conversations were had about a page. Never their text.
-    let about = state.chat_notes.lock().await.clone();
-    if !about.is_empty() {
-        if let Err(e) = state.store.lock().await.link_session_notes(session_id, &about) {
-            tracing::warn!(error = %e, "could not record which notes this conversation was about");
-        }
-    }
-
     // The modes it used. A filed conversation always has turns, so chat is
     // always one of them.
     let mut modes: Vec<String> = state.chat_modes.lock().await.iter().cloned().collect();
     modes.push("chat".to_string());
     if let Err(e) = state.store.lock().await.write_session_modes(session_id, &modes) {
         tracing::warn!(error = %e, "could not record which modes this conversation used");
-    }
-
-    // A conversation's working name and category go with it to disk, so the
-    // rail shows them before the digest has run.
-    if let Some(s) = state.session.lock().await.as_ref() {
-        if s.title.is_some() || s.category.is_some() {
-            if let Err(e) = state.store.lock().await.set_session_annotation(
-                session_id,
-                s.title.as_deref().unwrap_or(""),
-                s.category.as_deref().unwrap_or(""),
-            ) {
-                tracing::error!(error = %e, "could not save the live annotation");
-            }
-        }
-    }
-
-    if resumed.is_none() {
-        let folder = *state.current_folder.lock().await;
-        let mut store = state.store.lock().await;
-        let _ = store.set_session_folder(session_id, folder);
     }
 
     let turn_count = rendered.spans.len();
@@ -1934,9 +1827,11 @@ pub async fn end_session_inner(
     // Only now is it safe to let go of the conversation.
     *state.conversation.lock().await = Some(Conversation::new(&model));
     state.forks.lock().await.clear();
-    // The next conversation starts with nothing attached and no mode used.
+    // The next conversation starts with nothing attached, no mode used and no
+    // home yet.
     state.chat_notes.lock().await.clear();
     state.chat_modes.lock().await.clear();
+    *state.chat_home.lock().await = None;
     *state.session.lock().await = None;
 
     Ok(Some(Archived { session_id, reason, turn_count }))
@@ -1947,19 +1842,30 @@ pub async fn end_session(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     reason: EndReason,
+    keep_page: Option<bool>,
 ) -> Result<Option<Archived>, String> {
-    let out = end_session_inner(&state, reason).await?;
+    let out = end_session_inner(&state, reason, keep_page.unwrap_or(false)).await?;
     if let Some(a) = &out {
         announce_archived(&app, a);
-        // Filed means it is a page in the notebook too.
-        if let Err(e) = sync_notes(&app, &state).await {
-            tracing::warn!(error = %e, "could not make a note of the conversation just filed");
-        }
+        notes_after_filing(&app, &state).await;
     }
     Ok(out)
 }
 
 impl AppState {
+    /// Take `note_id`, the note open in the editor, as the conversation's home
+    /// if the message about to be sent is its first. One already going keeps the
+    /// home it has, and a filed one picked back up keeps its links.
+    async fn record_home(&self, note_id: Option<i64>) {
+        if self.continuing.lock().await.is_some() {
+            return;
+        }
+        let first = self.conversation.lock().await.as_ref().map_or(true, Conversation::is_empty);
+        if first {
+            *self.chat_home.lock().await = note_id;
+        }
+    }
+
     /// Note that the conversation being had used a mode of the chat. Only `ask`
     /// and `edit` are taken: chat is implied by there being turns at all.
     async fn note_chat_mode(&self, mode: &str) -> Result<(), String> {
@@ -1973,10 +1879,11 @@ impl AppState {
     }
 }
 
-/// The window sends this when a question is put to the notes (`ask`) or an
-/// instruction is given for the open note (`edit`). Neither is a turn, so this
-/// is the only way the conversation learns it happened; it is kept as a label
-/// when the conversation is filed.
+/// The window sends this when a message is sent in Ask, with the open note
+/// along (`ask`), or an instruction is given for the open note (`edit`, which is
+/// not a turn). The transcript does not say which mode it was, so this is the
+/// only way the conversation learns it; it is kept when the conversation is
+/// filed.
 #[tauri::command]
 pub async fn record_chat_mode(state: State<'_, AppState>, mode: String) -> Result<(), String> {
     state.note_chat_mode(&mode).await
@@ -2022,14 +1929,14 @@ mod chat_modes_tests {
         say_something(&state).await;
         state.note_chat_mode("edit").await.unwrap();
 
-        let filed = end_session_inner(&state, EndReason::Done).await.unwrap().unwrap();
+        let filed = end_session_inner(&state, EndReason::Done, false).await.unwrap().unwrap();
 
         let used = state.store.lock().await.session_modes(filed.session_id).unwrap();
         assert_eq!(used, vec!["edit", "chat"]);
         assert!(state.chat_modes.lock().await.is_empty(), "the next conversation used none");
 
         say_something(&state).await;
-        let next = end_session_inner(&state, EndReason::Done).await.unwrap().unwrap();
+        let next = end_session_inner(&state, EndReason::Done, false).await.unwrap().unwrap();
         let used = state.store.lock().await.session_modes(next.session_id).unwrap();
         assert_eq!(used, vec!["chat"]);
         let listed = state.store.lock().await.list_sessions(10, None).unwrap();
@@ -2047,10 +1954,10 @@ mod chat_modes_tests {
         *state.conversation.lock().await = Some(Conversation::new("m"));
         state.note_chat_mode("ask").await.unwrap();
 
-        assert!(end_session_inner(&state, EndReason::Idle).await.unwrap().is_none());
+        assert!(end_session_inner(&state, EndReason::Idle, false).await.unwrap().is_none());
         assert_eq!(state.chat_modes.lock().await.len(), 1, "an idle tick is not starting over");
 
-        assert!(end_session_inner(&state, EndReason::Done).await.unwrap().is_none());
+        assert!(end_session_inner(&state, EndReason::Done, false).await.unwrap().is_none());
         assert!(state.chat_modes.lock().await.is_empty());
         drop(state);
         let _ = std::fs::remove_dir_all(dir);
@@ -2374,25 +2281,6 @@ pub async fn extract_session_inner(
                 let subtags = normalize_subtags(&extraction.subtags);
                 if let Err(e) = state.store.lock().await.set_session_subtags(session_id, &subtags) {
                     tracing::warn!(error = %e, "could not save subtags");
-                }
-            }
-
-            // The digest may file the conversation under the category its ideas
-            // most often carry — but only one the person could have given: a
-            // default, or one this folder already wears. Never a new category,
-            // and never over a category the person chose by hand.
-            if !partial {
-                let allowed = guessable_categories(&*state.store.lock().await, folder);
-                // The categories the ideas carry, not the tags themselves: an
-                // idea's tag is its subject, and only some subjects collapse to
-                // a category the person could have given. See `best_category`.
-                let tags = extraction.ideas.iter().map(|i| i.raw.tag.as_str());
-                if let Some(category) = best_category(tags, &allowed) {
-                    if let Err(e) =
-                        state.store.lock().await.file_session_category(session_id, &category)
-                    {
-                        tracing::warn!(error = %e, "could not file the conversation's category");
-                    }
                 }
             }
 
@@ -5612,8 +5500,8 @@ pub async fn rename_tag(
 }
 
 /// Give a conversation its category by hand, from the rail's picker. A category
-/// is one word, and once given it is locked: the app's own guesses never move it
-/// again. An empty string clears it.
+/// is one word, and once given it is locked as the person's own. An empty string
+/// clears it.
 #[tauri::command]
 pub async fn set_session_category(
     state: State<'_, AppState>,
@@ -5683,7 +5571,7 @@ pub async fn reset_default_categories(state: State<'_, AppState>) -> Result<(), 
 }
 
 /// Say which kind a category the person added sits under, and what it holds,
-/// so the app's guesses can choose it as well as a default.
+/// as a default has.
 #[tauri::command]
 pub async fn set_category_meta(
     state: State<'_, AppState>,
@@ -7498,6 +7386,50 @@ pub async fn sync_notes(app: &tauri::AppHandle, state: &AppState) -> Result<usiz
     Ok(made)
 }
 
+/// Tell the window about a conversation just filed. Its page was made as it was
+/// filed, so the sync here only catches anything else still without one, and the
+/// window is told whether or not it made any.
+pub async fn notes_after_filing(app: &tauri::AppHandle, state: &AppState) {
+    if let Err(e) = sync_notes(app, state).await {
+        tracing::warn!(error = %e, "could not make notes of the filed conversations");
+    }
+    let _ = app.emit("notes:changed", ());
+}
+
+/// Move a conversation under `note_id`, or out from under every note when there
+/// is none: what dragging it in the rail does.
+#[tauri::command]
+pub async fn file_conversation(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    session_id: i64,
+    note_id: Option<i64>,
+) -> Result<(), String> {
+    state.store.lock().await.file_conversation(session_id, note_id).map_err(|e| e.to_string())?;
+    let _ = app.emit("notes:changed", ());
+    Ok(())
+}
+
+/// List the page made of a conversation, making it first if there is none, and
+/// say which note it is so the window can open it.
+#[tauri::command]
+pub async fn show_conversation_page(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    session_id: i64,
+) -> Result<i64, String> {
+    let dir = notes_dir(&state);
+    let note = state
+        .store
+        .lock()
+        .await
+        .file_session_page(session_id, true, Some(&dir))
+        .map_err(|e| e.to_string())?
+        .ok_or("That conversation has nothing to make a note of.")?;
+    let _ = app.emit("notes:changed", ());
+    Ok(note)
+}
+
 /// One request to whichever model is loaded, with nothing else around it: not
 /// the chat, not the digest, and nothing said here is kept. `reasoning` is the
 /// setting's unless the caller wants it off.
@@ -8392,23 +8324,22 @@ mod annotation_tests {
 
     #[test]
     fn a_clean_json_is_read() {
-        let a = parse_annotation("{\"title\":\"Debt Binds the Future\",\"category\":\"money\"}");
-        assert_eq!(a.title.as_deref(), Some("Debt Binds the Future"));
-        assert_eq!(a.category.as_deref(), Some("money"));
+        let title = parse_title("{\"title\":\"Debt Binds the Future\"}");
+        assert_eq!(title.as_deref(), Some("Debt Binds the Future"));
     }
 
     #[test]
     fn fenced_or_chatty_replies_are_tolerated() {
-        let a = parse_annotation("Here you go:\n```json\n{\"title\": \"Debt Binds the Future\", \"category\": \"money\"}\n```\nLet me know.");
-        assert_eq!(a.title.as_deref(), Some("Debt Binds the Future"));
-        assert_eq!(a.category.as_deref(), Some("money"));
+        let title = parse_title(
+            "Here you go:\n```json\n{\"title\": \"Debt Binds the Future\"}\n```\nLet me know.",
+        );
+        assert_eq!(title.as_deref(), Some("Debt Binds the Future"));
     }
 
     #[test]
     fn an_empty_or_missing_field_is_none() {
-        let a = parse_annotation("{\"category\":\"\"}");
-        assert_eq!(a.title, None);
-        assert_eq!(a.category, None);
+        assert_eq!(parse_title("{\"title\":\"\"}"), None);
+        assert_eq!(parse_title("{}"), None);
     }
 
     fn allowed() -> Vec<String> {
@@ -8425,8 +8356,8 @@ mod annotation_tests {
         assert!(guessable_categories(&store, None).contains(&"dream".to_string()));
     }
 
-    /// A category the app's own guess proposes is only ever one the person
-    /// could have given: a default, or one already in use. Never an invention.
+    /// A category a model names is only ever one the person could have given: a
+    /// default, or one already in use. Never an invention.
     #[test]
     fn a_drifted_category_is_refused() {
         let known = allowed();
@@ -8455,51 +8386,8 @@ mod annotation_tests {
         );
     }
 
-    /// The digest counts categories, not subjects: a conversation whose ideas
-    /// mostly name subjects still gets the category one of their tags names,
-    /// rather than being left undotted because its most common tag was not a
-    /// category.
-    #[test]
-    fn the_most_carried_category_wins_over_a_more_common_subject() {
-        let known = allowed();
-        assert_eq!(
-            best_category(["taxes", "opinion", "opinion"].into_iter(), &known),
-            Some("opinion".to_string())
-        );
-        assert_eq!(
-            best_category(["taxes", "taxes", "taxes", "opinion"].into_iter(), &known),
-            Some("opinion".to_string()),
-            "the category is chosen even when a subject is said more often"
-        );
-    }
-
-    /// The kind is the easier question, so it is trusted over the category: a
-    /// category from another kind, or none, falls back to the kind's first.
-    #[test]
-    fn the_kind_settles_the_category() {
-        let known = allowed();
-        let r = |k: Option<&str>, c: Option<&str>| {
-            resolve_category(k.map(Into::into), c.map(Into::into), &known, &[])
-        };
-        assert_eq!(r(Some("create"), Some("dream")), Some("dream".into()));
-        assert_eq!(
-            r(Some("Life"), Some("project")),
-            Some("personal".into()),
-            "wrong kind's category"
-        );
-        assert_eq!(r(Some("think"), None), Some("philosophy".into()), "kind alone");
-        assert_eq!(r(Some("think"), Some("money")), Some("philosophy".into()), "invented category");
-        assert_eq!(
-            r(Some("vibes"), Some("study")),
-            Some("study".into()),
-            "bad kind, good category"
-        );
-        assert_eq!(r(None, Some("money")), None);
-        assert_eq!(r(Some("vibes"), None), None);
-    }
-
-    /// A category the person added is chosen under the kind they gave it, and
-    /// shown to the model there with its hint.
+    /// A category the person added is shown to the model under the kind they
+    /// gave it, with its hint.
     #[test]
     fn a_custom_category_sits_under_its_kind() {
         let mut known = allowed();
@@ -8509,10 +8397,6 @@ mod annotation_tests {
             kind: "life".into(),
             hint: "a daily log".into(),
         }];
-        assert_eq!(
-            resolve_category(Some("life".into()), Some("journal".into()), &known, &custom),
-            Some("journal".into())
-        );
         let menu = category_menu(&known, &custom);
         let life = menu.find("life:").unwrap();
         assert!(menu[life..].contains("journal — a daily log"));
@@ -8533,19 +8417,6 @@ mod annotation_tests {
         assert_eq!(s.close.as_deref(), Some("personal"));
         let s = parse_category_suggestion("{\"kind\":\"vibes\",\"close\":\"nope\"}", "x", &known);
         assert_eq!(s, CategorySuggestion::default());
-    }
-
-    /// A conversation with nothing a person could have categorised is left
-    /// alone, and a tie between two real categories settles the same way every
-    /// read.
-    #[test]
-    fn no_category_is_invented_and_ties_are_stable() {
-        let known = allowed();
-        assert_eq!(best_category(["taxes", "weather"].into_iter(), &known), None);
-        assert_eq!(best_category([].into_iter(), &known), None);
-        let first = best_category(["study", "work"].into_iter(), &known);
-        let again = best_category(["work", "study"].into_iter(), &known);
-        assert_eq!(first, again, "a re-read files the same category");
     }
 }
 
@@ -8664,7 +8535,7 @@ mod chat_notes_tests {
         }
         state.attach_chat_notes(vec![a]).await.unwrap();
 
-        let filed = end_session_inner(&state, EndReason::Done).await.unwrap();
+        let filed = end_session_inner(&state, EndReason::Done, false).await.unwrap();
 
         assert!(filed.is_some(), "the conversation was filed");
         assert!(attached(&state).await.is_empty(), "and the next one starts bare");
@@ -8672,36 +8543,131 @@ mod chat_notes_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A conversation with one exchange, whose first message was sent with
+    /// `open` in the editor.
+    async fn talk(state: &AppState, open: Option<i64>) {
+        *state.conversation.lock().await = Some(Conversation::new("m"));
+        state.record_home(open).await;
+        let mut guard = state.conversation.lock().await;
+        let convo = guard.as_mut().unwrap();
+        convo.push_user("what are these about?");
+        convo.push_assistant("Authority, I think.");
+    }
+
+    async fn links(state: &AppState) -> Vec<(i64, i64)> {
+        let rows = state.store.lock().await.note_conversations().unwrap();
+        rows.iter().map(|c| (c.note_id, c.session_id)).collect()
+    }
+
+    async fn page_of(state: &AppState, session_id: i64) -> crate::store::NoteSummary {
+        let mut store = state.store.lock().await;
+        let id = store.file_session_page(session_id, false, None).unwrap().unwrap();
+        store.note_summary(id).unwrap()
+    }
+
     #[tokio::test]
-    async fn filing_records_which_notes_it_was_about_and_none_of_what_they_said() {
+    async fn filing_links_the_home_note_alone_and_none_of_what_it_said() {
         let (state, dir) = state("linked");
-        let a = note(&state, "Kings", "<p>A king.</p>").await;
-        {
-            let mut convo = Conversation::new("m");
-            convo.push_user("what are these about?");
-            convo.push_assistant("Authority, I think.");
-            *state.conversation.lock().await = Some(convo);
-        }
-        state.attach_chat_notes(vec![a]).await.unwrap();
+        let home = note(&state, "Kings", "<p>A king.</p>").await;
+        let attached_too = note(&state, "Bread", "<p>Bread.</p>").await;
+        talk(&state, Some(home)).await;
+        state.attach_chat_notes(vec![attached_too]).await.unwrap();
+        // A later message is not the first: the home does not move with the editor.
+        state.record_home(Some(attached_too)).await;
 
-        let filed = end_session_inner(&state, EndReason::Done).await.unwrap().unwrap();
+        let filed =
+            end_session_inner(&state, EndReason::Done, false).await.unwrap().unwrap().session_id;
 
+        assert_eq!(links(&state).await, vec![(home, filed)]);
         let about = state.store.lock().await.note_conversations().unwrap();
-        assert_eq!(about.len(), 1);
-        assert_eq!(
-            (about[0].note_id, about[0].session_id, about[0].turns),
-            (a, filed.session_id, 2)
-        );
         assert!(!serde_json::to_string(&about).unwrap().contains("A king"), "a link, not the page");
 
-        // The next conversation starts bare, so filing it links nothing.
-        {
-            let mut convo = Conversation::new("m");
-            convo.push_user("and now something else");
-            *state.conversation.lock().await = Some(convo);
-        }
-        end_session_inner(&state, EndReason::Done).await.unwrap().unwrap();
-        assert_eq!(state.store.lock().await.note_conversations().unwrap().len(), 1);
+        // The next conversation takes its own home, here none.
+        talk(&state, None).await;
+        end_session_inner(&state, EndReason::Done, false).await.unwrap().unwrap();
+        assert_eq!(links(&state).await, vec![(home, filed)]);
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_home_note_that_is_gone_is_skipped() {
+        let (state, dir) = state("gone");
+        let home = note(&state, "Kings", "<p>A king.</p>").await;
+        talk(&state, Some(home)).await;
+        state.store.lock().await.trash_note(home, None).unwrap();
+
+        let filed = end_session_inner(&state, EndReason::Done, false).await.unwrap();
+
+        assert!(filed.is_some());
+        assert!(links(&state).await.is_empty());
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn the_page_is_hidden_unless_it_was_asked_for() {
+        let (state, dir) = state("pages");
+        let filed = |keep| {
+            let state = &state;
+            async move {
+                talk(state, None).await;
+                end_session_inner(state, EndReason::Done, keep).await.unwrap().unwrap().session_id
+            }
+        };
+        let quiet = filed(false).await;
+        let kept = filed(true).await;
+        talk(&state, None).await;
+        let idle =
+            end_session_inner(&state, EndReason::Idle, false).await.unwrap().unwrap().session_id;
+
+        assert!(page_of(&state, quiet).await.hidden);
+        assert!(!page_of(&state, kept).await.hidden);
+        assert!(page_of(&state, idle).await.hidden);
+        assert_eq!(state.store.lock().await.sync_session_notes(None).unwrap(), 0);
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_continued_conversation_keeps_its_links_and_its_listed_page() {
+        let (state, dir) = state("continued");
+        let home = note(&state, "Kings", "<p>A king.</p>").await;
+        let other = note(&state, "Bread", "<p>Bread.</p>").await;
+        talk(&state, Some(home)).await;
+        let first =
+            end_session_inner(&state, EndReason::Done, true).await.unwrap().unwrap().session_id;
+
+        // Picked back up with another note in the editor.
+        let mut convo = Conversation::new("m");
+        convo.push_user("what are these about?");
+        convo.push_assistant("Authority, I think.");
+        *state.conversation.lock().await = Some(convo);
+        *state.continuing.lock().await = Some(first);
+        state.record_home(Some(other)).await;
+        state.conversation.lock().await.as_mut().unwrap().push_user("and one thing more");
+        let again =
+            end_session_inner(&state, EndReason::Done, false).await.unwrap().unwrap().session_id;
+
+        assert_eq!(again, first);
+        assert_eq!(links(&state).await, vec![(home, first)]);
+        assert!(!page_of(&state, first).await.hidden, "a listed page is not taken away");
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_recovered_conversation_goes_under_its_home_with_its_page_hidden() {
+        let (state, dir) = state("recovered");
+        let home = note(&state, "Kings", "<p>A king.</p>").await;
+        talk(&state, Some(home)).await;
+        persist_live(&state, None).await;
+
+        recover_live(&state).await;
+
+        let filed = state.recovered.lock().await.unwrap();
+        assert_eq!(links(&state).await, vec![(home, filed)]);
+        assert!(page_of(&state, filed).await.hidden);
         drop(state);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -8713,10 +8679,10 @@ mod chat_notes_tests {
         *state.conversation.lock().await = Some(Conversation::new("m"));
         state.attach_chat_notes(vec![a]).await.unwrap();
 
-        assert!(end_session_inner(&state, EndReason::Idle).await.unwrap().is_none());
+        assert!(end_session_inner(&state, EndReason::Idle, false).await.unwrap().is_none());
         assert_eq!(attached(&state).await, vec![a], "an idle tick is not the person starting over");
 
-        assert!(end_session_inner(&state, EndReason::Done).await.unwrap().is_none());
+        assert!(end_session_inner(&state, EndReason::Done, false).await.unwrap().is_none());
         assert!(attached(&state).await.is_empty());
         drop(state);
         let _ = std::fs::remove_dir_all(dir);

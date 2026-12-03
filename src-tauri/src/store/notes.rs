@@ -58,6 +58,10 @@ pub struct NoteSummary {
     /// their own words, no label), `none`, `slightly`, `partly`, `mostly` or
     /// `mapped` (`notes::mapping::map_state`).
     pub map_state: String,
+    /// A conversation's page that has not been asked for: the rail's list leaves
+    /// it out and shows the conversation instead (see `notes.hidden` in the
+    /// schema).
+    pub hidden: bool,
 }
 
 /// What a paragraph said before the model rewrote it (see `note_versions` in
@@ -123,7 +127,7 @@ const GET_NOTE: &str = "SELECT id, folder_id, title, body, source_session_id, qu
                         FROM notes WHERE id = ?1";
 
 const SUMMARY_COLUMNS: &str = "id, folder_id, title, body, source_session_id, quality, archived,
-                               updated_at, quality_why";
+                               updated_at, quality_why, hidden";
 
 fn note_from_row(r: &Row) -> rusqlite::Result<Note> {
     Ok(Note {
@@ -169,6 +173,7 @@ fn summary_from_row(r: &Row, mapped: &MapIndex) -> rusqlite::Result<NoteSummary>
         archived: r.get::<_, i64>(6)? != 0,
         updated_at: r.get(7)?,
         map_state,
+        hidden: r.get::<_, i64>(9)? != 0,
     })
 }
 
@@ -380,7 +385,7 @@ impl Store {
         Ok(note)
     }
 
-    fn note_summary(&self, id: i64) -> Result<NoteSummary> {
+    pub(crate) fn note_summary(&self, id: i64) -> Result<NoteSummary> {
         self.note_summary_opt(id)?.ok_or_else(|| missing(id))
     }
 
@@ -557,9 +562,12 @@ impl Store {
             // One transaction, so that a paragraph's new stage and the page that
             // holds it are written together or not at all.
             let tx = self.conn.transaction()?;
+            // A page somebody changes is one they care about, so a hidden one
+            // is listed from now on.
             tx.execute(
                 "UPDATE notes SET title = ?2, body = ?3, updated_at = ?4, title_auto = ?5,
-                                  titled_hash = CASE WHEN ?6 THEN NULL ELSE titled_hash END
+                                  titled_hash = CASE WHEN ?6 THEN NULL ELSE titled_hash END,
+                                  hidden = 0
                  WHERE id = ?1",
                 params![id, title, body, Utc::now().to_rfc3339(), auto, cleared],
             )?;
@@ -585,6 +593,9 @@ impl Store {
     /// Always an edit, where `save_note` is one only if something changed: the
     /// person asked for this, so the note moves to the top. The conversation a
     /// note began as keeps its own title.
+    ///
+    /// A hidden page stays hidden: the list's Rename is how a conversation is
+    /// renamed, and naming one is not asking to have its page listed.
     pub fn rename_note(
         &mut self,
         id: i64,
@@ -957,6 +968,45 @@ impl Store {
     /// offsets point into it. `source_session_id` and its unique index are what
     /// make a second run a no-op, including when two overlap.
     pub fn sync_session_notes(&mut self, notes_dir: Option<&Path>) -> Result<usize> {
+        self.make_pages(None, false, notes_dir)
+    }
+
+    /// Make the page of a conversation as it is filed, and say which note it is.
+    ///
+    /// Filing decides whether the page is listed, so it cannot be left to a
+    /// later [`Store::sync_session_notes`], which lists everything it makes.
+    /// With `listed` false the page is hidden, but only if this call is what
+    /// makes it: a conversation continued and filed again keeps the page it has
+    /// as it was. With `listed` true the page is listed even if it was hidden
+    /// before. `None` where the conversation gets no page (it said nothing).
+    pub fn file_session_page(
+        &mut self,
+        session_id: i64,
+        listed: bool,
+        notes_dir: Option<&Path>,
+    ) -> Result<Option<i64>> {
+        self.make_pages(Some(session_id), !listed, notes_dir)?;
+        if listed {
+            self.conn.execute(
+                "UPDATE notes SET hidden = 0 WHERE source_session_id = ?1",
+                [session_id],
+            )?;
+        }
+        Ok(self
+            .conn
+            .query_row("SELECT id FROM notes WHERE source_session_id = ?1", [session_id], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+
+    /// The pages still wanting to be made: all of them, or `only`'s.
+    fn make_pages(
+        &mut self,
+        only: Option<i64>,
+        hidden: bool,
+        notes_dir: Option<&Path>,
+    ) -> Result<usize> {
         struct Pending {
             id: i64,
             started_at: String,
@@ -974,11 +1024,12 @@ impl Store {
                    -- A note's own source session is a log of words that are a
                    -- note already, not a conversation to make one of.
                    AND s.kind = 'chat'
+                   AND (?1 IS NULL OR s.id = ?1)
                    AND EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id)
                    AND NOT EXISTS (SELECT 1 FROM notes n WHERE n.source_session_id = s.id)
                  ORDER BY s.id",
             )?;
-            let rows = stmt.query_map([], |r| {
+            let rows = stmt.query_map([only], |r| {
                 Ok(Pending {
                     id: r.get(0)?,
                     started_at: r.get(1)?,
@@ -1016,9 +1067,18 @@ impl Store {
             let inserted = tx.execute(
                 "INSERT OR IGNORE INTO notes
                    (folder_id, title, body, source_session_id, archived, created_at, updated_at,
-                    title_auto)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)",
-                params![s.folder, title, body, s.id, s.archived as i64, started, ended],
+                    title_auto, hidden)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8)",
+                params![
+                    s.folder,
+                    title,
+                    body,
+                    s.id,
+                    s.archived as i64,
+                    started,
+                    ended,
+                    hidden as i64
+                ],
             )?;
             if inserted > 0 {
                 created.push((tx.last_insert_rowid(), title, body));

@@ -1,4 +1,4 @@
-//! The mode pill in the composer bar and the menu it opens: Chat or Edit.
+//! The mode pill in the composer bar and the menu it opens: Chat, Ask or Edit.
 //!
 //! Modelled on the permissions picker in Claude's own box. The pill names the
 //! mode the box is in; pressing it opens a small panel *above* it (the composer
@@ -6,7 +6,7 @@
 //! name (what it does is on the hover), a check on the current one and its
 //! number key at the far right.
 //!
-//! While the panel is open the number keys 1-2 choose, Up/Down move the
+//! While the panel is open the number keys 1-3 choose, Up/Down move the
 //! highlight and Enter chooses it. Escape closes it through the shared layer
 //! stack and so does a press outside it. The keys are taken on the way down to
 //! the box (`listen_capture`), so a digit pressed to choose a mode is never

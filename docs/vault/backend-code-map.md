@@ -22,6 +22,8 @@ Sizes (lines, approximate): `commands.rs` ~7,600 · `store/mod.rs` ~7,200 · `ch
 - `src/settings.rs` — `Settings` and its nested types (`ModelChoice`, `Runtime`, `Preset`, `ChatStance`,
   `AnswerStyle`, `Theme`, `Layout`…). See [[settings-secrets-data]].
 - `src/secrets.rs` — API keys in the OS keychain (service `dev.ideagraph.app`).
+- `src/spell.rs` — `spell_suggest`, the note editor's spelling suggestions (Windows Spell Checking API through the
+  `windows` crate; `Ok(None)` elsewhere). See [[tauri-contract]].
 - `src/journal.rs` — the live conversation on disk, draft, filed copies, running marker. See
   [[session-and-journal]].
 - `src/mcp.rs` — the MCP server (JSON-RPC over stdio). See [[mcp-server]].

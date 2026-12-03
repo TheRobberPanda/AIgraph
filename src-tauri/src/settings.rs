@@ -199,6 +199,11 @@ pub struct Settings {
     /// 0 keeps the section out entirely. 8 by default.
     #[serde(default = "default_rail_recent")]
     pub rail_recent_count: u32,
+    /// How many of a note's conversations the rail shows under it before the
+    /// rest wait behind "more". 0 shows none. 2 by default; "All" is a number
+    /// no note will reach.
+    #[serde(default = "default_rail_convs_per_note")]
+    pub rail_convs_per_note: u32,
     /// The folder the app was in when it last closed.
     ///
     /// Everything on screen — the ideas, the map, the Make tab, the digest —
@@ -209,6 +214,10 @@ pub struct Settings {
     pub current_folder: i64,
     /// The accent colour, as a hex string. Empty means the theme's own.
     pub accent: String,
+    /// Whether the model's words keep a dimmed tint of the accent once the
+    /// writer has accepted them. Off. Only how the page draws them: the mark
+    /// is kept either way, so the switch reaches past accepts too.
+    pub ai_tint_kept: bool,
     /// The one-click instructions on the Make tab.
     ///
     /// Stored rather than compiled in, because the whole point of them is that
@@ -405,6 +414,11 @@ fn default_true() -> bool {
 /// How many conversations the rail's recent section holds out of the box.
 fn default_rail_recent() -> u32 {
     8
+}
+
+/// How many conversations show under each note out of the box.
+fn default_rail_convs_per_note() -> u32 {
+    2
 }
 
 /// How much room the map's nodes appear to have.
@@ -793,8 +807,10 @@ impl Default for Settings {
             digest_talks: false,
             auto_title: true,
             rail_recent_count: default_rail_recent(),
+            rail_convs_per_note: default_rail_convs_per_note(),
             current_folder: crate::store::ROOT_FOLDER,
             accent: String::new(),
+            ai_tint_kept: false,
             presets: default_presets(),
             router_routes: Default::default(),
             ask_presets: default_ask_presets(),

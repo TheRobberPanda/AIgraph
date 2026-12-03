@@ -28,6 +28,7 @@ pub mod reconcile;
 pub mod secrets;
 pub mod session;
 pub mod settings;
+pub mod spell;
 pub mod store;
 pub mod stt;
 pub mod tts;
@@ -300,12 +301,15 @@ pub fn run() {
             commands::set_chat_notes,
             commands::chat_notes,
             commands::note_conversations,
+            commands::file_conversation,
+            commands::show_conversation_page,
             commands::create_main_idea,
             commands::link_ideas,
             commands::unlink_ideas,
             commands::suggest_main_ideas,
             commands::rate_ideas,
             commands::rate_idea,
+            spell::spell_suggest,
         ])
         .setup(|app| {
             use tauri::Manager;
@@ -336,6 +340,22 @@ pub fn run() {
 
             app.manage(state);
 
+            // Built here rather than by the config (`"create": false`) for one
+            // switch the config has no field for: without it the webview will
+            // not let the editor's own Paste read the clipboard. After
+            // `manage`, so nothing the page calls can arrive before the state.
+            let config = app
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|w| w.label == "main")
+                .cloned()
+                .ok_or("no main window in the config")?;
+            tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?
+                .enable_clipboard_access()
+                .build()?;
+
             // A session that ends because the user wandered off still has to be
             // archived. Without this, walking away from a good ramble loses it.
             let handle = app.handle().clone();
@@ -347,13 +367,12 @@ pub fn run() {
                     if !commands::is_session_idle(&state).await {
                         continue;
                     }
-                    match commands::end_session_inner(&state, session::EndReason::Idle).await {
+                    match commands::end_session_inner(&state, session::EndReason::Idle, false).await
+                    {
                         Ok(Some(archived)) => {
                             tracing::info!(session = archived.session_id, "archived idle session");
                             let _ = tauri::Emitter::emit(&handle, "session:archived", archived);
-                            if let Err(e) = commands::sync_notes(&handle, &state).await {
-                                tracing::warn!(error = %e, "could not make a note of the idle session");
-                            }
+                            commands::notes_after_filing(&handle, &state).await;
                         }
                         Ok(None) => {}
                         Err(e) => tracing::error!(error = %e, "failed to archive idle session"),
@@ -422,8 +441,8 @@ pub fn run() {
                 use tauri::Manager;
                 let state = app.state::<commands::AppState>();
                 let stop_result = tauri::async_runtime::block_on(async {
-                    match commands::end_session_inner(&state, session::EndReason::AppClosing).await
-                    {
+                    let closing = session::EndReason::AppClosing;
+                    match commands::end_session_inner(&state, closing, false).await {
                         Ok(Some(a)) => tracing::info!(session = a.session_id, "archived on exit"),
                         Ok(None) => {}
                         Err(e) => tracing::error!(error = %e, "failed to archive on exit"),

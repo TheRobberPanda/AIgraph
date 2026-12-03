@@ -104,9 +104,8 @@ pub struct SessionSummary {
     /// Short AI-generated title, e.g. "American Economic Empire". Empty until
     /// extraction has run once, or set by hand.
     pub title: String,
-    /// The conversation's category, set while it is being had and re-told when
-    /// it is digested. One word, chosen by the person from the categories in
-    /// use. It is the whole of what a lived-in title shows up top.
+    /// The conversation's category: one word, the person's to give from the
+    /// categories in use, and never filled in by the app. Empty until they do.
     pub category: String,
     /// The conversation's identity, given once and never changed by anything:
     /// renaming, recategorising, moving, reading again — none of it touches
@@ -2641,9 +2640,8 @@ impl Store {
     /// The conversation categories already in use in one folder, or in all of
     /// them.
     ///
-    /// The same list the rail's category picker offers, so a category assigned
-    /// to a new conversation reuses one a conversation already wears. One
-    /// category per conversation, so no splitting is needed.
+    /// The same list the rail's category picker offers. One category per
+    /// conversation, so no splitting is needed.
     pub fn session_categories_in(&self, folder: Option<i64>) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare(
             "SELECT category, COUNT(*) c FROM sessions
@@ -2654,33 +2652,6 @@ impl Store {
         )?;
         let rows = stmt.query_map([folder], |r| r.get(0))?;
         rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
-    }
-
-    /// Read conversations with no category that the person has not locked,
-    /// each with its folder and the tags of the ideas it evidences — what a
-    /// digest would file it by, for filling in ones an older read left bare.
-    pub fn uncategorised_read_sessions(&self) -> Result<Vec<BareSession>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT s.id, s.folder_id, i.tag
-             FROM sessions s
-             JOIN evidence e ON e.session_id = s.id
-             JOIN ideas i ON i.id = e.idea_id
-             WHERE s.category = '' AND s.category_locked = 0 AND s.kind = 'chat'
-               AND s.extract_state = 'done' AND i.tag <> ''
-             ORDER BY s.id",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, String>(2)?))
-        })?;
-        let mut out: Vec<BareSession> = Vec::new();
-        for row in rows {
-            let (id, folder, tag) = row?;
-            match out.last_mut() {
-                Some(last) if last.0 == id => last.2.push(tag),
-                _ => out.push((id, folder, vec![tag])),
-            }
-        }
-        Ok(out)
     }
 
     /// Every idea with its stored vector, for shortlisting.
@@ -4587,19 +4558,17 @@ impl Store {
         Ok(n)
     }
 
-    /// Write the category and a working title a live conversation was given
-    /// onto its filed session. The title respects the person's own rename; a
-    /// category the person has already chosen is never overwritten by the
-    /// guess.
+    /// Write a working title (and, if given, a category) onto a filed session.
+    /// The title respects the person's own rename. An empty category keeps the
+    /// stored one, and one the person chose is never overwritten.
     pub fn set_session_annotation(
         &mut self,
         session_id: i64,
         title: &str,
         category: &str,
     ) -> Result<()> {
-        // The category here is a guess made from the first words. Once the
-        // person has picked one themselves the column is locked, and the guess
-        // leaves it alone: the title is still written.
+        // Once the person has picked a category the column is locked and left
+        // alone: the title is still written.
         self.conn.execute(
             "UPDATE sessions SET
                     category = CASE WHEN category_locked = 0 AND ?2 <> '' THEN ?2 ELSE category END,
@@ -4611,7 +4580,7 @@ impl Store {
     }
 
     /// File a conversation under one category — what the person's own picker
-    /// writes. Locked, so the app's own guesses never move it again.
+    /// writes. Locked, so nothing else moves it again.
     pub fn set_session_category(&mut self, session_id: i64, category: &str) -> Result<()> {
         self.refuse_note_session(session_id)?;
         self.conn.execute(
@@ -4714,17 +4683,6 @@ impl Store {
         }
         tx.commit()?;
         Ok(n)
-    }
-
-    /// File a conversation under a category the app inferred. Never a new one
-    /// and never over a category the person chose: this only writes down a
-    /// category already in use.
-    pub fn file_session_category(&mut self, session_id: i64, category: &str) -> Result<()> {
-        self.conn.execute(
-            "UPDATE sessions SET category = ?2 WHERE id = ?1 AND category_locked = 0",
-            params![session_id, category.trim()],
-        )?;
-        Ok(())
     }
 
     /// The read's retrieval labels for what is in the conversation. Written
@@ -5712,9 +5670,6 @@ fn normalize_tag(raw: &str) -> String {
         .to_string()
 }
 
-/// A conversation with no category: its id, folder, and its ideas' tags.
-pub type BareSession = (i64, Option<i64>, Vec<String>);
-
 /// The six kinds every category sits under, each with the line the model is
 /// told. Never shown: they exist so the model first answers the easy, broad
 /// question — what is the person *doing* — and only then picks a category
@@ -5729,14 +5684,12 @@ pub const CATEGORY_KINDS: &[(&str, &str)] = &[
 ];
 
 /// The categories every folder starts with: name, kind, and the line the model
-/// is told. The first under each kind is where a talk of that kind goes when no
-/// category under it fits.
+/// is told.
 ///
 /// Named for what the person is *doing* in the conversation, never its subject:
 /// a subject (health, politics, a game) cuts across kinds and already lives in
 /// the ideas' tags. A person may file under any of these, or add one of their
-/// own; the app's own guesses may only ever choose from here or from the
-/// categories already in use, never coin a new one.
+/// own. The app never files a conversation by itself.
 pub const DEFAULT_CATEGORIES: &[(&str, &str, &str)] = &[
     ("project", "build", "making something I mean to finish"),
     ("work", "work", "my job: tasks, colleagues, career"),
@@ -5749,7 +5702,7 @@ pub const DEFAULT_CATEGORIES: &[(&str, &str, &str)] = &[
 ];
 
 /// Former defaults that name a subject, not an activity. Kept where a person
-/// chose them by hand, but the app's own guesses no longer use them.
+/// chose them by hand, but no longer offered to the model.
 pub const RETIRED_CATEGORIES: &[&str] = &["politics", "health", "game"];
 
 /// The default categories' names, in order.
@@ -7653,27 +7606,19 @@ mod tests {
         let listed = store.list_sessions(-1, None).unwrap();
         assert_eq!(listed[0].title, "My Name", "a hand rename is never overwritten");
         assert_eq!(listed[0].category, "debt", "the category is still retold");
+        // Filing sends no category now: the stored one has to survive that.
+        store.set_session_annotation(s, "Title only", "").unwrap();
+        assert_eq!(store.list_sessions(-1, None).unwrap()[0].category, "debt");
     }
 
-    #[test]
-    fn the_digest_reassigns_the_category() {
-        let mut store = Store::open_in_memory().unwrap();
-        let (s, _) = session_with(&mut store, "Debt binds the future");
-        store.file_session_category(s, "money").unwrap();
-        store.file_session_category(s, "debt").unwrap();
-        let listed = store.list_sessions(-1, None).unwrap();
-        assert_eq!(listed[0].category, "debt", "the later read's category wins");
-    }
-
-    /// Once the person files a conversation themselves, neither the live guess
-    /// nor a later read may move it.
+    /// Once the person files a conversation themselves, a later annotation may
+    /// not move it.
     #[test]
     fn a_hand_filed_category_is_never_overwritten() {
         let mut store = Store::open_in_memory().unwrap();
         let (s, _) = session_with(&mut store, "Debt binds the future");
         store.set_session_category(s, "personal").unwrap();
         store.set_session_annotation(s, "Title", "money").unwrap();
-        store.file_session_category(s, "debt").unwrap();
         let listed = store.list_sessions(-1, None).unwrap();
         assert_eq!(listed[0].category, "personal");
     }
@@ -7710,17 +7655,17 @@ mod tests {
         assert!(store.hidden_categories().unwrap().is_empty(), "only defaults hide");
     }
 
-    /// The list the rail's category picker and the annotation are told to
-    /// reuse: the categories conversations already wear, most used first.
+    /// The list the rail's category picker reuses: the categories conversations
+    /// already wear, most used first.
     #[test]
     fn session_categories_come_most_used_first() {
         let mut store = Store::open_in_memory().unwrap();
         let (a, _) = session_with(&mut store, "One");
         let (b, _) = session_with(&mut store, "Two");
         let (c, _) = session_with(&mut store, "Three");
-        store.file_session_category(a, "money").unwrap();
-        store.file_session_category(b, "debt").unwrap();
-        store.file_session_category(c, "money").unwrap();
+        store.set_session_category(a, "money").unwrap();
+        store.set_session_category(b, "debt").unwrap();
+        store.set_session_category(c, "money").unwrap();
 
         let listed = store.session_categories_in(None).unwrap();
         assert_eq!(listed, ["money", "debt"], "most worn first, then the rest");

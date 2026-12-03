@@ -1,13 +1,16 @@
 //! The Notes list: every note in the folder.
 //!
 //! A conversation that has finished already has a note (`source_session_id`),
-//! so one list does for both, and a row is a note. A note made from a
-//! conversation wears the chat mark; the conversations that were had *about* a
-//! note are drawn under it as rows of their own, newest first, each a chat mark
-//! and a title, with the modes it was used in (`ModeLabels`) at the right. A
-//! click on one picks it back up in the chat. Scoped hard to the folder: a list
-//! that quietly included a neighbouring folder's thinking would read as
-//! something it is not.
+//! so one list does for both, and a row is a note. That page is hidden unless it
+//! was asked for (Make note) or has been edited since, so that a conversation is
+//! not listed twice; a find looks through the hidden ones all the same. A
+//! conversation is drawn instead under the note it is filed under, as a row of
+//! its own: a chat mark and a title, newest first, the first few of them with
+//! "more" for the rest. The ones filed under no note fold away in a section
+//! below the notes. A click on one picks it back up in the chat, and
+//! a drag moves it to another note or out to the noteless (`drag.rs`). Scoped
+//! hard to the folder: a list that quietly included a neighbouring folder's
+//! thinking would read as something it is not.
 //!
 //! What a click on a note's row does is the host's to say (`ListPrimary`): the
 //! Notes places open the note in the editor, and the Chat tab picks the
@@ -30,6 +33,8 @@
 //!
 //! Was `conversations_rail.rs` (itself `ConversationsRail.tsx`).
 
+mod drag;
+
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
@@ -39,9 +44,9 @@ use leptos::html;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
+use self::drag::{drop_key, lit, Drag, DragLayer, Group};
 use crate::components::conv_rail::use_conversations_by_note;
 use crate::components::deep::ConversationFile;
-use crate::components::definitions::ModeLabels;
 use crate::components::folders::MoveTo;
 use crate::components::kit::Sheet;
 use crate::components::lists::{icon_for, Bounds, ContextMenu, MenuItem, WindowedList};
@@ -62,11 +67,13 @@ use crate::shared::escape::use_escape_layer;
 use crate::shared::hooks::use_remembered_open;
 use crate::shared::i18n::{t, tv};
 use crate::shared::ideas::on_ideas_changed;
-use crate::shared::note_convs::NoteConversation;
+use crate::shared::note_convs::{
+    behind_more, file_conversation, noteless, show_conversation_page, NoteConversation,
+};
 use crate::shared::notes::{
-    archive_note, create_note, delete_note, find_rows, join_rows, list_notes, map_note,
-    map_state_key, mark_fresh, recent_rows, rename_note, row_haystack, row_name, row_preview,
-    rows_in_view, sort_rows, sync_session_notes, Metric, NoteRow, NOTES_CHANGED,
+    archive_note, create_note, delete_note, find_rows, join_rows, list_notes, listed_rows,
+    map_note, map_state_key, mark_fresh, recent_rows, rename_note, row_haystack, row_name,
+    row_preview, rows_in_view, sort_rows, sync_session_notes, Metric, NoteRow, NOTES_CHANGED,
 };
 use crate::shared::notice::{notify, warn};
 use crate::shared::settings::setting;
@@ -384,14 +391,9 @@ struct TalkMenu {
     talk: Talk,
 }
 
-/// The list's lines, laid out before they are drawn.
-struct Section {
-    lines: Vec<Line>,
-}
-
-/// One line of a section: a note, or one of the conversations had about it,
-/// drawn under it. Notes and conversations are different heights, which is
-/// what `WindowedList`'s `kind` is for.
+/// One line of the list: a note, one of the conversations filed under it, the
+/// line that shows the rest of those, or the head of the noteless ones. Each is a
+/// height of its own, which is what `WindowedList`'s `kind` is for.
 #[derive(Clone, Debug, PartialEq)]
 enum Line {
     Note {
@@ -401,38 +403,66 @@ enum Line {
     },
     Conv {
         conv: NoteConversation,
-        /// The last of its note's conversations: the rule goes under it.
+        /// The last line of its group: the rule goes under it.
         end: bool,
+        /// The note it is drawn under; none among the noteless.
+        under: Group,
     },
+    /// "more", or "less" once the note's conversations are all out.
+    More { note: i64, expanded: bool },
+    /// The head of the conversations filed under no note.
+    Loose { count: usize, open: bool },
 }
 
-/// Which measured height a line has: 0 for a note, 1 for a conversation.
+/// Which measured height a line has.
 fn line_kind(line: &Line) -> usize {
-    usize::from(matches!(line, Line::Conv { .. }))
+    match line {
+        Line::Note { .. } => 0,
+        Line::Conv { .. } => 1,
+        Line::More { .. } => 2,
+        Line::Loose { .. } => 3,
+    }
 }
 
-/// A section's notes as lines. With `convs`, each note is followed by the
-/// conversations had about it, most recent first (as `by_note` hands them);
-/// a note in `gone` is being deleted and takes its conversations with it.
+/// The notes as lines, each followed by the conversations filed under it, most
+/// recent first (as `by_note` hands them). `limit` of them show, all of them for
+/// a note in `expanded`, with a "more" or "less" line where there are more than
+/// that; a limit of nought shows none. A note in `gone` is being deleted and
+/// takes its conversations out of sight with it.
 fn lines_of(
     list: Vec<NoteRow>,
-    convs: Option<&HashMap<i64, Vec<NoteConversation>>>,
+    convs: &HashMap<i64, Vec<NoteConversation>>,
     gone: &HashSet<i64>,
+    limit: usize,
+    expanded: &HashSet<i64>,
 ) -> Vec<Line> {
     let mut out: Vec<Line> = Vec::with_capacity(list.len());
     for row in list {
-        let kids: &[NoteConversation] = match (convs, row.note_id()) {
-            (Some(all), Some(id)) if !gone.contains(&row.key()) => {
-                all.get(&id).map_or(&[][..], Vec::as_slice)
-            }
-            _ => &[],
-        };
-        out.push(Line::Note { row, kids: !kids.is_empty() });
-        for (i, conv) in kids.iter().enumerate() {
-            out.push(Line::Conv { conv: conv.clone(), end: i + 1 == kids.len() });
+        let note = row.note_id().filter(|_| limit > 0 && !gone.contains(&row.key()));
+        let all: &[NoteConversation] =
+            note.and_then(|id| convs.get(&id)).map_or(&[][..], Vec::as_slice);
+        let more = note.filter(|_| all.len() > limit);
+        let open = more.is_some_and(|id| expanded.contains(&id));
+        let shown = if open { all.len() } else { all.len().min(limit) };
+        out.push(Line::Note { row, kids: shown > 0 });
+        for (i, conv) in all[..shown].iter().enumerate() {
+            let end = more.is_none() && i + 1 == shown;
+            out.push(Line::Conv { conv: conv.clone(), end, under: note });
+        }
+        if let Some(note) = more {
+            out.push(Line::More { note, expanded: open });
         }
     }
     out
+}
+
+/// What stands where the list goes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Body {
+    Loading,
+    Empty,
+    NoneFound,
+    List,
 }
 
 #[component]
@@ -534,8 +564,17 @@ pub fn NotesList(
     // Which conversations are archived, as the two panes of a comparison see
     // them. Only moves when the set really changes.
     let archived_now = RwSignal::new(HashSet::<i64>::new());
-    // The conversations had about each note, for the lines under its title.
+    // The conversations filed under each note, for the lines under its title,
+    // and how many of them show before "more", from Settings.
     let note_convs = use_conversations_by_note();
+    let per_note = setting(|s| s.rail_convs_per_note);
+    // The notes whose conversations are all out. Not kept between visits.
+    let expanded = RwSignal::new(HashSet::<i64>::new());
+    let (loose_open, toggle_loose) = use_remembered_open("rail.looseOpen", false);
+    // The conversation row being pressed or dragged, and whether the click that
+    // follows a drag is still to be ignored.
+    let drag = RwSignal::new(None::<Drag>);
+    let swallow = StoredValue::new(false);
 
     // ── reading the list ────────────────────────────────────────────────────
 
@@ -601,10 +640,10 @@ pub fn NotesList(
             if archived_now.try_with_untracked(|a| *a != archived) == Some(true) {
                 let _ = archived_now.try_set(archived);
             }
-            // The categories the app assigned — the live annotation's, the
-            // digest's — go into the shared category cache (`shared::categories`),
-            // which other places read. The list no longer shows them, but it
-            // is still where every conversation is read, so it keeps feeding it.
+            // The categories the store holds go into the shared category cache
+            // (`shared::categories`), which other places read. The list no
+            // longer shows them, but it is still where every conversation is
+            // read, so it keeps feeding it.
             seed_from(list.iter().map(|s| (s.id, s.category.as_str())));
             // Only what really moved is set: a save in the editor announces
             // itself, and a list rebuilt for nothing would drop the box a row
@@ -785,12 +824,21 @@ pub fn NotesList(
             needle.split_whitespace().map(str::to_string).collect()
         }
     });
+    // The ones of those the list draws: a conversation's page that nobody asked
+    // for is left to the conversation's own row. A find looks at every page, or
+    // what was said in those conversations could no longer be found.
+    let listed = Memo::new(move |_| {
+        let all = show_archived.get() || !words.with(Vec::is_empty);
+        note_convs.with(|convs| {
+            shown.with(|view| listed_rows(view, all, |note| convs.contains_key(&note)))
+        })
+    });
     // The chosen order, applied once to the archive-filtered list so every
     // section below it follows the same order. Rules stack: each settles what
     // the one before it left tied, and the date settles the rest, so the list
     // never jumps around.
     let sorted = Memo::new(move |_| {
-        let mut list = shown.get();
+        let mut list = listed.get();
         let rules: Vec<(Metric, bool)> =
             rules.get().iter().map(|r| (r.key.metric(), r.asc)).collect();
         sort_rows(&mut list, &rules, &|r| parse_ms(r.age_text()).unwrap_or(0.0));
@@ -821,6 +869,75 @@ pub fn NotesList(
                 .cloned()
                 .collect::<Vec<_>>()
         })
+    });
+    // The conversations filed under no note, narrowed by the find box as the
+    // notes are. Among the current ones only.
+    let loose = Memo::new(move |_| {
+        if show_archived.get() {
+            return Vec::new();
+        }
+        let words = words.get();
+        let mut view = shown.get();
+        if !words.is_empty() {
+            view = haystacks.with(|hay| find_rows(view, hay, &words));
+        }
+        doomed.with(|gone| view.retain(|r| !gone.contains(&r.key())));
+        note_convs.with(|links| noteless(&view, links, &t("notes_untitled")))
+    });
+    // The head of that section is there whenever there is a note to move a
+    // conversation out from under, or a noteless one to show: it is also where
+    // one is dropped.
+    let loose_head = Memo::new(move |_| {
+        !show_archived.get()
+            && (listed.with(|l| !l.is_empty()) || loose.with(|l| !l.is_empty()))
+    });
+    let lines = Memo::new(move |_| {
+        let found = found.get();
+        let limit = per_note.get().map_or(2, |n| n.max(0.0) as usize);
+        let mut out = note_convs.with(|convs| {
+            doomed.with(|gone| {
+                expanded.with(|open| lines_of(found, convs, gone, limit, open))
+            })
+        });
+        if loose_head.get() {
+            let list = loose.get();
+            let open = loose_open.get();
+            let count = list.len();
+            out.push(Line::Loose { count, open });
+            if open {
+                out.extend(list.into_iter().enumerate().map(|(i, conv)| Line::Conv {
+                    conv,
+                    end: i + 1 == count,
+                    under: None,
+                }));
+            }
+        }
+        out
+    });
+    // Only which of these stands there, so that the list itself, and where it
+    // is scrolled to, outlives a change to what is in it.
+    let body = Memo::new(move |_| {
+        if rows.try_with(Option::is_none).unwrap_or(true) {
+            return Body::Loading;
+        }
+        let nothing = found.with(Vec::is_empty)
+            && loose.with(Vec::is_empty)
+            && found_talks.with(Vec::is_empty);
+        if !nothing {
+            Body::List
+        } else if shown.with(Vec::is_empty) || words.with(Vec::is_empty) {
+            Body::Empty
+        } else {
+            Body::NoneFound
+        }
+    });
+    // Another view or another search starts at its top.
+    Effect::new(move |_| {
+        words.track();
+        show_archived.track();
+        if let Some(list) = scroller.get_untracked() {
+            list.set_scroll_top(0);
+        }
     });
     let archived_count = Memo::new(move |_| {
         rows.with(|all| all.as_ref().map_or(0, |r| r.iter().filter(|r| r.archived()).count()))
@@ -1131,12 +1248,64 @@ pub fn NotesList(
             d.remove(&sid);
         });
     };
-    // A conversation's actions, in the same shape as a note's: rename, set
-    // aside (an "Archive" on the button), delete.
+    // A conversation filed without a page being asked for: list the page and
+    // open it.
+    let show_page = move |sid: i64| {
+        leptos::task::spawn_local(async move {
+            match show_conversation_page(sid).await {
+                Ok(id) => {
+                    refresh();
+                    let _ = open_note.try_set(Some(id));
+                    if let Some(told) = on_open_note {
+                        // The host looks at what is on screen to bring the
+                        // editor up: read once, here, and not followed.
+                        untrack(|| told.try_run(id));
+                    }
+                }
+                Err(e) => {
+                    let _ = error.try_set(Some(e));
+                }
+            }
+        });
+    };
+    // Where a drag may go: anywhere but the conversation's own page.
+    let takes = Callback::new(move |(sid, group): (i64, Group)| {
+        group.is_none() || note_of(sid) != group
+    });
+    let move_conv = Callback::new(move |(sid, group): (i64, Group)| {
+        // Worked out while the row is still where it was dragged from: a note
+        // that would put it past "more" is opened out, or it would seem to have
+        // gone nowhere.
+        let behind = group.filter(|note| {
+            let limit = per_note.get_untracked().map_or(2, |n| n.max(0.0) as usize);
+            let (links, noteless) = (note_convs.get_untracked(), loose.get_untracked());
+            let moved = links.values().flatten().chain(&noteless).find(|c| c.session_id == sid);
+            let there = links.get(note).map_or(&[][..], Vec::as_slice);
+            moved.is_some_and(|moved| behind_more(there, moved, limit))
+        });
+        leptos::task::spawn_local(async move {
+            match file_conversation(sid, group).await {
+                Ok(()) => {
+                    if let Some(note) = behind {
+                        let _ = expanded.try_update(|open| {
+                            open.insert(note);
+                        });
+                    }
+                    refresh();
+                }
+                Err(e) => {
+                    let _ = error.try_set(Some(e));
+                }
+            }
+        });
+    });
+    // A conversation's actions, in the same shape as a note's: make a note of
+    // it where it has none listed, rename, set aside (an "Archive" on the
+    // button), delete.
     let conv_menu_items = move |c: &NoteConversation| -> Vec<MenuItem> {
         let sid = c.session_id;
         let title = c.title.clone();
-        vec![
+        let mut items = vec![
             MenuItem::new(
                 "Rename",
                 Callback::new(move |()| conv_renaming.set(Some((sid, title.clone())))),
@@ -1154,7 +1323,14 @@ pub fn NotesList(
                 .group("danger")
                 .danger()
                 .confirm(t("notes_list_delete_conv_ask")),
-        ]
+        ];
+        if c.page_hidden {
+            let make = MenuItem::new(t("chat_make_note"), Callback::new(move |()| show_page(sid)))
+                .group("work")
+                .icon(|| view! { <IconBook /> });
+            items.insert(0, make);
+        }
+        items
     };
 
     // ── one row ─────────────────────────────────────────────────────────────
@@ -1206,6 +1382,8 @@ pub fn NotesList(
         // The whole row, kept for the two callbacks that need one — the
         // actions and the menu they come from.
         let this = StoredValue::new(r);
+        // A conversation can be dropped on a row that is a note.
+        let over = lit(drag, note_id.map(Some));
 
         let rename_box = NodeRef::<html::Input>::new();
         // The open note leads, but only where the list opens notes: in the
@@ -1251,8 +1429,12 @@ pub fn NotesList(
                     if kids {
                         c.push_str(" has-kids");
                     }
+                    if over.get() {
+                        c.push_str(" rail-drop");
+                    }
                     c
                 }
+                data-drop=note_id.map(|id| drop_key(Some(id)))
                 on:mouseenter=move |_| hover.set(Some(key))
                 on:mouseleave=move |_| hover.update(|h| {
                     if *h == Some(key) {
@@ -1470,12 +1652,11 @@ pub fn NotesList(
         .into_any()
     };
 
-    // A conversation had about a note, as a row under it: a chat mark, its
-    // title, and the modes it was used in. A click picks it back up in the chat.
-    let conv_row = move |c: NoteConversation, end: bool, last: bool| -> AnyView {
+    // A conversation, as a row under its note or among the noteless: a chat
+    // mark and its title. A click picks it back up in the chat; a drag moves it.
+    let conv_row = move |c: NoteConversation, end: bool, last: bool, under: Group| -> AnyView {
         let sid = c.session_id;
         let title = c.title.clone();
-        let modes = c.modes.clone();
         if doomed_convs.with(|d| d.contains(&sid)) {
             return view! {
                 <DeletedNotice
@@ -1493,6 +1674,7 @@ pub fn NotesList(
             Memo::new(move |_| conv_renaming.with(|r| r.as_ref().map(|(rid, _)| *rid) == Some(sid)));
         let rename_box = NodeRef::<html::Input>::new();
         let tip = format!("{title} — {}", t("rail_continue_tip"));
+        let over = lit(drag, Some(under));
 
         view! {
             <li
@@ -1503,6 +1685,8 @@ pub fn NotesList(
                 } else {
                     "rail-item rail-child"
                 }
+                class:rail-drop=move || over.get()
+                data-drop=drop_key(under)
                 on:contextmenu=move |e: ev::MouseEvent| {
                     e.prevent_default();
                     // As on a note's row: a second right-click puts the words back.
@@ -1547,8 +1731,8 @@ pub fn NotesList(
                         }
                             .into_any()
                     } else {
-                        let modes = modes.clone();
                         let title = title.clone();
+                        let dragged = title.clone();
                         view! {
                             <button
                                 type="button"
@@ -1556,14 +1740,28 @@ pub fn NotesList(
                                 aria-current=move || is_open.get().then_some("true")
                                 disabled=move || busy.get()
                                 data-tip=tip.clone()
-                                on:click=move |_| on_continue.run(sid)
+                                on:pointerdown=move |e: ev::PointerEvent| {
+                                    swallow.set_value(false);
+                                    if e.button() == 0 {
+                                        drag.set(Some(Drag::new(sid, dragged.clone(), under, &e)));
+                                    }
+                                }
+                                on:click=move |e: ev::MouseEvent| {
+                                    // The click that ends a drag is not one on
+                                    // the conversation. A click from the
+                                    // keyboard (no count) never ended a drag.
+                                    if swallow.get_value() && e.detail() != 0 {
+                                        swallow.set_value(false);
+                                        return;
+                                    }
+                                    on_continue.run(sid)
+                                }
                             >
                                 <span class="rail-name">
                                     <span class="nt-row-chat" aria-hidden="true">
                                         <IconChats />
                                     </span>
                                     <span class="rail-title-text">{title}</span>
-                                    <ModeLabels modes=modes compact=true />
                                 </span>
                             </button>
                         }
@@ -1589,20 +1787,62 @@ pub fn NotesList(
         .into_any()
     };
 
-    // ── the sections, in order ──────────────────────────────────────────────
+    // ── the other lines ─────────────────────────────────────────────────────
 
-    // One flat list: no Recently opened, Notes or Likely repeated headings. A
-    // note's conversations sit under it, and a repeat keeps its mark on its own
-    // row instead of a copy in a section of its own. A note being deleted takes
-    // its conversations out of sight with it.
-    let sections = move || -> Vec<Section> {
-        let found = found.get();
-        let gone = doomed.get();
-        let lines = note_convs.with(|convs| lines_of(found, Some(convs), &gone));
-        if lines.is_empty() {
-            return Vec::new();
+    // Under a note's first conversations: shows the rest, or puts them away.
+    let more_row = move |note: i64, open: bool, last: bool| -> AnyView {
+        let over = lit(drag, Some(Some(note)));
+        view! {
+            <li
+                class=if last {
+                    "rail-item rail-child rail-more last"
+                } else {
+                    "rail-item rail-child rail-more end"
+                }
+                class:rail-drop=move || over.get()
+                data-drop=drop_key(Some(note))
+            >
+                <button
+                    type="button"
+                    class="rail-more-btn"
+                    aria-expanded=open.to_string()
+                    on:click=move |_| {
+                        expanded.update(|e| {
+                            if !e.remove(&note) {
+                                e.insert(note);
+                            }
+                        })
+                    }
+                >
+                    {if open { t("rail_less") } else { t("rail_more") }}
+                </button>
+            </li>
         }
-        vec![Section { lines }]
+        .into_any()
+    };
+
+    // The folding head of the conversations filed under no note. A line of the
+    // list like the rest, so that one can be dropped on it while it is shut.
+    let loose_row = move |count: usize, open: bool, last: bool| -> AnyView {
+        let over = lit(drag, Some(None));
+        view! {
+            <li
+                class=if last { "rail-item rail-loose last" } else { "rail-item rail-loose" }
+                class:rail-drop=move || over.get()
+                data-drop=drop_key(None)
+            >
+                <button
+                    type="button"
+                    class="rail-section-head"
+                    aria-expanded=open.to_string()
+                    on:click=move |_| toggle_loose.run(())
+                >
+                    <IconChevron attr:class=if open { "flip" } else { "" } />
+                    {tv("rail_loose", &[("n", &count)])}
+                </button>
+            </li>
+        }
+        .into_any()
     };
 
     let talk_rows = move || -> Vec<AnyView> {
@@ -1723,13 +1963,17 @@ pub fn NotesList(
 
     // ── the list ────────────────────────────────────────────────────────────
 
-    // Draws one line of a section: a note, or a conversation under its note.
+    // Draws one line of the list.
     let line_row = move |line: Line, last: bool| -> AnyView {
         match line {
             Line::Note { row: r, kids } => row(r, last, kids),
-            Line::Conv { conv, end } => conv_row(conv, end, last),
+            Line::Conv { conv, end, under } => conv_row(conv, end, last, under),
+            Line::More { note, expanded } => more_row(note, expanded, last),
+            Line::Loose { count, open } => loose_row(count, open, last),
         }
     };
+    // Whether a row is pressed or being dragged; only then is the drag followed.
+    let dragging = Memo::new(move |_| drag.with(Option::is_some));
 
     view! {
         <aside class="rail">
@@ -1797,7 +2041,7 @@ pub fn NotesList(
             {move || {
                 finding.get().then(|| {
                     let count = found.with(Vec::len);
-                    let all = shown.with(Vec::len);
+                    let all = listed.with(Vec::len);
                     view! {
                         <div class="rail-find">
                             <input
@@ -1836,52 +2080,62 @@ pub fn NotesList(
             {move || {
                 // `try_`: this closure can be run once more while the list is
                 // being taken down (a layout switch), after its signals are
-                // disposed. Reading one then panics; an empty list does not.
-                if rows.try_with(Option::is_none).unwrap_or(true) {
-                    return view! {
-                        <p class="muted rail-empty">{t("notes_list_loading")}</p>
+                // disposed. Reading one then panics; saying "loading" does not.
+                match body.try_get().unwrap_or(Body::Loading) {
+                    Body::Loading => {
+                        view! { <p class="muted rail-empty">{t("notes_list_loading")}</p> }
+                            .into_any()
                     }
-                        .into_any();
-                }
-                let shown_len = shown.with(Vec::len);
-                let talks_len = found_talks.with(Vec::len);
-                let found_len = found.with(Vec::len);
-                if shown_len == 0 && talks_len == 0 {
-                    return view! {
-                        <p class="muted rail-empty">{t("notes_list_empty")}</p>
+                    Body::Empty => {
+                        view! { <p class="muted rail-empty">{t("notes_list_empty")}</p> }
+                            .into_any()
                     }
-                        .into_any();
-                }
-                if found_len == 0 && talks_len == 0 {
-                    return view! {
-                        <p class="muted rail-empty">{t("notes_list_find_none")}</p>
+                    Body::NoneFound => {
+                        view! { <p class="muted rail-empty">{t("notes_list_find_none")}</p> }
+                            .into_any()
                     }
-                        .into_any();
-                }
-                let mut blocks: Vec<AnyView> = Vec::new();
-                for sec in sections() {
-                    blocks.push(
+                    Body::List => {
                         view! {
-                            <div class="rail-section">
-                                <WindowedList
-                                    scroller=scroller
-                                    class="rail-list"
-                                    list=Signal::stored(sec.lines)
-                                    kind=line_kind
-                                    row=line_row
-                                />
+                            <div class="rail-scroll" node_ref=scroller>
+                                <div class="rail-section">
+                                    <WindowedList
+                                        scroller=scroller
+                                        class="rail-list"
+                                        list=lines
+                                        kind=line_kind
+                                        row=line_row
+                                    />
+                                </div>
+                                {move || {
+                                    let talk_rows = talk_rows();
+                                    (!talk_rows.is_empty())
+                                        .then(|| {
+                                            view! {
+                                                <div class="rail-section rail-bubik">{talk_rows}</div>
+                                            }
+                                        })
+                                }}
                             </div>
                         }
-                        .into_any(),
-                    );
+                            .into_any()
+                    }
                 }
-                let talk_rows = talk_rows();
-                if !talk_rows.is_empty() {
-                    blocks.push(
-                        view! { <div class="rail-section rail-bubik">{talk_rows}</div> }.into_any(),
-                    );
-                }
-                view! { <div class="rail-scroll" node_ref=scroller>{blocks}</div> }.into_any()
+            }}
+            {move || {
+                dragging
+                    .try_get()
+                    .unwrap_or(false)
+                    .then(|| {
+                        view! {
+                            <DragLayer
+                                drag=drag
+                                swallow=swallow
+                                scroller=scroller
+                                takes=takes
+                                on_drop=move_conv
+                            />
+                        }
+                    })
             }}
             {footer.map(|f| view! { <div class="rail-foot">{f.run(())}</div> })}
         </aside>
@@ -2586,33 +2840,54 @@ mod tests {
             turns: 2,
             started_at: String::new(),
             modes: Vec::new(),
+            page_hidden: false,
         }
+    }
+
+    fn drawn(
+        convs: &HashMap<i64, Vec<NoteConversation>>,
+        gone: &HashSet<i64>,
+        limit: usize,
+        expanded: &HashSet<i64>,
+    ) -> Vec<Line> {
+        lines_of(vec![note_row(1), note_row(2)], convs, gone, limit, expanded)
     }
 
     #[test]
     fn conversations_are_drawn_under_their_note_and_the_last_one_ends_the_group() {
-        let mut convs = HashMap::new();
-        convs.insert(1, vec![conv(1, 20), conv(1, 21)]);
-        let lines = lines_of(vec![note_row(1), note_row(2)], Some(&convs), &HashSet::new());
+        let convs = HashMap::from([(1, vec![conv(1, 20), conv(1, 21)])]);
+        let lines = drawn(&convs, &HashSet::new(), 2, &HashSet::new());
         let kinds: Vec<usize> = lines.iter().map(line_kind).collect();
         assert_eq!(kinds, vec![0, 1, 1, 0], "note, its two conversations, then the next note");
         assert!(matches!(&lines[0], Line::Note { kids: true, .. }));
-        assert!(matches!(&lines[1], Line::Conv { end: false, .. }));
+        assert!(matches!(&lines[1], Line::Conv { end: false, under: Some(1), .. }));
         assert!(matches!(&lines[2], Line::Conv { end: true, .. }));
         assert!(matches!(&lines[3], Line::Note { kids: false, .. }));
     }
 
     #[test]
-    fn a_copy_of_the_list_and_a_note_being_deleted_draw_no_conversations() {
-        let mut convs = HashMap::new();
-        convs.insert(1, vec![conv(1, 20)]);
-        // Recent and Likely repeated pass no conversations: only the main section has them.
-        let plain = lines_of(vec![note_row(1)], None, &HashSet::new());
-        assert_eq!(plain.len(), 1);
-        // A note waiting behind its restore notice takes its conversations out of sight.
-        let gone: HashSet<i64> = [1].into_iter().collect();
-        let held = lines_of(vec![note_row(1)], Some(&convs), &gone);
-        assert_eq!(held.len(), 1);
+    fn past_the_limit_a_more_line_shows_the_rest_and_nought_shows_none() {
+        let convs = HashMap::from([(1, vec![conv(1, 20), conv(1, 21), conv(1, 22)])]);
+        let none = HashSet::new();
+        let shut = drawn(&convs, &none, 2, &none);
+        assert_eq!(shut.iter().map(line_kind).collect::<Vec<_>>(), vec![0, 1, 1, 2, 0]);
+        assert!(matches!(&shut[2], Line::Conv { end: false, .. }), "the rule is under \"more\"");
+        assert_eq!(shut[3], Line::More { note: 1, expanded: false });
+
+        let open = drawn(&convs, &none, 2, &HashSet::from([1]));
+        assert_eq!(open.iter().map(line_kind).collect::<Vec<_>>(), vec![0, 1, 1, 1, 2, 0]);
+        assert_eq!(open[4], Line::More { note: 1, expanded: true });
+
+        let off = drawn(&convs, &none, 0, &HashSet::from([1]));
+        assert_eq!(off.iter().map(line_kind).collect::<Vec<_>>(), vec![0, 0]);
+    }
+
+    #[test]
+    fn a_note_being_deleted_draws_no_conversations() {
+        let convs = HashMap::from([(1, vec![conv(1, 20)])]);
+        // A note waiting behind its restore notice takes them out of sight.
+        let held = drawn(&convs, &HashSet::from([1]), 2, &HashSet::new());
+        assert_eq!(held.len(), 2);
         assert!(matches!(&held[0], Line::Note { kids: false, .. }));
     }
 }

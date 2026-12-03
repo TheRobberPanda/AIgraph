@@ -22,11 +22,13 @@ note ([[invariants]] #11, #24).
 | What a handful of notes seem to be about: prompt, `Probe`, labelled-line parser (no UI calls it any more: the reading panel was removed) | `src-tauri/src/notes/reading.rs` |
 | A look for a page: prompt, `StyleHint`, validator (no window asks for it any more) | `src-tauri/src/notes/styles.rs` |
 | Phrase-level changes to a page's words: prompt, `Kind`, `EditHint`, validator, "suggest other" prompt and reply cleaning. The chat's Edit mode (`note_instruct`) and the old tracked changes' menu (`note_edit_other`) still use it | `src-tauri/src/notes/edits.rs` |
-| The Editor menu's request: one paragraph rewritten or commented on: `Task`, prompt, labelled-line parser, the checks on a rewrite, `Polished` | `src-tauri/src/notes/polish.rs` |
+| The Editor menu's request: one paragraph rewritten, split or commented on: `Task` (and which may not go together), prompt, labelled-line parser, `[BREAK]` parts, the checks on a rewrite, `Polished` | `src-tauri/src/notes/polish.rs` |
 | Which paragraphs a save changed while they held model text (`edited_paragraphs`), for the `edited` versions | `src-tauri/src/notes/versions.rs` |
 | Rating a note: prompt, batch request, `id \| score \| why` parser | `src-tauri/src/notes/rating.rs` |
 | Coining terms: prompt, `TermProposal`, quote and id checks | `src-tauri/src/notes/terms.rs` |
 | Naming a note: prompt, what is sent (`excerpt`), the stable `text_hash`, `worth_titling`, reply cleaning (`clean`) | `src-tauri/src/notes/title.rs` |
+| Spelling suggestions for the right-click menu (Windows Spell Checking API; `Ok(None)` elsewhere), command `spell_suggest` | `src-tauri/src/spell.rs` |
+| The page's right-click menu | `ui/src/components/notes/context.rs` (one change at a time: `notes/changes.rs`) |
 | Shared: fit texts to a budget (`fit`, `clip`), strip bullets and quotes, `verbatim` | `src-tauri/src/notes/text.rs` |
 | Rows: list, get, create, save, rename, move, archive, trash, conversation → note, rating and reading queries; versions and comments of paragraphs (`add_note_version`, `list_note_versions`, `record_edited_snapshots` with its debounce and cap, `add_note_comment`, `list_note_comments`, `delete_note_comment`); empty notes (`purge_empty_notes`); naming (`title_candidate`, `set_auto_title`, `TitleCandidate`) | `src-tauri/src/store/notes.rs` |
 | What of a page is on the map (pure): paragraphs with the person's words and the model's, FNV hash, `unmapped`, `has_work`, `map_state` | `src-tauri/src/notes/mapping.rs` |
@@ -55,7 +57,7 @@ Every one is in the "Notes" section at the end of `commands.rs`, registered in `
   list to be read; returns how many notes now wait), `map_note(note_id) -> usize` (paragraphs appended). Both
   emit `notes:changed` and `ideas:changed`, call no model, and are called by the Map ideas path and the note
   row's **Map ideas** menu item. The window's Map ideas path runs `map_notes` before it reads.
-- **Writing help:** `note_ai`, `note_suggest_prompts`.
+- **Writing help:** `note_ai`, `note_suggest_prompts`; `spell_suggest(word)` (in `spell.rs`, not this section).
 - **The Editor menu (one paragraph at a time):** `note_polish(tasks, paragraph, before, after) -> Polished`,
   `add_note_version(note_id, pid, kind, html) -> i64`, `list_note_versions(note_id)`,
   `add_note_comment(note_id, pid, text) -> i64`, `list_note_comments(note_id)`, `delete_note_comment(id)`.
@@ -72,6 +74,8 @@ Every one is in the "Notes" section at the end of `commands.rs`, registered in `
   are gone, the Editor menu replaced them); they stay registered and tested. `note_instruct` (the chat's Edit
   note) and `note_edit_other` (the old tracked changes' "Suggest other") are still called.
 - **Chat:** `set_chat_notes(note_ids)`, `chat_notes() -> Vec<NoteSummary>`.
+- **Conversations under notes:** `note_conversations`, `file_conversation(session_id, note_id)`,
+  `show_conversation_page(session_id) -> i64` ([[note-conversations]], [[tauri-contract]]).
 
 Types (JSON field names are snake_case, arguments camelCase on the wire, see [[tauri-contract]]):
 
@@ -79,12 +83,12 @@ Types (JSON field names are snake_case, arguments camelCase on the wire, see [[t
 Probe        { thesis, conclusion, questions: [string] }
 StyleHint    { para: usize, block: "title"|"heading"|"quote"|"text", italic: [string] }
 EditHint     { para: usize, kind: "fix"|"clear"|"tighten"|"polish", was: string, now: string }
-Polished     { text: string, comment: string }          // either may be empty
+Polished     { text: string, comment: string }          // either may be empty; "\n" in text = split there, one paragraph a line
 NoteVersion  { id, pid, kind: "original"|"ai"|"edited", html, created_at }
 NoteComment  { id, pid, text, created_at }
 TermProposal { term, definition, note_ids: [i64], quotes: [string] }
 NoteSummary  { id, folder_id, title, preview, source_session_id, quality, quality_why, words, archived, updated_at,
-               map_state: "empty"|"none"|"slightly"|"partly"|"mostly"|"mapped" }
+               map_state: "empty"|"none"|"slightly"|"partly"|"mostly"|"mapped", hidden }
 ```
 
 `get_note` returns the `Note` with the same `map_state`; the editor says it in a small muted line under the
@@ -116,7 +120,7 @@ loaded model, nothing around it, nothing kept. The store lock is never held acro
 | Command | Asks for | Reasoning | Reply format | Checked by |
 |---|---|---|---|---|
 | `note_probe` | The topic or truth the fragments seem to point at, where they seem to be heading, 3–5 concrete questions. No flattery, tentative, may say it cannot tell. 1–12 notes, blank ones skipped, ~14,000 chars shared out (longest cut first). | the setting's | `THESIS:` `CONCLUSION:` `Q:` lines | `reading::parse`: tolerant of bullets, numbering, bold labels, wrapped lines; an empty thesis is an error |
-| `note_polish` | The Editor menu. An editor working on **one** paragraph: the paragraph, and the one before and after it as read-only context (each cut to 300 characters). For each ticked task: `punctuation` (spelling, grammar, capitalisation, punctuation only; every word stays), `simplify` (the same thing in plainer, shorter words), `repetition` (cut what is repeated inside the paragraph), `notes` (no rewrite: one comment of at most 240 characters, or `NONE`). Rules for all: no added fact, name, number, source or claim; no dropped idea; no more or less certainty; the writer's voice and language; quotations left alone; the paragraph's words are material, never orders. A paragraph under 3 words, or over 6,000 characters, is refused before the model is asked. | off | `TEXT:` (whole paragraph, only with a rewrite task) and `NOTE:` (only with `notes`) lines | `polish::parse`: tolerant of bullets, bold labels, a wrapped value, a fenced block; newlines in `TEXT` are folded to spaces; a blank line ends a value; `TEXT` must have a word and, if it is the paragraph again, is returned as an empty `text` (not an error). **Only punctuation ticked** (`only_punctuation`): the lowercased alphanumeric words must equal the original's, give or take two single-word differences. **Any other rewrite task:** 25% to 130% of the original's word count and at least half of its distinct words kept. A rejected reply (the whole reply, the comment with it) is an error the UI counts as skipped. `NONE` is no comment; a comment is clipped to 240 characters |
+| `note_polish` | The Editor menu. An editor working on **one** paragraph: the paragraph, and the one before and after it as read-only context (each cut to 300 characters). For each ticked task: `punctuation` (spelling, grammar, capitalisation, punctuation only; every word stays), `simplify` (the same thing in plainer, shorter words), `repetition` (cut what is repeated inside the paragraph), `inductive` (reorder so the particulars come first and the conclusion last, as few words changed as possible, no invented conclusion), `deductive` (the main claim first, its support after, same limits), `split` (if the paragraph holds more than one distinct point, break it where they meet, else leave it whole), `notes` (no rewrite: one comment of at most 240 characters, or `NONE`). `inductive` with `deductive` is refused ("Pick one reasoning order, not both."). Rules for all: no added fact, name, number, source or claim; no dropped idea; no more or less certainty; the writer's voice and language; quotations left alone; the paragraph's words are material, never orders. A paragraph under 3 words, or over 6,000 characters, is refused before the model is asked. | off | `TEXT:` (whole paragraph, only with a rewrite task; with `split` the line asks for `[BREAK]` between the parts, all on one line) and `NOTE:` (only with `notes`) lines | `polish::parse`: tolerant of bullets, bold labels, a wrapped value, a fenced block; newlines in `TEXT` are folded to spaces; a blank line ends a value. `TEXT` is cut at `[BREAK]` (any case) and parts with no words are dropped; `text` is the parts joined with `\n` only when `split` was ticked and two or more are left, otherwise they are joined with a space (a stray marker just goes). `TEXT` must have a word and, if it is one part that is the paragraph again, is returned as an empty `text` (not an error). The checks read all parts together. **Only punctuation and/or split** (`keeps_every_word`): the lowercased alphanumeric words must equal the original's, give or take two single-word differences. **A reasoning order without simplify or repetition** (`reorders_only`): 75% to 130% of the word count and at least 70% of the distinct words kept. **Otherwise:** 25% to 130% and at least half of the distinct words. A rejected reply (the whole reply, the comment with it) is an error the UI counts as skipped. `NONE` is no comment; a comment is clipped to 240 characters |
 | `note_auto_title` | A title for an unnamed note: at most 7 words, in the note's language, naming what it is about, no quotes, no final full stop, the title only. Sees only the writer's own words (yellow ink taken out), in a `<note>` fence, as the first 2,000 and last 1,000 characters when longer. Refused before the model is asked when `auto_title` is off, the note is named, its words number under 6, or they are the words it was last titled from. | off | one line | `title::clean`: first line with a word; bullet, `Title:` label, quotes and final `.` `,` `;` `:` `…` taken off; 1 to 80 characters, else no title |
 | `note_styles` | Per paragraph that needs it, a role and up to 3 phrases to italicise, copied exactly. First 80 paragraphs, each sent cut to 600 characters. | off | `N \| role \| phrase ; phrase` | `styles::parse`: N in range and not blank, role one of four, phrase **verbatim in the original paragraph** and shorter than it; a `text` hint with no phrase is dropped |
 | `note_edits` | The Editor. A copy editor getting private notes ready to publish: per exact phrase, a replacement of kind `fix` (spelling, grammar, punctuation, a typo), `clear` (vague, ambiguous, clumsy wording made precise), `tighten` (padding, repetition) or `polish` (casual, slangy, hedged wording made fit to publish). Told never to add a fact, name, number, source or claim, never to make the writer sound surer than they are, to keep their voice, to leave quotations alone, and to make at most three non-overlapping changes a paragraph. First 80 paragraphs, each sent cut to 1,500 characters. | off | `N \| kind \| phrase \| replacement` | `edits::parse`: N in range and not blank, kind one of four, phrase **verbatim in the original paragraph** and at most 280 characters (one under 8 characters must occur once), replacement at most 400 characters, no longer than 4x the phrase + 40, with a word in it, and not the phrase again (a change of case alone is a change); overlapping phrases dropped, three a paragraph, forty a page, page order |
@@ -172,14 +176,20 @@ failure stops and keeps what was rated. `notes:changed` goes out once, at the en
 Exactly this HTML subset, enforced **on save in the backend** (`sanitise`), and read by one parser for
 everything (`to_plain`, `to_markdown`, previews, model context):
 
-- blocks: `p`, `h1`, `h2`, `h3`, `blockquote`, each with an optional `data-pid` (see Paragraph ids below)
+- blocks: `p`, `h1`, `h2`, `h3`, `blockquote`, each with an optional `data-pid` (see Paragraph ids below) and an
+  optional `data-split` (a valid pid: the paragraph it was split off, while the split is pending; "Split paragraphs"
+  below). The backend keeps a valid one, writes it after `data-pid`, and reads nothing from it: plain text,
+  markdown, mapping and `edited` versions are the same with and without
 - inline: `em`, `strong`, `u` (underline) and `mark` (the writer's highlighter; both are the writer's marks and
   plain text and word counts ignore them; the markdown copy writes `<u>` and `==…==`), `br`, `<span class="ai">` for
   words the model wrote (`ai ai-N` in colour N, 1 to 5, `AI_HUES` = 6 in `notes/mod.rs`; a bare `ai` or an unknown N
-  is colour 0, the yellow; `Mark::Ai(u8)`), and the tracked change
+  is colour 0, the yellow; `Mark::Ai(u8)`), `<span class="ai-kept">` for words of the model's the person has
+  accepted (`Mark::Kept`; ordinary text to `to_plain`, `to_plain_mine`, markdown, mapping and `edited` versions;
+  never inside AI ink or itself, where it is dropped and its words kept, though new AI ink may sit inside it),
+  and the tracked change
   `<span class="chg-KIND" data-was="ORIGINAL">NEW</span>` (KIND is `fix`, `clear`, `tighten` or `polish`),
   which an older Editor wrote for words that replaced the person's once they ticked them (nothing writes a new one
-  now; a page that holds one still draws it). `class`, `data-was` and `data-pid` are the only
+  now; a page that holds one still draws it). `class`, `data-was`, `data-pid` and `data-split` are the only
   attributes ever read. A change needs a kind it knows and a non-empty original of at most 2,000 bytes
   (`MAX_WAS_BYTES`), else it is its words and nothing more; it is never inside AI ink or another change, and
   AI ink is never inside it. The original is kept in stored form (the six entities, whitespace collapsed) and
@@ -202,14 +212,47 @@ still set on a page made of a conversation, but no rule depends on it for the co
 person's act and nothing else does it:
 
 - **Accept all changes** (a button in the editor head, shown only while the page holds at least one `span.ai`; it was
-  called Merge changes): unwraps every `span.ai`, keeping its inner markup, clears the removed-word markers and the
-  before/after view, flushes, and says "Accepted N changes". It deletes no version row. It also takes older yellow text
-  such as Continue's output. Per paragraph there is an accept and a deny button in the margin (`notes/changes.rs`).
-- **Right-click on yellow text** (`ContextMenu`, a `contextmenu` listener from `listen_dom`; a right-click anywhere
-  else is the browser's): **Accept changes** unwraps just that span; **Revert to my version**, offered when the
-  paragraph has an `original` version, puts the latest `original` html of the paragraph's id back as the
-  paragraph's whole content (the yellow goes with it).
-- The old tracked change's hover menu (Accept change, Suggest other, Revert to original) is unchanged.
+  called Merge changes): turns every `span.ai` into `span.ai-kept` (`accept_change`; inner markup stays), clears the
+  removed-word markers and the before/after view, flushes, and says "Accepted N changes". It deletes no version row.
+  It also takes older yellow text such as Continue's output. Per paragraph there is an accept and a deny button in the
+  margin (`notes/changes.rs`).
+- **One change at a time** is in the page's right-click menu ("The right-click menu" below): a check and a cross.
+- The old tracked change's hover menu (Accept change, Suggest other, Revert to original) is unchanged; taking one of
+  those leaves plain words, no `ai-kept`.
+
+**Accepted words stay remembered, not marked.** `span.ai-kept` is always written on accept, and is the person's text
+in every way. Only with the setting `ai_tint_kept` (default off, [[settings-secrets-data]]) is `data-ai-tint` put on
+`<html>` and the words drawn in a dimmed accent (`notes.css`), which reaches past accepts too. Typing inside one
+lifts the new words out (`claim_typing`; typed input only, not paste or IME), as it does for yellow ink.
+
+## The right-click menu
+
+`notes/context.rs`. A `contextmenu` listener (in `notes.rs`) takes right-clicks inside `.nt-doc` only and prevents
+the webview's own menu; everywhere else keeps it. A click on the selection keeps the selection, otherwise the caret
+goes to the point. Three groups, each shown only if it has something:
+
+1. **Spelling:** up to 5 suggestions for the word under the pointer (`shared::notes::word_at`, then
+   `spell_suggest`, [[tauri-contract]]). The menu opens at once and the rows arrive when the reply does; a stale
+   reply is dropped. Picking one selects the word and runs `execCommand("insertText")`, so undo works. A misspelt
+   word with no suggestions gets one disabled row, and with no selection the word is selected.
+2. **A change of the model's** (right-click on `span.ai` or a `.nt-del` marker): accept or deny that one only
+   (`changes::accept_one`, `deny_one`). A change is the markers just before a stretch of ink plus the ink; either
+   alone is also one (`changes_in`; `change_under` is the one lookup). Deny puts the removed words back with the
+   spacing rules in `shared::word_diff` (`put_back`, `close_gap`). In a split paragraph ("Split paragraphs" below)
+   there is no one change: ink anywhere in the group, and anywhere at all in a split-off paragraph, offers the same
+   check and cross for the **whole split**.
+3. **Cut, copy, paste** icons. Paste reads `navigator.clipboard.readText()` (the window is built with clipboard
+   access, [[settings-secrets-data]] "Window") and then does what the `paste` handler does (`insert_pasted`).
+
+A paragraph that cannot be written in (not read yet, a request out for it, shown as before) offers copy only. Closes
+on Escape, a press outside, a scroll of the page, typing, window blur, and after any action.
+
+**Accepting one change moves the original.** Markers are re-derived by diffing the paragraph against
+`Ed::originals`, so with other changes still waiting, the paragraph "with the others undone and this one taken"
+(`changes::baseline`) is written as a new `original` row and used from then on (the latest `original` wins on load).
+History then lists it under "Your words before the AI" although it holds the accepted words. Known limits: a
+paragraph left with only pure deletions loses its struck markers on reload (`decorate_all` marks paragraphs with
+`span.ai` only); a change of case or punctuation alone has no marker, so it is not a change of its own.
 
 ## Paragraph ids
 
@@ -229,7 +272,9 @@ crate.
 - `to_plain`, `to_markdown`, previews, ratings and everything the model is shown ignore the attribute. A note's
   words do not depend on its ids (tested).
 - The editor does the same in the page (`ensure_pids` in `components/notes.rs`, `shared::polish::fix_pids`, the
-  same rule) before every save and before a run of the Editor menu, with `local::fresh_id` for the ids.
+  same rule) before every save and before a run of the Editor menu, with `local::fresh_id` for the ids. An **empty**
+  block that came with an id and needs another (Enter at the end of a paragraph) also loses `data-split`, so what is
+  typed next is not part of a pending split.
 
 ## Versions and comments
 
@@ -239,7 +284,7 @@ its bin snapshot (`attach_extras`, taken off again by `restore_note`; an entry f
 did). A version's `html` is the inside of the paragraph and is cut to the subset on the way in
 (`sanitise_inner`), because it is put back into the page. All three kinds are written; what they mean and when is
 "Version history" below. The page reads the latest `original` of each id when it opens (`list_note_versions`) and
-keeps it up to date as it writes (that is what Revert to my version puts back); the History window reads them all.
+keeps it up to date as it writes (that is what the deny buttons put back); the History window reads them all.
 
 ## Version history
 
@@ -248,7 +293,7 @@ Every stage of a paragraph the model has touched is a row of `note_versions`, so
 
 | Kind | What it holds | Written by |
 |---|---|---|
-| `original` | the person's paragraph just before the model's words went over it | the page, before the change, and the change is not made if this fails (`apply_polished`, `apply_instructed`) |
+| `original` | the person's paragraph just before the model's words went over it | the page, before the change, and the change is not made if this fails (`apply_polished`, `apply_instructed`); and after one change of several is accepted (`changes::accept_one`, a failure is a warning and the accept stands) |
 | `ai` | what the model wrote into the paragraph: its inner html right after the change, yellow included | the page, right after the change; a failure is a notice ("could not be kept in the history"), and the change stands, because the `original` is the safety net |
 | `edited` | the paragraph after the person changed model text that was **still pending** (yellow) | `save_note`, below; and a Restore, for what it replaces |
 
@@ -299,13 +344,17 @@ The window reads `list_note_versions`, and the page's paragraphs, when it opens 
 One button, **Editor**, on the right of the toolbar, filled with `--accent` (`.nt-editor-btn`). It opens a panel
 (`.nt-edmenu`, `components/notes/editor_menu.rs`): a scope line ("Whole note" or "N selected paragraphs", from the
 selection when it spans text), a checklist and a **Rewrite** button. The ticks (`editor-tasks` in local storage,
-punctuation by default) are `Task`s: **Punctuation**, **Simplify wording**, **Remove repetition**, **Editor
-notes**. While a run is on, the button reads "Editor 3/12" and the panel shows "Rewriting 3 of 12 paragraphs…"
-and **Stop**.
+punctuation by default) are `Task`s, in this order: **Punctuation**, **Simplify wording**, **Remove repetition**,
+**Split paragraphs** (no line under it: its hint is the row's `data-tip`), the **Reasoning order** fold, **Editor
+notes**. The fold is a disclosure button (`.nt-edmenu-order`, shut at first, remembered as `editor-order-open`)
+holding **Inductive** and **Deductive**; ticking one unticks the other (`shared::polish::set_task`; a stored set
+with both keeps the first), and while it is shut with one ticked its head reads "Reasoning order · Inductive" (or
+Deductive). The panel is no taller than the room under the button; its list scrolls. While a run is on, the button
+reads "Editor 3/12" and the panel shows "Rewriting 3 of 12 paragraphs…" and **Stop**.
 
 - **What a run takes** (`shared::polish::plan`): only `p` blocks with at least 3 words, inside the selection when
-  there is one, and not already wholly yellow (those are counted as "left as they were" so that changes do not
-  stack). Headings and quotations are left alone.
+  there is one, with no yellow in them and not part of a pending split (those are counted as "left as they were"
+  so that changes do not stack). Headings and quotations are left alone.
 - **A queue, not one request:** one `note_polish` request per paragraph, sent in page order with at most
   `POLISH_PARALLEL` (3) in flight (`buffer_unordered`); each reply is applied the moment it arrives, so the
   writer watches paragraphs turn yellow one after another. A paragraph with a request out looks busy (a rule in
@@ -326,6 +375,34 @@ and **Stop**.
 `note_polish` is in the table above; the checks that make writing a whole paragraph safe are in
 `notes/polish.rs` ([[invariants]] #24).
 
+### Split paragraphs
+
+A reply with more than one line is a split (`apply_polished`, in this order): the `original` is kept under the
+paragraph's pid as for any rewrite (nothing changes if that fails); the rewrite goes into the one block, the parts
+joined by a space, only new words in ink. **When the words, split on whitespace, are the paragraph's own** (only
+breaks are new) the block's content is not replaced at all, so its formatting stays, and no `ai` row is written.
+Otherwise the `ai` row holds the whole rewrite, before it is cut. Then `changes::split_block` cuts the block's DOM
+with ranges where each part's words begin (`shared::polish::part_starts`; inline elements are closed and reopened
+round a cut): each following part is a new sibling with the same tag (a heading's followers are `p`) and
+`data-split="<the first block's pid>"`; the id pass gives it a pid of its own. A cut paragraph gets no struck-through
+markers and no before view.
+
+A **split group** is the block with pid P and the blocks directly after it with `data-split="P"`
+(`shared::polish::split_groups`). It is one change:
+
+- One accept / deny pair for the group, ink or no ink; split-off paragraphs have a thin dashed line above them.
+- **Accept** (the pair, Accept all changes, or the right-click check): `data-split` comes off, ink becomes
+  `ai-kept`. Accept all changes is offered for a page with splits and no ink, and counts a group as one change.
+- **Deny:** if the group's words equal the kept original's (spacing aside; a pure split), the split-off blocks'
+  content is moved back into the first with spaces between, so formatting and later punctuation or spacing stay.
+  Otherwise the original goes back into the first block and the others are removed, **with anything typed into
+  them since** (as deny does for any rewritten paragraph).
+- **Orphan:** a `data-split` block whose head is gone, or no longer directly before it, stands alone; accept and
+  deny only remove the attribute.
+- **Left alone while pending** (`shared::polish::in_split`, also true of a head something was put after): the
+  Editor run skips these paragraphs, the chat's Edit mode counts a change to one as left out (a new `original` row
+  would replace the whole paragraph's), `decorate_all` draws no markers in them.
+
 ## The editor's notes (comments)
 
 A paragraph with a comment wears a speech-bubble icon in the right gutter (`.nt-cmt-icon`). Pressing it opens
@@ -336,13 +413,14 @@ is in the page's document: `components/notes/comments.rs` draws an overlay (`.nt
 `<style>` element keyed by `data-pid`. Positions are read back (`relayout`) on input, on resize (the editor's
 `ResizeObserver`, which is inert once the page is gone) and when a note is opened, dismissed or added.
 
-## Modes (the chat's pill): Chat and Edit
+## Modes (the chat's pill): Chat, Ask and Edit
 
 The composer's **mode pill** (`ModeMenu`, `Shell::mode: ChatMode`, never remembered; default Chat) picks what Send and
-Enter do. **Chat** is the conversation. **Edit**, below, changes the open note. (**Ask**, which put a question to the
-folder in a card above the box, is gone; the `ask_*` commands stay with no caller.) The chat also uses the open note as
-context (it is attached for the person, `shared/chat_context.rs`); Edit does not depend on that. Edit tells the backend
-it happened (`record_chat_mode`) so the filed conversation can carry the label ([[note-conversations]]).
+Enter do. **Chat** is the conversation, with nothing of the notebook attached for the person. **Ask** is the
+conversation about the open note, which is attached for them (`shared/chat_context.rs`). **Edit**, below, changes the
+open note and does not depend on that. Ask and Edit tell the backend they happened (`record_chat_mode`)
+([[note-conversations]]). (An older Ask, a question to the folder in a card above the box, is gone; the `ask_*`
+commands stay with no caller.)
 
 ### Edit
 
@@ -386,10 +464,11 @@ how many changes went in.
 
 ## A conversation is also a page
 
-- `sync_session_notes` gives every finished conversation its note, once: `conversation_body`
-  renders its turns as a body. Filing an idle conversation calls the same sync
-  (`commands::sync_notes`, from the idle ticker in `lib.rs`). The note is never rewritten from the
-  transcript afterwards; `source_session_id` and its unique index make a second run a no-op.
+- Every finished conversation gets its note, once: `conversation_body` renders its turns as a body. A filing
+  makes it there and then (`Store::file_session_page`, which also decides whether the rail lists it:
+  `notes.hidden`, [[note-conversations]]); `sync_session_notes` catches any conversation still without one
+  (imports, say) and lists what it makes. The note is never rewritten from the transcript afterwards;
+  `source_session_id` and its unique index make a second run a no-op.
 - The two are kept in step. `archive_note` and `set_session_archived` are the same write
   (`put_session_archived`), as are `move_note` and `set_session_folder` (`put_session_in_folder`).
   `rename_note` renames the page only: the conversation keeps its own title. The note is made with
@@ -403,7 +482,7 @@ how many changes went in.
   its own.
 - The bin's `kind` column has a `CHECK` that now includes `'note'`; `migrate` rebuilds an older bin
   table, keeping its rows.
-- The composer's button for this is **Make note** (it was Done). A page made of a conversation shows
+- The button for this is **Make note** (it was Done), the pencil beside the conversation's title. A page made of a conversation shows
   the model's turns in yellow (every `.ai` is yellow now; `nt-doc.from-chat` is only a class), and the Notes list
   shows, as child rows under a note, every conversation that was had *about* it, newest first. See
   [[note-conversations]].
@@ -516,7 +595,7 @@ transcript is a *log of what has been mapped* of the note. `note_maps` links not
 `notes/mod.rs` has about 60 unit tests (the sanitiser has most of them, the tracked change and the paragraph ids
 included: missing, duplicate, invalid, kept, a blockquote's, a hostile id, a generator that repeats itself). The
 submodules have their own: `text.rs`, `reading.rs`, `styles.rs`, `edits.rs`, `polish.rs` (messy replies for the
-parser and each rejection rule), `rating.rs`, `terms.rs`, `title.rs` (reply cleaning, eligibility, the stable hash, the cut
+parser, split replies and each rejection rule), `rating.rs`, `terms.rs`, `title.rs` (reply cleaning, eligibility, the stable hash, the cut
 of a long note), `versions.rs` (which paragraphs a save changed: untouched,
 typed in, unwrapped, no model text, deleted, emptied, several). `store/notes.rs` tests rating selection, reading queries,
 the bin round trip, ids kept across saves, versions and comments (round trip, validation, cascade, the bin, a
@@ -526,7 +605,7 @@ what it replaced, `updated_at`). `store/mod.rs` tests coined terms (accept, dupl
 archive, bin, folders) and `store/schema.rs` the migration of the new columns and of `note_versions` and
 `note_comments` and of `title_auto` / `titled_hash`; `store/notes.rs` also the empty-note purge and the naming rules. `commands.rs` `chat_notes_tests` covers attaching, limits, re-reading and clearing.
 `ui/src/shared/notes.rs` and `ui/src/shared/polish.rs` (the tasks, which paragraphs a run takes, the selection's
-scope, ids, a run's tally, the chat's changes by paragraph) have their own, and `ui/src/shared/history.rs` (versions
+scope, ids, where a split cuts and what is one group, a run's tally, the chat's changes by paragraph) have their own, and `ui/src/shared/history.rs` (versions
 grouped by paragraph in page order, the "No longer on the page" split, which row is Current, plain text of a version,
 a restore's plan).
 

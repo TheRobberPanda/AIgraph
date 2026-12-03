@@ -1,6 +1,6 @@
 //! What the person has said their words mean, and small marks used wherever
-//! ideas and conversations are listed (the mode labels). Was `Definitions.tsx`,
-//! `Addenda.tsx`, `ImportNote.tsx`, `NoIdeas.tsx`.
+//! ideas and conversations are listed. Was `Definitions.tsx`, `Addenda.tsx`,
+//! `ImportNote.tsx`, `NoIdeas.tsx`.
 
 use std::collections::HashSet;
 
@@ -17,7 +17,6 @@ use crate::icons::{IconArchive, IconClose, IconDefinitions, IconPencil, IconTras
 use crate::shared::chat::{delete_session, set_session_archived, SessionSummary};
 use crate::shared::i18n::{t, tv};
 use crate::shared::ideas::{on_ideas_changed, Addendum};
-use crate::shared::note_convs::mode_labels;
 use crate::shared::small::{
     edit_definition, list_definitions, remove_definition, set_definition_archived, Definition,
 };
@@ -55,31 +54,6 @@ pub fn Addenda(addenda: Vec<Addendum>) -> impl IntoView {
             }
         })
         .collect::<Vec<_>>()
-}
-
-/// What a conversation was used for, as one small pill per mode: ask, edit,
-/// chat, always in that order, whatever order `modes` arrives in. Words the
-/// app does not know are not drawn, and with no modes nothing is. `compact`
-/// is for a row that is short of room.
-///
-/// Replaces the old conversation marks (Imported, Short, No model), which were
-/// worked out in the window from the conversation's size and model.
-#[component]
-pub fn ModeLabels(
-    #[prop(into)] modes: Vec<String>,
-    #[prop(optional)] compact: bool,
-) -> impl IntoView {
-    let labels = mode_labels(&modes);
-    (!labels.is_empty()).then(|| {
-        view! {
-            <span class=if compact { "mode-labels compact" } else { "mode-labels" }>
-                {labels
-                    .into_iter()
-                    .map(|m| view! { <span class="mode-label">{m}</span> })
-                    .collect::<Vec<_>>()}
-            </span>
-        }
-    })
 }
 
 /// The conversations here that produced nothing, listed rather than swept.

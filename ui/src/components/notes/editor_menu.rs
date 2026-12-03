@@ -1,14 +1,14 @@
 //! The Editor menu: one button on the toolbar, filled with the accent colour, and
 //! the panel it opens. Tick what the editor should do (punctuation, simpler
-//! wording, repetition, comments instead of changes), press Rewrite, and it goes
-//! through the page a paragraph at a time. Each paragraph is its own request to
-//! the model (`note_polish`), so it reads that paragraph and no other, and its
-//! reply goes into the page the moment it arrives: the writer watches the text
-//! turn yellow, a paragraph after another.
+//! wording, repetition, splitting, a reasoning order, comments instead of
+//! changes), press Rewrite, and it goes through the page a paragraph at a time.
+//! Each paragraph is its own request to the model (`note_polish`), so it reads
+//! that paragraph and no other, and its reply goes into the page the moment it
+//! arrives: the writer watches the text turn yellow, a paragraph after another.
 //!
 //! What a run takes (`shared::polish::plan`): paragraphs of three words or more,
-//! inside the selection when there is one, that are not yellow already, so that
-//! changes do not stack. Requests are queued in page order with at most
+//! inside the selection when there is one, that are not yellow or part of a
+//! pending split already, so that changes do not stack. Requests are queued in page order with at most
 //! `POLISH_PARALLEL` out at once; a failure ends one paragraph's request and
 //! nothing else, and Stop ends the dispatching while the replies already out are
 //! still taken. Closing the note ends the run, since its state lives in the
@@ -23,9 +23,14 @@
 //! says again), which is then kept in turn as an `ai` version (History shows the
 //! three stages of a paragraph). The words that went are marked in the page, not
 //! stored (`changes::decorate`). A note, if there is one, is added beside it.
+//! A reply of several lines is a split: the paragraph is rewritten as one in the
+//! same way (left as it is, formatting and all, when only the breaks are new),
+//! then cut into blocks (`changes::split_block`) that are settled together, with
+//! no struck-through words.
 //! Undo (Ctrl+Z) may not take a rewrite back, since the page is changed
 //! from outside the browser's editing commands; the kept original is what
-//! brings it back (right-click the yellow words, Revert to my version).
+//! brings it back (the cross beside the paragraph, or on a change in the
+//! right-click menu; History holds every stage).
 
 use futures::StreamExt;
 use leptos::ev;
@@ -39,7 +44,7 @@ use super::{
     block_at, block_by_pid, blocks, holds, keep_selection, partial, pid_of, read_infos, selection,
     Ed,
 };
-use crate::icons::IconSliders;
+use crate::icons::{IconChevron, IconSliders};
 use crate::local::{listen_dom, store, stored};
 use crate::shared::escape::use_escape_layer;
 use crate::shared::i18n::{t, tv};
@@ -47,12 +52,15 @@ use crate::shared::notes::{add_note_comment, add_note_version, canonical_html, n
 use crate::shared::notice::{notify, warn};
 use crate::shared::word_diff::word_diff;
 use crate::shared::polish::{
-    neighbours, plan, scope_len, selection_scope, tasks_from_stored, tasks_to_stored, Outcome,
-    Tally, Task, POLISH_PARALLEL,
+    neighbours, plan, reply_parts, same_words, scope_len, selection_scope, set_task,
+    tasks_from_stored, tasks_to_stored, Outcome, Tally, Task, POLISH_PARALLEL,
 };
 
 /// Where the ticks are remembered.
 const TASKS_KEY: &str = "editor-tasks";
+
+/// Where it is remembered whether the reasoning orders are shown.
+const ORDER_OPEN_KEY: &str = "editor-order-open";
 
 // ── the button and its panel ────────────────────────────────────────────────
 
@@ -109,17 +117,18 @@ pub(super) fn EditorMenu(ed: Ed) -> impl IntoView {
 
 /// Where the panel goes: under the button, its right edge on the button's, kept
 /// inside the window. Only the stylesheet knows its width in the person's own
-/// text size, so the clamp is done there.
+/// text size, so the clamp is done there. No taller than the room below the
+/// button: past that its list scrolls.
 fn panel_style((right, bottom): (f64, f64)) -> String {
+    let top = bottom + 6.0;
     format!(
         "left: clamp(8px, calc({right}px - min(23rem, 92vw)), calc(100vw - min(23rem, 92vw) - 8px)); \
-         top: {}px;",
-        bottom + 6.0
+         top: {top}px; max-height: calc(100vh - {top}px - 8px);"
     )
 }
 
-/// The panel: what is in scope, the four things the editor can do, and the
-/// button that starts it. Mounted while it is open, so its Escape layer and its
+/// The panel: what is in scope, what the editor can do, and the button that
+/// starts it. Mounted while it is open, so its Escape layer and its
 /// listener last only that long.
 #[component]
 fn EditorPanel(
@@ -147,15 +156,50 @@ fn EditorPanel(
         Some(s) => tv("notes_ed_scope_n", &[("n", &scope_len(s))]),
     };
     let tick = move |task: Task, on: bool| {
-        ticked.update(|all| {
-            all.retain(|t| *t != task);
-            if on {
-                all.push(task);
-            }
-        });
+        ticked.update(|all| set_task(all, task, on));
         store(TASKS_KEY, &tasks_to_stored(&ticked.get_untracked()));
     };
     let go = move |_| start_rewrite(ed, ticked.get_untracked());
+    let row = move |task: Task| {
+        // Split says what it does on hover, not in a line of its own.
+        let split = task == Task::Split;
+        view! {
+            <li>
+                <label
+                    class="nt-edmenu-item"
+                    data-tip=move || split.then(|| t(task.hint_key()))
+                >
+                    <input
+                        type="checkbox"
+                        prop:checked=move || ticked.with(|all| all.contains(&task))
+                        on:change=move |e: ev::Event| tick(task, event_target_checked(&e))
+                    />
+                    <span class="nt-edmenu-text">
+                        <span class="nt-edmenu-name">{move || t(task.label_key())}</span>
+                        {(!split).then(|| view! {
+                            <span class="nt-edmenu-hint">{move || t(task.hint_key())}</span>
+                        })}
+                    </span>
+                </label>
+            </li>
+        }
+    };
+    // The reasoning orders are folded away until asked for. The head names the
+    // one that is ticked while they are, so that nothing is on unseen.
+    let order_open = RwSignal::new(stored(ORDER_OPEN_KEY).as_deref() == Some("1"));
+    let toggle_order = move |_| {
+        let open = !order_open.get_untracked();
+        order_open.set(open);
+        store(ORDER_OPEN_KEY, if open { "1" } else { "0" });
+    };
+    let order_title = move || {
+        let title = t("notes_ed_order");
+        let chosen = ticked.with(|all| all.iter().copied().find(|task| task.is_order()));
+        match chosen {
+            Some(task) if !order_open.get() => format!("{title} · {}", t(task.label_key())),
+            _ => title,
+        }
+    };
 
     view! {
         <div
@@ -171,24 +215,22 @@ fn EditorPanel(
                 <span class="nt-edmenu-scope">{scope_line}</span>
             </div>
             <ul class="nt-edmenu-list">
-                {Task::ALL
-                    .into_iter()
-                    .map(|task| view! {
-                        <li>
-                            <label class="nt-edmenu-item">
-                                <input
-                                    type="checkbox"
-                                    prop:checked=move || ticked.with(|all| all.contains(&task))
-                                    on:change=move |e: ev::Event| tick(task, event_target_checked(&e))
-                                />
-                                <span class="nt-edmenu-text">
-                                    <span class="nt-edmenu-name">{move || t(task.label_key())}</span>
-                                    <span class="nt-edmenu-hint">{move || t(task.hint_key())}</span>
-                                </span>
-                            </label>
-                        </li>
-                    })
-                    .collect_view()}
+                {[Task::Punctuation, Task::Simplify, Task::Repetition, Task::Split].map(row).collect_view()}
+                <li>
+                    <button
+                        type="button"
+                        class="nt-edmenu-order"
+                        aria-expanded=move || order_open.get().to_string()
+                        on:click=toggle_order
+                    >
+                        <IconChevron />
+                        <span class="nt-edmenu-name">{order_title}</span>
+                    </button>
+                    {move || order_open.get().then(|| view! {
+                        <ul class="nt-edmenu-sub">{Task::ORDERS.map(row).collect_view()}</ul>
+                    })}
+                </li>
+                {row(Task::Notes)}
             </ul>
             <div class="nt-edmenu-foot">
                 {move || match ed.run.get() {
@@ -396,28 +438,42 @@ async fn apply_polished(ed: Ed, job: &Job, reply: Polished) -> Outcome {
         }
         // The page may have moved while it was being kept.
         let Some(block) = find() else { return Outcome::Skipped };
-        // Only the words that are new are the model's ink; the ones the writer
-        // had stay theirs, however much of the paragraph the reply says again.
-        let hue = ed.doc_el().map_or(0, |doc| changes::page_hue(&doc));
-        let pieces = word_diff(&job.text, &reply.text);
-        block.set_inner_html(&changes::pieces_html(&pieces, hue));
+        // A split comes back as one paragraph a line. It goes in as one first,
+        // and is cut after.
+        let parts = reply_parts(&reply.text);
+        let whole = parts.join(" ");
+        // With only the breaks new there is nothing to write over, and what the
+        // paragraph holds, formatting included, is left as it is.
+        let breaks_only = parts.len() > 1 && same_words(&[&job.text], &whole);
+        if !breaks_only {
+            // Only the words that are new are the model's ink; the ones the writer
+            // had stay theirs, however much of the paragraph the reply says again.
+            let hue = ed.doc_el().map_or(0, |doc| changes::page_hue(&doc));
+            block.set_inner_html(&changes::pieces_html(&word_diff(&job.text, &whole), hue));
+        }
         let _ = ed.originals.try_update_value(|o| {
             o.insert(job.pid.clone(), original.clone());
         });
-        rewrote = true;
         // What the paragraph says now is the editor's stage of it. Kept after the
         // page is changed, and a failure to keep it does not undo the rewrite: the
         // original is what makes that safe.
         let rewritten = canonical_html(&block.inner_html());
-        // Marked changed, so the usual autosave stores it.
+        let split = parts.len() > 1 && changes::split_block(&block, &parts);
+        rewrote = split || !breaks_only;
+        // Marked changed, so the usual autosave stores it, and the paragraphs
+        // split off get ids.
         ed.touch();
         ed.reposition();
-        if add_note_version(ed.id, &job.pid, "ai", &rewritten).await.is_err() {
+        // A split that changed no word has nothing of the model's to keep.
+        if !breaks_only && add_note_version(ed.id, &job.pid, "ai", &rewritten).await.is_err() {
             notify(t("notes_hist_ai_unsaved"));
         }
         // What went is struck through in red where it stood, and the paragraph
-        // can now be flipped between the two.
-        changes::decorate(&block, &original);
+        // can now be flipped between the two. Not for a split: one part set
+        // against the whole original would show the rest as removed.
+        if !split {
+            changes::decorate(&block, &original);
+        }
         comments::relayout(ed);
     }
     let mut commented = false;

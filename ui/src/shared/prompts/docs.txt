@@ -1,15 +1,28 @@
 AIgraph is a desktop app for thinking out loud with a language model.
 
 Talking: the Think tab is the chat. Type or dictate (microphone button), press
-Send. Make note files the conversation into the current folder as a note (what
-was said goes in, the model's turns in yellow); New files it and starts another. Call mode sends when you stop talking and reads answers aloud.
-The mode pill in the composer bar picks what the box does: Ask (question the
-folder's conversations; the answer appears above the box and is not part of the
-conversation), Edit (change the open note as you describe, as tracked changes)
-or Chat (the conversation). While a note is open it is the chat's context: it
-rides on the latest message and is named on a chip above the box, whose cross
-takes it off. "Other conversations" under the box lists the conversations had
-about the same notes.
+Send. Two icons beside the conversation's name: Make note files the conversation
+into the current folder as a note (what was said goes in, the model's turns in
+yellow); New (the plus) files it and starts another. Call mode sends when you
+stop talking and reads answers aloud.
+The mode pill in the composer bar picks what the box does: Chat (the
+conversation; the model gets only what is typed), Ask (the conversation about
+the open note, which is sent along with the message and named on a chip above
+the box, whose cross takes it off) or Edit (change the open note as you
+describe). "Other conversations" under the box lists the conversations had about
+the same notes.
+Where conversations go: each is filed under the note that was open when its
+first message was sent, and shown under that note in the Notes list (two by
+default, "more" shows the rest; Settings → Layout changes the number or turns it
+off). With no note open it goes to "Noteless conversations", a folded section
+under the notes. Drag a conversation onto another note, or onto that section, to
+move it. Make note also lists the conversation as a page of its own; New does
+not (right-click the conversation → Make note adds it later).
+Notes editor: right-click for spelling suggestions, cut, copy and paste, and, on
+a change the model made, a check or cross for that one change. The Editor button
+rewrites paragraphs: punctuation, simpler wording, repetition, Split paragraphs,
+Reasoning order (inductive or deductive), or comments only. Settings →
+Appearance can keep a tint on the model's words after they are accepted.
 The model pill at the top centre picks the chat model: Local (runs in the
 app), LM Studio or Ollama (found automatically), Cloud API (Anthropic,
 OpenRouter, any OpenAI-compatible endpoint — sends text off the machine), or
@@ -24,8 +37,7 @@ again" re-reads it. Reading a hundred or more on a cloud model spends credit
 and can hit rate limits — a cheap or local model is better for big backlogs.
 
 Ideas tab: everything read out of the folder, grouped by conversation, with
-subject chips (the tags on ideas — a conversation's own category is the rail's,
-a different thing) to filter. Map tab: conversations and ideas
+subject chips (the tags on ideas, not a conversation's category) to filter. Map tab: conversations and ideas
 drawn as galaxy, nodes or simplified; style and spacing in
 the map's Arrange menu. Definitions tab: terms the person defined. Outputs
 tab: a shelf of everything the folder has been made into; its first book,

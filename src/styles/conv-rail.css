@@ -24,6 +24,49 @@
 }
 .rail-conv-row:focus-visible .rail-name { color: var(--accent); }
 
+/* "more" under a note's first conversations, and "less" once all are out: a
+   quiet word, in line with their titles. */
+.rail-item.rail-child.rail-more { padding-top: 0; }
+.rail-more-btn {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 0.62rem;
+  cursor: pointer;
+}
+.rail-more-btn:hover,
+.rail-more-btn:focus-visible { color: var(--accent); }
+
+/* The head of the noteless conversations. A row of the same list, so that one
+   can be dropped on it; the heading fills it. */
+.rail-item.rail-loose { padding: 0; border-bottom: none; }
+
+/* Dragging a conversation: the rows it would land on, and its name at the
+   pointer. */
+.rail-item.rail-drop { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.rail-drag {
+  position: fixed;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  max-width: 16rem;
+  padding: 0.25rem 0.55rem;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--fg);
+  font-size: 0.75rem;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.rail-drag span { overflow: hidden; text-overflow: ellipsis; }
+.rail-drag svg { flex: none; width: 0.8rem; height: 0.8rem; }
+body:has(.rail-drag) { user-select: none; cursor: grabbing; }
+body:has(.rail-drag) .rail-scroll button { cursor: grabbing; }
+
 /* ---- Down the edge of the chat ---- */
 
 .conv-mini {

@@ -1,23 +1,28 @@
-//! The open note as the chat's context, and the other conversations about the
-//! notes the chat is about.
+//! The open note as the context of the chat's Ask mode, and the other
+//! conversations about the notes the chat is about.
 //!
-//! The owner decided the chat should use the note being written as context
-//! when it needs it. That is done with the machinery that already existed for
-//! attaching notes by hand (`set_chat_notes`): the note rides on the latest
-//! message only, in the `[notes]` block, and is never stored. So invariant 1's
-//! attached-notes exception already covers it and the backend learns nothing
-//! new. What is decided here is only *which ids to attach*, and it is plain
-//! logic so it can be tested; `app/shell.rs` runs it and talks to the backend.
+//! The owner decided the chat should use the note being written only when the
+//! person is asking about it: Ask mode attaches it, Chat gives the model nothing
+//! but what is typed, and Edit has its own command. Attaching is done with the
+//! machinery that already existed for attaching notes by hand
+//! (`set_chat_notes`): the note rides on the latest message only, in the
+//! `[notes]` block, and is never stored. So invariant 1's attached-notes
+//! exception already covers it and the backend learns nothing new. What is
+//! decided here is only *which ids to attach*, and it is plain logic so it can
+//! be tested; `app/shell.rs` runs it and talks to the backend, passing no open
+//! note unless the mode is Ask.
 //!
 //! The rules:
 //!
-//! * A note that is open is attached for the person ("auto"), unless that would
-//!   pass the twelve-note limit (then nothing is attached, and nothing is said).
-//! * The chat follows the page: when the open note changes, the note that was
-//!   attached for the person goes again.
+//! * In Ask, a note that is open is attached for the person ("auto"), unless
+//!   that would pass the twelve-note limit (then nothing is attached, and
+//!   nothing is said).
+//! * The chat follows the page: when the open note changes, or the mode leaves
+//!   Ask (which is the same as no note being open), the note that was attached
+//!   for the person goes again.
 //! * A note the person attached by hand is never taken off by this logic.
 //! * Taking the auto note off (the chip's cross, or replacing the set by hand)
-//!   keeps it off until a *different* note opens.
+//!   keeps it off until a *different* note opens, or the person picks Ask again.
 
 use crate::shared::note_convs::{for_chat, NoteConversation};
 
@@ -29,7 +34,8 @@ pub const MAX_ATTACHED: usize = 12;
 pub struct Context {
     /// The note attached for the person because it is open, while it is.
     pub auto: Option<i64>,
-    /// An auto note the person took off. It stays off until another note opens.
+    /// An auto note the person took off. It stays off until another note opens
+    /// or Ask is picked again.
     pub off: Option<i64>,
 }
 
@@ -173,6 +179,14 @@ mod tests {
         // And with no auto note at all, a different note opening leaves 1 alone.
         let plan = follow(Context::default(), Why::Opened, Some(6), &[1]);
         assert_eq!(plan.attach, Some(vec![1, 6]));
+    }
+
+    /// What leaving Ask looks like from here: no note is open to the chat.
+    #[test]
+    fn leaving_ask_drops_ours_and_keeps_the_hand_attached() {
+        let plan = follow(auto(5), Why::Opened, None, &[1, 5]);
+        assert_eq!(plan.attach, Some(vec![1]));
+        assert_eq!(plan.context, Context::default());
     }
 
     #[test]

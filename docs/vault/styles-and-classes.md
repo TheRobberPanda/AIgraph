@@ -17,7 +17,7 @@ Rust breaks the look silently ([[invariants]] #17).
 | `src/styles/review.css` | Review, `rv-` prefix | |
 | `src/styles/workbench.css` | The layout Make (the Outputs place's composer) uses, `wb-` prefix | It was shared with Ask until Ask became a mode of the chat |
 | `src/styles/make.css` | Make and the Outputs shelf: `mk2-` prefix, and `shelf-*` (the shelf of books: `shelf`, `shelf-book`, `shelf-book-new`, `shelf-cover`, `shelf-spine`, `shelf-plus`, `shelf-caption`, `shelf-name`, `shelf-meta`, `shelf-rename`, `shelf-page`) plus `make-back`. Not `book-*`: the book writer owns those | |
-| `src/styles/chat-modes.css` | The chat's box: `mode-pick`, `mode-btn`, `mode-caret`, `mode-menu`, `mode-item*` (the mode pill and its small menu: names only, descriptions on the hover), `other-convs*` (the bar under the box), `nt-chat-chip-auto` (the "open note" label), and the `.composer[data-mode]` accent (Edit only) | Imported by `src/main.ts` after `conv-rail.css`. Markup: `components/mode_menu.rs`, `other_convs.rs`, `app/chat.rs`. The Ask card's `ask-card*` rules were deleted with it |
+| `src/styles/chat-modes.css` | The chat's box: `mode-pick`, `mode-btn`, `mode-caret`, `mode-menu`, `mode-item*` (the mode pill and its small menu: names only, descriptions on the hover), `other-convs*` (the bar under the box), `nt-chat-chip-auto` (the "open note" label), and the `.composer[data-mode]` accent (Edit only; Ask looks like Chat) | Imported by `src/main.ts` after `conv-rail.css`. Markup: `components/mode_menu.rs`, `other_convs.rs`, `app/chat.rs`. The Ask card's `ask-card*` rules were deleted with it |
 | `src/styles/hierarchy.css` | The idea hierarchy: the Ideas tab's Hierarchy view, the windows that make a main idea, a main idea's file, the map's Separate mode | `hy-` prefix. Imported by `src/main.ts` after `notes.css`; see the table below |
 | `src/styles/notes.css` | The notebook (home screen): the editor, the list's notes marks, the windows the model's help opens | `nt-` prefix. Imported by `src/main.ts` after `styles.css`, so it can override a `rail-` rule; not listed in `AGENTS.md` ([[drift-log]]) |
 
@@ -50,10 +50,12 @@ Markup that uses them: `ui/src/components/notes.rs` (and its `notes/editor_menu.
 | Classes | What they style |
 |---|---|
 | `nt-shell`, `nt-grid`, `nt-list-col`, `nt-pane`, `nt-solo`, `nt-compact`, `nt-empty*` | The page of the Simple layout and the editor's frame |
-| `nt-ed-head`, `nt-title`, `nt-status`, `nt-chat-mark`, `nt-toolbar`, `nt-tool*`, `nt-scroll`, `nt-page`, `nt-doc` (and `.ai`) | The editor: head, toolbar, the page. **`.nt-doc .ai` is the model's ink and is `--gold` (yellow) by default**: pending AI text until the person accepts it. `.ai-1` to `.ai-5` are the other colours (`--ai-N`, set on `.nt-page`, mixed with `--fg`); these class names are stored in note bodies and read by the backend sanitiser: never rename one. `.nt-doc u` and `.nt-doc mark` are the writer's underline and highlight (also stored). `.nt-doc .nt-del` is an empty marker that draws removed words red and struck through from `data-del` (not stored). `.nt-scroll` hides sideways overflow and keeps a right margin for the notes' icons |
-| `nt-editor-btn` (on `nt-tool`), `nt-edmenu-wrap`, `nt-edmenu` (on `nt-menu`), `nt-edmenu-head`, `nt-edmenu-title`, `nt-edmenu-scope`, `nt-edmenu-list`, `nt-edmenu-item`, `nt-edmenu-text`, `nt-edmenu-name`, `nt-edmenu-hint`, `nt-edmenu-foot`, `nt-edmenu-progress`, `nt-edmenu-go` | The Editor menu: the toolbar's one accent-filled button (`--accent`, `--on-accent`), and its panel. The panel is `position: fixed`, placed by `editor_menu.rs` `panel_style` |
+| `nt-ed-head`, `nt-title`, `nt-status`, `nt-chat-mark`, `nt-toolbar`, `nt-tool*`, `nt-scroll`, `nt-page`, `nt-doc` (and `.ai`) | The editor: head, toolbar, the page. **`.nt-doc .ai` is the model's ink and is `--gold` (yellow) by default**: pending AI text until the person accepts it. `.ai-1` to `.ai-5` are the other colours (`--ai-N`, set on `.nt-page`, mixed with `--fg`); these class names are stored in note bodies and read by the backend sanitiser: never rename one. `.nt-doc u` and `.nt-doc mark` are the writer's underline and highlight (also stored). `.nt-doc .nt-del` is an empty marker that draws removed words red and struck through from `data-del` (not stored). `.nt-scroll` hides sideways overflow and keeps a right margin for the notes' icons. `.ai-kept` (stored too) is accepted words of the model's: drawn as ordinary text unless `<html data-ai-tint>` (setting `ai_tint_kept`) tints it with a dimmed `--accent` |
+| `nt-ctx`, `nt-ctx-group` (`.nt-ctx-spell`, `.nt-ctx-change`, `.nt-ctx-row`), `nt-ctx-item`, `nt-ctx-btn`; `nt-chg-btn` inside it | The note page's own right-click menu (`notes/context.rs`), portalled to the body, z-index 120: spelling rows, the check and cross for one change (larger, gold), cut / copy / paste. A line between groups |
+| `nt-editor-btn` (on `nt-tool`), `nt-edmenu-wrap`, `nt-edmenu` (on `nt-menu`), `nt-edmenu-head`, `nt-edmenu-title`, `nt-edmenu-scope`, `nt-edmenu-list`, `nt-edmenu-item`, `nt-edmenu-text`, `nt-edmenu-name`, `nt-edmenu-hint`, `nt-edmenu-order`, `nt-edmenu-sub`, `nt-edmenu-foot`, `nt-edmenu-progress`, `nt-edmenu-go` | The Editor menu: the toolbar's one accent-filled button (`--accent`, `--on-accent`), and its panel. The panel is `position: fixed`, placed and given its `max-height` by `editor_menu.rs` `panel_style`; `.nt-edmenu-list` is what scrolls. `.nt-edmenu-order` is the Reasoning order disclosure (its chevron turns with `aria-expanded`), `.nt-edmenu-sub` the two rows under it |
+| `[data-split]` (an attribute, not a class; stored in note bodies) | A paragraph split off another while the split is pending: a thin dashed `--accent` line above it (`.nt-doc > [data-split]::after`) |
 | `nt-merge` (and `.nt-compare`) | Accept all changes, in the editor head: gold, because it takes the ink; `.nt-compare` is the accent-coloured before/after flip for the whole page beside it |
-| `nt-chg-layer`, `nt-chg-side` (`.h0`-`.h5`), `nt-chg-btn` (`.yes`, `.no`), `nt-chg-flip` (`.h0`-`.h5`) | The buttons of the paragraphs the model wrote in (`notes/changes.rs`): an overlay in `.nt-page`; accept and deny in the left margin centred on the paragraph, the before/after flip under it. `.hN` sets `--chg` to the edit's ink colour. The before view is a `<style>` rule per `data-pid`, not a class |
+| `nt-chg-layer`, `nt-chg-side` (`.h0`-`.h5`), `nt-chg-btn` (`.yes`, `.no`), `nt-chg-flip` (`.h0`-`.h5`) | The buttons of the paragraphs the model wrote in and of pending splits (`notes/changes.rs`): an overlay in `.nt-page`; accept and deny in the left margin centred on the paragraph (or the whole split group), the before/after flip under it (never for a split). `.hN` sets `--chg` to the edit's ink colour. The before view is a `<style>` rule per `data-pid`, not a class |
 | `nt-selbar`, `nt-selbar-btn` (`.on`), `nt-selbar-sep` | The bar over a selection: bold, underline, highlight, three dots (`notes/selbar.rs`) |
 | `nt-menu-context`, `nt-menu-context-text`, `nt-menu-x` | The accent box in the three-dots panel that holds the selected words, and its close × |
 | `rail-deleted`, `rail-deleted-bar`, `rail-restore` | A row just deleted, held in place with Restore; the bar behind it drains over the 8 s hold (`@keyframes rail-drain`) |
@@ -67,7 +69,7 @@ Markup that uses them: `ui/src/components/notes.rs` (and its `notes/editor_menu.
 | `nt-term*` | One proposal in the Terms sheet |
 | `nt-from-notes` | The "from notes" mark on a coined definition |
 | `nt-chat-line`, `nt-chat-chip`, `nt-chat-chip-text`, `nt-chat-chip-x` | The chip above the chat composer |
-| `composer-mode` (`.busy`), `rail-foot` | The line above the box in Edit mode (the box is tinted by `.composer[data-mode]`, in `chat-modes.css`; the old Edit note switch `composer-edit` is gone, see `mode-*` there); the Notes list's footer row, where `.folder-banner` now sits (`styles.css`) |
+| `composer-mode` (`.busy`), `rail-foot` | The line above the box in Edit mode, and in Ask mode when no note is open (the box is tinted by `.composer[data-mode]`, in `chat-modes.css`; the old Edit note switch `composer-edit` is gone, see `mode-*` there); the Notes list's footer row, where `.folder-banner` now sits (`styles.css`) |
 | `nt-chat-chip-auto` (in `chat-modes.css`) | The "open note" label on the chip above the box, for the note attached because it is open |
 
 ## Class names the conversations code owns (`conv-rail.css`)
@@ -77,7 +79,11 @@ Imported by `src/main.ts` after `notes.css`.
 
 | Classes | What they style |
 |---|---|
-| `rail-child` (`.end`, `.last`), `has-kids` (on a note's `.rail-item`), `rail-conv-row` | A conversation's own row under its note in the Notes list: indented, one line, shorter than a note's row (the windowed list measures the two kinds apart). `.has-kids` and `.rail-child` draw no rule; the rule goes under the `.end` row. Removed with the old three-line list: `rail-convs`, `rail-conv`, `rail-conv-title`, `rail-conv-n`, `rail-conv-more` |
+| `rail-child` (`.end`, `.last`), `has-kids` (on a note's `.rail-item`), `rail-conv-row` | A conversation's own row under its note in the Notes list: indented, one line, shorter than a note's row (the windowed list measures each kind of line apart). `.has-kids` and `.rail-child` draw no rule; the rule goes under the `.end` row. Removed with the old three-line list: `rail-convs`, `rail-conv`, `rail-conv-title`, `rail-conv-n`, `rail-conv-more` |
+| `rail-more` (with `rail-child`), `rail-more-btn` | The quiet "more" / "less" line under a note's first conversations |
+| `rail-loose` | The row holding the head of the noteless conversations |
+| `rail-drop` | On every row of the group a dragged conversation would land on |
+| `rail-drag` | The dragged conversation's name at the pointer, portalled to `body`; while it exists `body:has(.rail-drag)` stops text selection and shows the grabbing cursor |
 | `conv-mini`, `conv-mini-chip` (`.open`, `.live`) | The chat's rail down its left edge: a column of round chips, the lit one is the conversation being had |
 | `nt-doc.from-chat` (in `notes.css`) | Set by `notes.rs` on a page made of a conversation. It no longer changes a colour: `.ai` is `--gold` on every page |
 
@@ -94,9 +100,14 @@ Markup: `ui/src/components/notes_list.rs`, `lists.rs`, `definitions.rs`.
 | `nt-map-line` (`.none`…) | The editor's small muted line under the title, same words; `notes.css` |
 | `open-note` | The **Open the note** button in a note's log (`ConversationFile` head, `source.rs`); no rule of its own, it is a `.btn` |
 | `menu-btn` (`.off`), `context-item` (`.off`) | `.off` greys an action that cannot be used now; its hover hint says why (`MenuItem::off`). The row menu's folding arrow `rail-menu-collapse` was removed: Escape, a click elsewhere or a second right-click puts the words back |
-| `mode-labels` (`.compact`), `mode-label` | The ask / edit / chat pills of a conversation (`ModeLabels`): muted, mono, pushed to the right end of a `.rail-name` |
 
-Removed with the tags: `conv-tag` rules, `.rail-row.imported`, `.import-note.compact` and the icon sizing on `.import-note`
+**The conversation's head** (`styles.css`, `.chat-file*`; markup `ui/src/app/chat.rs`): `chat-file-actions` is the
+pair of icon buttons right of the title (New, Make note), each an `icon-btn` made smaller and borderless until
+hovered; `.icon-btn.busy` keeps Make note lit while it spins.
+
+Removed with the category chips and mode pills: `chat-file-tag`, `mode-labels`, `mode-label`, `group-dot`.
+
+Removed with the older tags: `conv-tag` rules, `.rail-row.imported`, `.import-note.compact` and the icon sizing on `.import-note`
 (`.import-note` itself stays, for Bubik's talk mark), `rail-ideas.none`, `rail-continued`, `chat-subtags`.
 
 ## Class names the hierarchy code owns (`hierarchy.css`)

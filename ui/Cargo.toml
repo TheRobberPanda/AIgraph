@@ -41,6 +41,8 @@ features = [
   "Clipboard", "HtmlCanvasElement", "CanvasRenderingContext2d", "Performance",
   # Notes: the editor is a contenteditable page driven through execCommand.
   "ClipboardEvent", "HtmlDocument",
+  # Notes' right-click menu: whether the click landed inside the selection.
+  "DomRectList",
 ]
 
 [profile.release]

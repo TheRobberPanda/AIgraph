@@ -10,16 +10,21 @@
 //! and the chat's Edit mode (`instruct_note`). Each puts its new wording over a
 //! paragraph's own, and only after the writer's paragraph has been kept as an
 //! `original` version, so that it can be put back (the deny button beside the
-//! paragraph, or right-click the yellow words) however the page has changed
-//! since. Only the words that are new are ink; the ones the writer had stay
-//! their own. Each edit's ink has a colour of its own, and `notes/changes.rs`
-//! gives each edited paragraph its accept and deny buttons and a flip to the
-//! words as they were. The writer takes the model's words as their own, one
-//! paragraph at a time (the accept button), one stretch at a time (right-click:
-//! Accept changes) or all at once (Accept all changes in the head). To drop what
-//! the model wrote the writer deletes it, like any other text. Pages made before this may still hold a
+//! paragraph) however the page has changed since. Only the words that are new
+//! are ink; the ones the writer had stay their own. Each edit's ink has a colour
+//! of its own, and `notes/changes.rs` gives each edited paragraph its accept and
+//! deny buttons and a flip to the words as they were. The writer takes the
+//! model's words as their own one change at a time (the right-click menu,
+//! `notes/context.rs`, which also accepts or denies just that one), one
+//! paragraph at a time (the accept button) or all at once (Accept all changes in
+//! the head). Accepted words are remembered as `span.ai-kept`: the writer's in
+//! every way, tinted only if a setting asks. Pages made before this may still hold a
 //! tracked change (`span.chg-KIND`, the original in `data-was`): hovering one
 //! offers to accept it, to ask for another, or to put the original back.
+//!
+//! The Editor menu can also split a paragraph in several. The new ones carry
+//! `data-split`, the id of the one they came from, until the writer accepts or
+//! denies the split as one change (`notes/changes.rs`).
 //!
 //! Every block has a stable id (`data-pid`), which the backend gives it on save
 //! and which versions and the editor's notes (`notes/comments.rs`) are tied to.
@@ -44,6 +49,7 @@
 
 mod changes;
 mod comments;
+mod context;
 mod editor_menu;
 mod history;
 mod selbar;
@@ -60,9 +66,8 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Element, Node};
 
-use crate::components::lists::{ContextMenu, MenuItem};
-use crate::icons::{IconCheck, IconChats, IconClose, IconPlus, IconRewind};
-use crate::local::{cb, on_cleanup, listen_dom, sleep};
+use crate::icons::{IconCheck, IconChats, IconClose, IconPlus};
+use crate::local::{on_cleanup, listen_dom, sleep};
 use crate::on_bus;
 use crate::shared::escape::use_escape_layer;
 use crate::shared::i18n::{t, tv};
@@ -76,12 +81,13 @@ use crate::shared::notes::{
     PageBlock, NOTES_CHANGED, NOTE_CHANGED, WAS_ATTR,
 };
 use crate::shared::notice::{notify, warn};
-use crate::shared::polish::{self, BlockInfo, PID_ATTR};
+use crate::shared::polish::{self, BlockInfo, SplitMark, PID_ATTR, SPLIT_ATTR};
 use crate::shared::settings::{live_settings, setting};
 use crate::tauri::listen_scoped;
 
 use changes::{ChangeLayer, EditSpot};
 use comments::{CommentLayer, Spot};
+use context::{Context, ContextBox};
 use editor_menu::EditorMenu;
 use history::HistoryButton;
 use selbar::SelectionBar;
@@ -165,7 +171,8 @@ pub fn NoteEditor(
             if open_note.try_get_untracked().flatten().is_some() {
                 return;
             }
-            if let Some(first) = got.ok().and_then(|l| l.into_iter().next()) {
+            // Not a page the rail does not list: that one was never asked for.
+            if let Some(first) = got.ok().and_then(|l| l.into_iter().find(|n| !n.hidden)) {
                 let _ = open_note.try_set(Some(first.id));
             }
         });
@@ -325,8 +332,8 @@ struct Ed {
     /// one selection when it is clicked, and a toolbar button pressed from
     /// there should still know what it was for.
     saved: StoredValue<Option<SendWrapper<web_sys::Range>>>,
-    /// How many stretches of the model's words (yellow) are waiting on the page,
-    /// for the Merge changes button.
+    /// How much of the page waits for the writer (`waiting`): the model's words
+    /// (yellow) and the paragraphs split off, for the Accept all changes button.
     ai_spans: RwSignal<usize>,
     /// What an Editor run has done: paragraphs finished, and in all. `None`
     /// while there is no run.
@@ -373,7 +380,7 @@ impl Ed {
         let blank = page_is_blank(&doc);
         let body = if blank { String::new() } else { canonical_html(&doc.inner_html()) };
         let _ = self.blank.try_set(blank);
-        let waiting = ai_spans(&doc).len();
+        let waiting = waiting(&doc);
         if self.ai_spans.try_get_untracked() != Some(waiting) {
             let _ = self.ai_spans.try_set(waiting);
         }
@@ -649,7 +656,7 @@ fn Editor(
     let bar = RwSignal::new(None::<Captured>);
     let menu = RwSignal::new(None::<Captured>);
     // A right-click on the page, and the menu offered for it.
-    let ai_menu = RwSignal::new(None::<AiMenu>);
+    let context = RwSignal::new(None::<Context>);
     // The tracked change the pointer is on, and the menu that is offered for it.
     let change = RwSignal::new(None::<Hovered>);
     // Bumped to call off a menu that was about to open or close.
@@ -736,7 +743,7 @@ fn Editor(
                     s.body = if page_is_blank(&el) { String::new() } else { canonical_html(&el.inner_html()) };
                     s.dirty = false;
                 });
-                let _ = ed.ai_spans.try_set(ai_spans(&el).len());
+                let _ = ed.ai_spans.try_set(waiting(&el));
                 // Enter in the page starts a `<p>`, not the browser's `<div>`.
                 command("defaultParagraphSeparator", Some("p"));
                 let _ = ed.ready.try_set(true);
@@ -845,7 +852,9 @@ fn Editor(
     // the bar's three dots. While that panel is open a new selection leaves it be.
     let check_selection = move || {
         let Some(doc) = ed.doc_el() else { return };
-        if menu.with_untracked(Option::is_some) {
+        // The right-click menu selects words too, and the bar is not wanted
+        // beside it.
+        if menu.with_untracked(Option::is_some) || context.with_untracked(Option::is_some) {
             return;
         }
         let Some(now) = capture_selection(&doc) else { return };
@@ -864,9 +873,9 @@ fn Editor(
         }
     });
 
-    // "How do I continue from here?": from the arrow after a paragraph, or from
-    // a right-click in it. The model reads the page up to the end of the
-    // paragraph and writes what comes next, in ink of its own colour.
+    // "How do I continue from here?", from the arrow after a paragraph. The
+    // model reads the page up to the end of the paragraph and writes what comes
+    // next, in ink of its own colour.
     let continue_at = move |block: Element| {
         if ed.busy.get_untracked() || !ed.ready.get_untracked() {
             return;
@@ -909,74 +918,6 @@ fn Editor(
         ed.cont.get().is_some() && menu.get().is_none() && bar.get().is_none()
     });
 
-    // A right-click on the page offers to continue from there, and over the
-    // model's words, to take them as the writer's own or put the paragraph
-    // back. Listened for on the document and checked against the page, as the
-    // selection is, because the page is only there once it has loaded.
-    listen_dom(&document(), "contextmenu", None, move |e| {
-        let Some(doc) = ed.doc_el() else { return };
-        let Some(pointer) = e.dyn_ref::<web_sys::MouseEvent>() else { return };
-        let Some(node) = e.target().and_then(|t| t.dyn_into::<Node>().ok()) else { return };
-        if !holds(&doc, &node) {
-            return;
-        }
-        e.prevent_default();
-        let span = ai_of(&doc, &node);
-        let block = top_block(&doc, &node)
-            .or_else(|| active_block(&doc, Some(f64::from(pointer.client_y()))));
-        let can_revert = block
-            .as_ref()
-            .and_then(pid_of)
-            .is_some_and(|pid| ed.originals.with_value(|o| o.contains_key(&pid)));
-        ai_menu.set(Some(AiMenu {
-            x: f64::from(pointer.client_x()),
-            y: f64::from(pointer.client_y()),
-            span: span.map(SendWrapper::new),
-            block: block.map(SendWrapper::new),
-            can_revert,
-        }));
-    });
-    let ai_items = move |at: &AiMenu| {
-        let mut items = Vec::new();
-        if let Some(span) = at.span.clone() {
-            let revert = span.clone();
-            items.push(
-                MenuItem::new(
-                    t("notes_ai_accept"),
-                    cb(move |()| {
-                        accept_change(&span);
-                        ai_menu.set(None);
-                        ed.touch();
-                        ed.reposition();
-                        comments::relayout(ed);
-                    }),
-                )
-                .icon(|| view! { <IconCheck /> }),
-            );
-            if at.can_revert {
-                items.push(
-                    MenuItem::new(
-                        t("notes_ai_revert"),
-                        cb(move |()| {
-                            ai_menu.set(None);
-                            revert_to_original(ed, &revert);
-                        }),
-                    )
-                    .icon(|| view! { <IconRewind /> }),
-                );
-            }
-        }
-        if let Some(block) = at.block.clone() {
-            items.push(MenuItem::new(
-                t("notes_continue_from"),
-                cb(move |()| {
-                    ai_menu.set(None);
-                    continue_at((*block).clone());
-                }),
-            ));
-        }
-        items
-    };
     let merge = move |_| merge_changes(ed);
     let compare = move |_| changes::flip_all(ed);
     // The head's flip is offered while some paragraph can be shown as it was.
@@ -1030,6 +971,29 @@ fn Editor(
     let close_change = Callback::new(move |()| {
         next_turn();
         change.set(None);
+    });
+    let close_context = Callback::new(move |()| context.set(None));
+
+    // A right-click on the page brings its own menu (`notes/context.rs`) in
+    // place of the webview's. Listened for on the document and checked against
+    // the page, as the selection is, because the page is only there once it has
+    // loaded.
+    listen_dom(&document(), "contextmenu", None, move |e| {
+        let Some(doc) = ed.doc_el() else { return };
+        let Some(pointer) = e.dyn_ref::<web_sys::MouseEvent>() else { return };
+        let Some(node) = e.target().and_then(|t| t.dyn_into::<Node>().ok()) else { return };
+        if !holds(&doc, &node) {
+            return;
+        }
+        e.prevent_default();
+        // One menu at a time.
+        bar.set(None);
+        if !ed.busy.get_untracked() {
+            menu.set(None);
+        }
+        close_change.run(());
+        let (x, y) = (f64::from(pointer.client_x()), f64::from(pointer.client_y()));
+        context.set(Some(context::at_click(ed, &doc, &node, x, y)));
     });
 
     view! {
@@ -1095,7 +1059,7 @@ fn Editor(
                         {move || if all_before.get() { t("notes_compare_after") } else { t("notes_compare_before") }}
                     </button>
                 })}
-                // Only while some of the page is the model's, in colour.
+                // Only while some of the page is the model's, in colour, or split.
                 {move || (ed.ai_spans.get() > 0).then(|| view! {
                     <button
                         type="button"
@@ -1196,7 +1160,12 @@ fn Editor(
 
             <div
                 class="nt-scroll"
-                on:mouseup=move |_| check_selection()
+                // Not for the right button: its menu is not a selection made.
+                on:mouseup=move |e: ev::MouseEvent| {
+                    if e.button() != 2 {
+                        check_selection();
+                    }
+                }
                 on:mousemove=move |e: ev::MouseEvent| {
                     // Over the button itself the paragraph stays as it was, or
                     // the button would move away from the pointer. Beside the
@@ -1302,19 +1271,12 @@ fn Editor(
                             leptos::task::spawn_local(async move { ed.flush().await });
                         }
                         on:paste=move |e: ev::ClipboardEvent| {
-                            // Only the words: a page copied from the web
-                            // brings its styles along, and none of them are
-                            // in the subset a note is kept in.
                             e.prevent_default();
                             let text = e
                                 .clipboard_data()
                                 .and_then(|d| d.get_data("text/plain").ok())
                                 .unwrap_or_default();
-                            let html = paste_html(&text);
-                            if !html.is_empty() {
-                                command("insertHTML", Some(&html));
-                                ed.touch();
-                            }
+                            insert_pasted(ed, &text);
                         }
                     ></div>
                     <CommentLayer ed=ed />
@@ -1362,16 +1324,21 @@ fn Editor(
                 />
             })}
 
-            {move || ai_menu.get().map(|at| view! {
-                <ContextMenu
-                    x=at.x
-                    y=at.y
-                    items=ai_items(&at)
-                    on_close=Callback::new(move |()| ai_menu.set(None))
-                    labelled=true
-                />
+            {move || context.get().map(|at| view! {
+                <ContextBox ed=ed at=at on_close=close_context />
             })}
         </div>
+    }
+}
+
+/// Put pasted words where the selection is. Only the words: a page copied from
+/// the web brings its styles along, and none of them are in the subset a note is
+/// kept in. Ctrl+V and the right-click menu's Paste both come through here.
+fn insert_pasted(ed: Ed, text: &str) {
+    let html = paste_html(text);
+    if !html.is_empty() {
+        command("insertHTML", Some(&html));
+        ed.touch();
     }
 }
 
@@ -1671,11 +1638,35 @@ fn pid_of(block: &Element) -> Option<String> {
 fn ensure_pids(doc: &Element) {
     let all = blocks(doc);
     let have: Vec<Option<String>> = all.iter().map(|b| b.get_attribute(PID_ATTR)).collect();
-    for (block, fix) in all.iter().zip(polish::fix_pids(&have, crate::local::fresh_id)) {
+    let fixes = polish::fix_pids(&have, crate::local::fresh_id);
+    for ((block, had), fix) in all.iter().zip(&have).zip(fixes) {
         if let Some(pid) = fix {
+            // An empty block that came with an id and needs another is one the
+            // browser made by copying: Enter at the end of a split-off paragraph
+            // must not make what is typed next part of the split, to go with it
+            // if the split is denied.
+            if had.is_some() && page_is_blank(block) {
+                let _ = block.remove_attribute(SPLIT_ATTR);
+            }
             let _ = block.set_attribute(PID_ATTR, &pid);
         }
     }
+}
+
+/// What each block says about splits, for `shared::polish` to group.
+fn split_marks(all: &[Element]) -> Vec<SplitMark> {
+    all.iter()
+        .map(|b| SplitMark {
+            pid: pid_of(b),
+            from: b.get_attribute(SPLIT_ATTR).filter(|p| polish::valid_pid(p)),
+        })
+        .collect()
+}
+
+/// Is the paragraph any side of a split not yet settled?
+fn is_split_part(doc: &Element, block: &Element) -> bool {
+    let all = blocks(doc);
+    all.iter().position(|b| b == block).is_some_and(|at| polish::in_split(&split_marks(&all), at))
 }
 
 /// The block with this id, if the page still has it.
@@ -1685,14 +1676,17 @@ fn block_by_pid(doc: &Element, pid: &str) -> Option<Element> {
 
 /// The page as a run of the Editor menu reads it, block by block.
 fn read_infos(doc: &Element) -> Vec<BlockInfo> {
-    blocks(doc)
-        .iter()
-        .map(|b| BlockInfo {
+    let all = blocks(doc);
+    let marks = split_marks(&all);
+    all.iter()
+        .enumerate()
+        .map(|(i, b)| BlockInfo {
             tag: b.tag_name().to_lowercase(),
             text: b.text_content().unwrap_or_default(),
-            // Any of the model's words in it: until they are taken or put back, a
-            // paragraph is left out of a run, so that edits do not stack.
-            all_ai: has_ai(b),
+            // Any of the model's words in it, or a split: until they are taken or
+            // put back, a paragraph is left out of a run, so that edits do not
+            // stack.
+            pending: has_ai(b) || polish::in_split(&marks, i),
         })
         .collect()
 }
@@ -1704,50 +1698,18 @@ fn has_ai(block: &Element) -> bool {
 
 /// Every stretch of the model's words (yellow) on the page, in order.
 fn ai_spans(doc: &Element) -> Vec<Element> {
-    let Ok(found) = doc.query_selector_all("span.ai") else { return Vec::new() };
-    (0..found.length())
-        .filter_map(|i| found.item(i))
-        .filter_map(|n| n.dyn_into::<Element>().ok())
-        .collect()
+    elements(doc, "span.ai")
 }
 
-/// The yellow words `node` is somewhere inside, if it is.
-fn ai_of(doc: &Element, node: &Node) -> Option<Element> {
-    if !holds(doc, node) {
-        return None;
-    }
-    let mut here = Some(node.clone());
-    while let Some(n) = here {
-        if is_doc(doc, &n) {
-            return None;
-        }
-        if let Some(el) = n
-            .dyn_ref::<Element>()
-            .filter(|el| el.tag_name().eq_ignore_ascii_case("span") && el.class_list().contains("ai"))
-        {
-            return Some(el.clone());
-        }
-        here = n.parent_node();
-    }
-    None
+/// How much of the page waits for the writer: stretches of the model's words and
+/// paragraphs split off another. Above nought the head offers Accept all changes.
+fn waiting(doc: &Element) -> usize {
+    ai_spans(doc).len() + blocks(doc).iter().filter(|b| b.has_attribute(SPLIT_ATTR)).count()
 }
 
-/// A right-click on the page, and where the menu for it goes.
-#[derive(Clone)]
-struct AiMenu {
-    x: f64,
-    y: f64,
-    /// The model's words that were right-clicked, if they were.
-    span: Option<SendWrapper<Element>>,
-    /// The paragraph that was right-clicked, which "How do I continue from
-    /// here?" goes on from.
-    block: Option<SendWrapper<Element>>,
-    /// The paragraph they are in has an original to go back to.
-    can_revert: bool,
-}
-
-/// Take all the model's words as the writer's own: Accept all changes. Keeps no
-/// version of anything and removes none: the originals stay where they are kept.
+/// Take all the model's words as the writer's own, and every split: Accept all
+/// changes. Keeps no version of anything and removes none: the originals stay
+/// where they are kept.
 fn merge_changes(ed: Ed) {
     let n = changes::accept_all(ed);
     if n == 0 {
@@ -1755,20 +1717,6 @@ fn merge_changes(ed: Ed) {
     }
     leptos::task::spawn_local(async move { ed.flush().await });
     notify(if n == 1 { t("notes_merged_one") } else { tv("notes_merged", &[("n", &n)]) });
-}
-
-/// Put the writer's paragraph back where the yellow words are: the latest
-/// original kept for it replaces the paragraph's content, and the model's words
-/// in it go.
-fn revert_to_original(ed: Ed, span: &Element) {
-    let Some(doc) = ed.doc_el() else { return };
-    let Some(block) = top_block(&doc, span) else { return };
-    let Some(pid) = pid_of(&block) else { return };
-    let Some(html) = ed.originals.with_value(|o| o.get(&pid).cloned()) else { return };
-    block.set_inner_html(&html);
-    ed.touch();
-    ed.reposition();
-    comments::relayout(ed);
 }
 
 // ── tracked changes ─────────────────────────────────────────────────────────
@@ -1913,6 +1861,13 @@ async fn apply_instructed(
             skipped = true;
             continue;
         };
+        // A paragraph in a split not yet settled is left alone: the original kept
+        // under its id is the whole of it from before the cut, and a new one here
+        // would take that one's place.
+        if is_split_part(doc, &block) {
+            skipped = true;
+            continue;
+        }
         if !para_rows.iter().any(|r| has_phrase(&block, r)) {
             skipped = true;
             continue;
@@ -2044,14 +1999,43 @@ pub async fn instruct_note(id: i64, instruction: &str) -> Result<Instructed, Str
 }
 
 /// The change becomes the writer's own words: they stay, the marking and the
-/// original go.
+/// original go. That the model wrote them is still remembered (`span.ai-kept`),
+/// which the page only tints if the writer asked for that. An old tracked change
+/// keeps no such memory.
 fn accept_change(span: &Element) {
     let Some(parent) = span.parent_node() else { return };
-    while let Some(child) = span.first_child() {
-        let _ = parent.insert_before(&child, Some(span));
+    let inside_kept = span
+        .parent_element()
+        .and_then(|p| p.closest("span.ai-kept").ok().flatten())
+        .is_some();
+    if span.class_list().contains("ai") && !inside_kept {
+        // One kept span never holds another.
+        for inner in elements(span, "span.ai-kept") {
+            unwrap(&inner);
+        }
+        span.set_class_name("ai-kept");
+    } else {
+        unwrap(span);
     }
-    span.remove();
     parent.normalize();
+}
+
+/// Take an element away and leave what was in it where it stood.
+fn unwrap(el: &Element) {
+    let Some(parent) = el.parent_node() else { return };
+    while let Some(child) = el.first_child() {
+        let _ = parent.insert_before(&child, Some(el));
+    }
+    el.remove();
+}
+
+/// Everything under `root` that `selector` names, in order.
+fn elements(root: &Element, selector: &str) -> Vec<Element> {
+    let Ok(found) = root.query_selector_all(selector) else { return Vec::new() };
+    (0..found.length())
+        .filter_map(|i| found.item(i))
+        .filter_map(|n| n.dyn_into::<Element>().ok())
+        .collect()
 }
 
 /// The original goes back where the change is.
@@ -2439,9 +2423,29 @@ fn caret_into(doc: &Element, el: &Element) {
     let _ = sel.add_range(&range);
 }
 
-/// Words typed inside AI ink are the writer's, so they are lifted out of the
-/// span they landed in: after it when they were typed at its end, before it
-/// at its start, between its two halves otherwise.
+/// The model's ink, or words of its that were accepted: neither takes in what
+/// the writer types.
+fn is_tinted(el: &Element) -> bool {
+    el.class_list().contains("ai") || el.class_list().contains("ai-kept")
+}
+
+/// Does anything but empty text sit beside `node`, on the side asked about?
+fn has_neighbour(node: &Node, before: bool) -> bool {
+    let step = |n: &Node| if before { n.previous_sibling() } else { n.next_sibling() };
+    let mut next = step(node);
+    while let Some(n) = next {
+        if n.node_type() != Node::TEXT_NODE || !n.text_content().unwrap_or_default().is_empty() {
+            return true;
+        }
+        next = step(&n);
+    }
+    false
+}
+
+/// Words typed inside AI ink, or inside words of the model's already accepted,
+/// are the writer's, so they are lifted out of every such span round where they
+/// landed: after it when they were typed at its end, before it at its start,
+/// between its two halves otherwise. Emphasis and underlining stay with them.
 ///
 /// Done after the fact, from the text node the browser typed into, because
 /// the browser decides for itself which side of a span's edge a new letter
@@ -2458,10 +2462,18 @@ fn claim_typing(e: &web_sys::InputEvent, doc: &Element) {
     let Some(text) = sel.anchor_node().and_then(|n| n.dyn_into::<web_sys::Text>().ok()) else {
         return;
     };
-    let Some(span) = text.parent_element().filter(|p| is_marked(p) && holds(doc, p)) else {
+    // The elements round the typed words, innermost first, as far out as the
+    // last one that must not hold them.
+    let mut chain = Vec::new();
+    let mut here = text.parent_element();
+    while let Some(el) = here.filter(|el| holds(doc, el) && !is_doc(doc, el)) {
+        here = el.parent_element();
+        chain.push(el);
+    }
+    let Some(outermost) = chain.iter().rposition(|el| is_marked(el) || is_tinted(el)) else {
         return;
     };
-    let Some(parent) = span.parent_node() else { return };
+    chain.truncate(outermost + 1);
 
     // Offsets are in UTF-16 units, so the arithmetic is done in them.
     let whole = js_sys::JsString::from(text.text_content().unwrap_or_default());
@@ -2475,36 +2487,61 @@ fn claim_typing(e: &web_sys::InputEvent, doc: &Element) {
         return;
     }
     let (head, tail) = (slice(0, at - n), slice(at, whole.length()));
-    let words = document().create_text_node(&typed);
-    let at_end = tail.is_empty() && text.next_sibling().is_none();
-    let at_start = head.is_empty() && text.previous_sibling().is_none();
     // Typed in the middle of a change, it is part of the change. The span is
     // not cut in two: each half would carry the same original.
-    if !at_end && !at_start && is_change(&span) {
-        return;
+    if let Some(change) = chain.iter().position(is_change) {
+        let mut inner: Node = text.clone().into();
+        let (mut before, mut after) = (!head.is_empty(), !tail.is_empty());
+        for el in &chain[..=change] {
+            before |= has_neighbour(&inner, true);
+            after |= has_neighbour(&inner, false);
+            inner = el.clone().into();
+        }
+        if before && after {
+            return;
+        }
     }
 
-    if at_end {
-        text.set_text_content(Some(&head));
-        let _ = parent.insert_before(&words, span.next_sibling().as_ref());
-    } else if at_start {
-        text.set_text_content(Some(&tail));
-        let _ = parent.insert_before(&words, Some(&span));
-    } else {
-        // The span is cut in two, and the typing goes in the cut.
-        let Ok(rest) = span.clone_node_with_deep(false) else { return };
-        text.set_text_content(Some(&head));
-        if !tail.is_empty() {
-            let _ = rest.append_child(&document().create_text_node(&tail));
-        }
-        while let Some(sibling) = text.next_sibling() {
-            let _ = rest.append_child(&sibling);
-        }
-        let _ = parent.insert_before(&rest, span.next_sibling().as_ref());
-        let _ = parent.insert_before(&words, Some(&rest));
+    // The typed words get a node of their own, then are lifted a level at a time.
+    let Some(parent) = text.parent_node() else { return };
+    let words = document().create_text_node(&typed);
+    let _ = parent.insert_before(&words, text.next_sibling().as_ref());
+    if !tail.is_empty() {
+        let rest = document().create_text_node(&tail);
+        let _ = parent.insert_before(&rest, words.next_sibling().as_ref());
     }
-    if span.text_content().unwrap_or_default().is_empty() {
-        span.remove();
+    if head.is_empty() {
+        let _ = parent.remove_child(&text);
+    } else {
+        text.set_text_content(Some(&head));
+    }
+    let mut node: Node = words.clone().into();
+    for el in &chain {
+        let Some(outer) = el.parent_node() else { break };
+        let (before, after) = (has_neighbour(&node, true), has_neighbour(&node, false));
+        if before && after {
+            // The element is cut in two, and the words go in the cut.
+            let Ok(rest) = el.clone_node_with_deep(false) else { break };
+            while let Some(sibling) = node.next_sibling() {
+                let _ = rest.append_child(&sibling);
+            }
+            let _ = outer.insert_before(&rest, el.next_sibling().as_ref());
+            let _ = outer.insert_before(&node, Some(&rest));
+        } else if after {
+            let _ = outer.insert_before(&node, Some(el));
+        } else {
+            let _ = outer.insert_before(&node, el.next_sibling().as_ref());
+        }
+        if !is_tinted(el) && !is_change(el) {
+            if let Ok(wrapper) = el.clone_node_with_deep(false) {
+                let _ = outer.insert_before(&wrapper, Some(&node));
+                let _ = wrapper.append_child(&node);
+                node = wrapper;
+            }
+        }
+        if el.first_element_child().is_none() && el.text_content().unwrap_or_default().is_empty() {
+            el.remove();
+        }
     }
     if let Ok(range) = document().create_range() {
         let _ = range.set_start(&words, n);

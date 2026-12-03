@@ -57,7 +57,7 @@ pub fn CategoryPicker(
     });
 
     // Wear it, or take it off — and the category goes to the store, which locks
-    // it against the app's own guesses.
+    // it as the person's own.
     let pick = move |category: &str| {
         let stored = toggle_category(session_id, category);
         leptos::task::spawn_local(async move {

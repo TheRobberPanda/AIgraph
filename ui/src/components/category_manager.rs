@@ -5,8 +5,7 @@
 //! renaming and deleting happen here.
 //!
 //! A default keeps its name, kind and line, and is hidden rather than deleted —
-//! the model stops guessing it and the picker stops offering it, until the
-//! defaults are reset.
+//! the picker stops offering it, until the defaults are reset.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -273,7 +272,7 @@ pub fn CategoryManager(
                                 <div class="row cat-mgr-hidden">
                                     <span class="set-desc">
                                         {format!(
-                                            "Hidden: {}. The model won't file anything under these.",
+                                            "Hidden: {}. The picker won't offer these.",
                                             hidden_names.join(", "),
                                         )}
                                     </span>
@@ -420,9 +419,9 @@ fn CustomRow(
 }
 
 /// The add row. A new category needs a kind — which the model is shown, never
-/// the person elsewhere — and a line saying what it holds, so the app's own
-/// guesses can choose it as well as a default. The model suggests both; the
-/// person's own edits are never overwritten by a suggestion that lands late.
+/// the person elsewhere — and a line saying what it holds, as the defaults
+/// have. The model suggests both; the person's own edits are never overwritten
+/// by a suggestion that lands late.
 #[component]
 fn NewCategory(
     kinds: Vec<(String, String)>,

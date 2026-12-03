@@ -888,7 +888,7 @@ input, textarea {
 /* The way out and the way to fill the pane, both pushed to the right edge:
    the place's name on the left, the controls on the right. */
 .center-place-actions { margin-left: auto; display: flex; align-items: center; gap: 0.5rem; }
-/* "Open", the same word the side panels use — the whole place over the
+/* "Expand", the same word the side panels use — the whole place over the
    screen, both panels put away, toggling to "Close". */
 .center-place-open {
   border: none;
@@ -1220,32 +1220,6 @@ input, textarea {
 /* The row is a flex with its own gap, so the pill's trailing margin would
    double the space. Inside the rail the gap is the only spacing. */
 .rail-name > .import-note { margin-right: 0; }
-/* What a conversation was used for (ask, edit, chat): one muted pill per mode,
-   wherever a conversation is listed or headed. In a rail row they sit at the
-   right end. */
-.mode-labels {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 0.25rem;
-  margin-left: 0.4rem;
-  vertical-align: middle;
-}
-.mode-label {
-  padding: 0 0.4rem;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  color: var(--muted);
-  font-family: var(--mono);
-  font-size: 0.58rem;
-  font-weight: 500;
-  line-height: 1.5;
-  letter-spacing: 0.02em;
-  white-space: nowrap;
-}
-.mode-labels.compact .mode-label { padding: 0 0.32rem; font-size: 0.54rem; }
-.rail-name .mode-labels { margin-left: auto; }
-
 /* A section of the Notes list: a folding heading over its rows. */
 .rail-section-head {
   display: flex;
@@ -2597,9 +2571,9 @@ textarea.field:focus-visible { outline-offset: -3px; }
 }
 .bar { display: flex; align-items: center; gap: 0.4rem; padding-top: 0.1rem; }
 .bar .spacer { margin-left: auto; }
-/* Edit and Ask: the box changes the open note, or asks the notes, instead of
-   talking. The box takes the accent (chat-modes.css), and the line above it says
-   what the box will do or what it is doing. */
+/* The line above the box. In Edit, where the box changes the open note instead
+   of talking (and takes the accent, chat-modes.css), it says what the box will
+   do or what it is doing; in Ask, that there is no note to ask about. */
 .composer-mode {
   display: flex;
   align-items: center;
@@ -6670,29 +6644,25 @@ textarea.field.book-ch-plan { margin-top: 0.35rem; font-size: 0.8rem; color: var
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* The conversation's own subject, small, inside its title. */
 .chat-file-title-text {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.chat-file-tag {
-  font-size: 0.66rem;
-  font-weight: 500;
-  letter-spacing: 0.06em;
-  text-transform: lowercase;
-  color: var(--muted);
-  white-space: nowrap;
+/* New and Make note: quiet icons right after the name, with no frame until
+   pointed at, so the head still reads as a heading rather than a toolbar. */
+.chat-file-actions { flex: none; display: inline-flex; align-self: center; gap: 0.1rem; }
+.chat-file-actions .icon-btn {
+  width: 1.7rem;
+  height: 1.7rem;
+  border-color: transparent;
+  border-radius: 7px;
 }
-.chat-file-tag::before {
-  content: "";
-  display: inline-block;
-  width: 5px;
-  height: 5px;
-  margin: 0 0.6em;
-  border-radius: 50%;
-  vertical-align: middle;
-  background: var(--faint);
+.chat-file-actions .icon-btn:hover:not(:disabled) {
+  border-color: var(--line);
+  background: var(--surface-lift);
 }
+/* Filing is under way: the spinner has to be seen, though the button is off. */
+.chat-file-actions .icon-btn.busy { opacity: 1; color: var(--fg); cursor: progress; }
 /* An import is marked by its tag beside the title, not by the accent rules a
    lived conversation's head and turns carry. */
 .chat-file.imported .chat-file-title { border-left: none; padding-left: 0; }
@@ -6743,20 +6713,6 @@ textarea.field.book-ch-plan { margin-top: 0.35rem; font-size: 0.8rem; color: var
   width: max-content;
 }
 
-/* The group as a dot in the group's colour, ahead of the name — the same
-   colour the map paints the group with. The name rides on the hover hint. */
-.group-dot {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  cursor: default;
-}
-.group-dot i {
-  width: 0.55rem;
-  height: 0.55rem;
-  border-radius: 50%;
-  display: block;
-}
 /* The category said as a word in the row, in its own colour — the preview that
    shows categories inside the conversations rather than only as a dot. */
 .rail-name .cat-chip {

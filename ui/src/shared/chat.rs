@@ -173,20 +173,16 @@ pub struct SentReply {
     /// the setting on and asked again.
     #[serde(default)]
     pub reasoning_on: bool,
-    /// A working name and category for the live conversation, if just settled.
+    /// A working name for the live conversation, if just settled.
     #[serde(default)]
     pub title: Option<String>,
-    #[serde(default)]
-    pub category: Option<String>,
 }
 
-/// A working name and category the backend settled for the live conversation.
+/// A working name the backend settled for the live conversation.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct SessionAnnotation {
     #[serde(default)]
     pub title: Option<String>,
-    #[serde(default)]
-    pub category: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -196,11 +192,16 @@ struct Token {
 
 /// Send a message and stream the reply.
 ///
+/// `note_id` is the note open in the editor. The backend takes it as the
+/// conversation's home, which it is filed under, if this is the first message
+/// and ignores it otherwise.
+///
 /// Reasoning models emit their scratchpad on a separate channel. It's surfaced
 /// so the screen isn't frozen while the model thinks, but it is never part of
 /// the reply and never reaches the archived transcript.
 pub async fn send_message(
     text: &str,
+    note_id: Option<i64>,
     mut on_content: impl FnMut(String) + 'static,
     mut on_reasoning: impl FnMut(String) + 'static,
 ) -> R<SentReply> {
@@ -208,7 +209,7 @@ pub async fn send_message(
     // message's tokens into this turn.
     let _content = listen("chat:token", move |t: Token| on_content(t.text)).await?;
     let _reasoning = listen("chat:reasoning", move |t: Token| on_reasoning(t.text)).await?;
-    invoke("send_message", json!({ "text": text })).await
+    invoke("send_message", json!({ "text": text, "noteId": note_id })).await
 }
 
 pub const REASONING_REFUSED: &str = "This model will not answer with reasoning switched off.";
@@ -314,8 +315,7 @@ pub struct SessionSummary {
     #[serde(default)]
     pub text_chars: f64,
     /// What the conversation was used for: a subset of "ask", "edit", "chat".
-    /// Drawn as the mode labels (`components::definitions::ModeLabels`); empty
-    /// until the backend sends it.
+    /// Kept by the backend and not drawn anywhere.
     #[serde(default)]
     pub modes: Vec<String>,
     /// `"chat"` for a conversation (empty until the backend sends it), `"note"`
@@ -337,15 +337,17 @@ impl SessionSummary {
 }
 
 /// Archive the current session and clear the stream. `None` if nothing was
-/// said. `reason` is "done", "idle" or "app_closing".
-pub async fn end_session(reason: &str) -> R<Option<Archived>> {
-    invoke("end_session", json!({ "reason": reason })).await
+/// said. `reason` is "done", "idle" or "app_closing". Filing makes the
+/// conversation's page; `keep_page` (Make note) lists it in the rail, and
+/// without it the conversation is listed instead.
+pub async fn end_session(reason: &str, keep_page: bool) -> R<Option<Archived>> {
+    invoke("end_session", json!({ "reason": reason, "keepPage": keep_page })).await
 }
 
-/// Tell the backend the conversation being had used a mode of the chat that is
-/// not a turn: `"ask"` (a question put to the notes) or `"edit"` (an
-/// instruction for the open note). It is kept as a label when the conversation
-/// is filed. Neither is ever said in the conversation; this is the only trace.
+/// Tell the backend the conversation being had used a mode of the chat other
+/// than plain Chat: `"ask"` (a message sent with the open note) or `"edit"` (an
+/// instruction for the open note, which is not a turn). It is kept with the
+/// conversation when it is filed.
 pub async fn record_chat_mode(mode: &str) -> R<()> {
     invoke("record_chat_mode", json!({ "mode": mode })).await
 }

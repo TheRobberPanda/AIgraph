@@ -6,7 +6,8 @@
 //!
 //! A body is a sanitised subset of HTML: the blocks `p`, `h1`, `h2`, `h3` and
 //! `blockquote`, the inline `em`, `strong` and `br`, `<span class="ai">` around
-//! words a model wrote, and `<span class="chg-KIND" data-was="…">` around words
+//! words a model wrote (`ai-kept` once the writer has accepted them), and
+//! `<span class="chg-KIND" data-was="…">` around words
 //! that replaced the writer's own and wait for them to accept or revert the
 //! change. The backend enforces it on save; the editor
 //! writes and reads exactly that subset, so what goes out and what comes back
@@ -96,6 +97,10 @@ pub struct NoteSummary {
     /// say.
     #[serde(default)]
     pub map_state: String,
+    /// The page of a conversation that has not been asked for as a page: the
+    /// rail's list leaves it out (`listed_rows`).
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 /// The string key that says a note's `map_state` in words, or `None` for a note
@@ -278,7 +283,8 @@ pub struct TermProposal {
 // the window asks them any more.
 
 /// What the editor gave back for one paragraph: its rewrite (empty to leave the
-/// paragraph as it is) and its note to the writer (empty for none).
+/// paragraph as it is; newlines in it split the paragraph there) and its note to
+/// the writer (empty for none).
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct Polished {
     #[serde(default)]
@@ -310,7 +316,8 @@ pub struct NoteComment {
 }
 
 /// Ask the model about ONE paragraph, under the ticked `tasks` (the backend's
-/// names: `punctuation`, `simplify`, `repetition`, `notes`). `before` and `after`
+/// names: `punctuation`, `simplify`, `repetition`, `split`, `inductive` or
+/// `deductive`, `notes`). `before` and `after`
 /// are the paragraphs beside it, which it may read and not change. An error is a
 /// paragraph that was skipped.
 pub async fn note_polish(
@@ -490,6 +497,57 @@ pub fn utf16_span(text: &str, phrase: &str) -> Option<(u32, u32)> {
     let start = u32::try_from(text[..at].encode_utf16().count()).ok()?;
     let len = u32::try_from(phrase.encode_utf16().count()).ok()?;
     Some((start, start + len))
+}
+
+/// The word of `text` that a point `at` (in UTF-16 units, as the browser
+/// counts) is in or just after, as its UTF-16 span. A word is a run of letters
+/// and apostrophes; one that touches a digit is a code, not a word.
+pub fn word_at(text: &str, at: u32) -> Option<(u32, u32)> {
+    let mut units = 0u32;
+    let chars: Vec<(u32, char)> = text
+        .chars()
+        .map(|c| {
+            let start = units;
+            units += c.len_utf16() as u32;
+            (start, c)
+        })
+        .collect();
+    let part = |c: char| c.is_alphabetic() || c == '\'' || c == '’';
+    // The letter the point is in, or else the one it follows.
+    let within = chars
+        .iter()
+        .position(|&(start, c)| at >= start && at < start + c.len_utf16() as u32)
+        .filter(|&i| part(chars[i].1));
+    let found = within.or_else(|| {
+        let before = chars.iter().rposition(|&(start, _)| start < at)?;
+        part(chars[before].1).then_some(before)
+    })?;
+    let (mut first, mut last) = (found, found);
+    while first > 0 && part(chars[first - 1].1) {
+        first -= 1;
+    }
+    while last + 1 < chars.len() && part(chars[last + 1].1) {
+        last += 1;
+    }
+    let digit = |i: usize| chars.get(i).is_some_and(|&(_, c)| c.is_numeric());
+    if (first > 0 && digit(first - 1)) || digit(last + 1) {
+        return None;
+    }
+    // Quotation marks round a word are not part of it.
+    while first < last && !chars[first].1.is_alphabetic() {
+        first += 1;
+    }
+    while last > first && !chars[last].1.is_alphabetic() {
+        last -= 1;
+    }
+    let (start, c) = chars[last];
+    chars[first].1.is_alphabetic().then(|| (chars[first].0, start + c.len_utf16() as u32))
+}
+
+/// The spelling of one word: `None` when it is right, or there is nothing to
+/// check it with; otherwise what it might have been, possibly nothing.
+pub async fn spell_suggest(word: &str) -> R<Option<Vec<String>>> {
+    invoke("spell_suggest", json!({ "word": word })).await
 }
 
 /// How long an instruction to the model about a note may be; the backend
@@ -766,6 +824,18 @@ pub fn rows_in_view(rows: &[NoteRow], archived: bool) -> Vec<NoteRow> {
     rows.iter().filter(|r| r.archived() == archived).cloned().collect()
 }
 
+/// The rows of a view that the Notes list draws: all but the pages of
+/// conversations nobody asked to see as pages, which would show each of those
+/// twice. A hidden page that `has_convs` filed under it is drawn all the same, so
+/// they are never out of sight. With `all`, as for the archived view and while
+/// something is being looked for, nothing is left out.
+pub fn listed_rows(view: &[NoteRow], all: bool, has_convs: impl Fn(i64) -> bool) -> Vec<NoteRow> {
+    view.iter()
+        .filter(|r| all || r.note.as_ref().is_none_or(|n| !n.hidden || has_convs(n.id)))
+        .cloned()
+        .collect()
+}
+
 /// What an ordering rule orders by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Metric {
@@ -1028,6 +1098,7 @@ mod tests {
             archived: false,
             updated_at: String::new(),
             map_state: String::new(),
+            hidden: false,
         }
     }
 
@@ -1168,6 +1239,22 @@ mod tests {
     }
 
     #[test]
+    fn the_word_under_a_point_is_a_run_of_letters_and_apostrophes() {
+        assert_eq!(word_at("helo world", 1), Some((0, 4)));
+        assert_eq!(word_at("helo world", 4), Some((0, 4)));
+        assert_eq!(word_at("helo world", 5), Some((5, 10)));
+        assert_eq!(word_at("don’t 'stop'.", 2), Some((0, 5)));
+        assert_eq!(word_at("don’t 'stop'.", 8), Some((7, 11)));
+        // Counted as the browser counts: the face is two units.
+        assert_eq!(word_at("😀 żółć", 4), Some((3, 7)));
+        assert_eq!(word_at("a  b", 2), None);
+        assert_eq!(word_at("h3lo", 0), None);
+        assert_eq!(word_at("h3lo", 3), None);
+        assert_eq!(word_at("'' 12", 1), None);
+        assert_eq!(word_at("", 0), None);
+    }
+
+    #[test]
     fn a_pasted_line_stays_inline() {
         assert_eq!(paste_html("just <this>"), "just &lt;this&gt;");
         assert_eq!(paste_html("a\n\nb"), "<p>a</p><p>b</p>");
@@ -1251,6 +1338,20 @@ mod tests {
         let rows = join_rows(vec![note(1, "Plain", None), aside], &[chat(9, "On rest", 2), quiet]);
         assert_eq!(keys(&rows_in_view(&rows, false)), vec![1]);
         assert_eq!(keys(&rows_in_view(&rows, true)), vec![2, -10]);
+    }
+
+    #[test]
+    fn a_hidden_page_is_left_out_of_the_list_unless_something_hangs_under_it() {
+        let mut quiet = note(2, "Quiet", Some(9));
+        quiet.hidden = true;
+        let mut holding = note(3, "Holding", Some(10));
+        holding.hidden = true;
+        let notes = vec![note(1, "Plain", None), quiet, holding];
+        let rows = join_rows(notes, &[chat(9, "Quiet", 0), chat(10, "Holding", 0)]);
+        let view = rows_in_view(&rows, false);
+        assert_eq!(keys(&listed_rows(&view, false, |id| id == 3)), vec![1, 3]);
+        // The archived view and a find see whatever they are given.
+        assert_eq!(keys(&listed_rows(&view, true, |_| false)), vec![1, 2, 3]);
     }
 
     #[test]

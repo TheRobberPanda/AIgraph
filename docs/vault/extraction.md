@@ -57,9 +57,9 @@ Mapping itself calls no model.
    like quotes. Stored in `turn_paragraphs`. The text is never edited.
 7. **Replies.** Long assistant replies get a short version (`reply_digests`). The original stays
    beneath it.
-8. **Title and category.** A short title (`set_session_title_ai`), subtags
-   (`set_session_subtags`) and a category are suggested. The category is only filed when it is
-   one of the folder's guessable categories (`guessable_categories`).
+8. **Title.** A short title (`set_session_title_ai`) and subtags (`set_session_subtags`) are
+   suggested. No category is filed: conversations are not categorised automatically, and one the
+   person set by hand stays.
 9. **Save.** Ideas go to reconciliation one at a time ([[reconciliation]]). Each survivor writes
    `evidence` rows with byte ranges relative to `turns.text`. The session's extract state moves to
    `done` (or back to `pending` with an error message).

@@ -42,8 +42,15 @@ can read, edit and copy it.
 Fields by area (grep the field name in `settings.rs` for the type and default):
 
 - **Look and language:** `theme` (default `Auto`), `ui_scale`, `accent`, `language`, `layout`,
-  `show_timing`.
+  `show_timing`, `ai_tint_kept` (default `false`; Settings, Appearance: accepted words of the model's keep a dimmed
+  accent tint. The UI puts `data-ai-tint` on `<html>` where it applies the accent, `apply_ai_tint`).
+- **Window:** `tauri.conf.json` has `"create": false` on the `main` window; `lib.rs` setup builds it from that
+  config with `enable_clipboard_access()` (the note editor's Paste reads the clipboard), after `app.manage`.
+  A new window setting still goes in the config.
 - **Filing:** `auto_file`, `idle_minutes`, `transcripts_dir`, `current_folder`, `rail_recent_count`.
+- **Rail:** `rail_convs_per_note` (u32, default 2: how many conversations the Notes list shows under each note
+  before "more"; 0 shows none; Settings, Layout, offers Off, 2, 4, 8 and All, which is stored as 1000;
+  [[note-conversations]]). Read by the rail live, off `settings:changed`.
 - **Models:** `chat` and `extraction` (`ModelChoice`: kind, host, model), `runtime` (`Runtime`: GPU
   layers, context, threads, sampling, KV cache, draft model…), `router_routes` (model to route map,
   see the field doc).

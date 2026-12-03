@@ -8,8 +8,8 @@
 //! button that reaches it, because three different bars reach the same set and
 //! they used to be able to disagree about what a place was called.
 //!
-//! There is no Ask place any more, and no Ask mode of the chat's box either: an
-//! old layout that names "ask" opens the Chat.
+//! There is no Ask place any more (asking about the open note is a mode of the
+//! chat's box): an old layout that names "ask" opens the Chat.
 //! Make became Outputs, a shelf of books whose first book makes a new one.
 
 use leptos::prelude::*;
@@ -288,7 +288,7 @@ pub(super) fn side_panel(sh: &Shell, side: Side) -> AnyView {
                     {kind.name()}
                     <span class="ws-grow" aria-hidden="true">
                         {move || {
-                            if sh.expanded.get() == Some(side) { "Close" } else { "Open" }
+                            if sh.expanded.get() == Some(side) { "Close" } else { "Expand" }
                         }}
                     </span>
                 </button>
