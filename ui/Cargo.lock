@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "aigraph-ui"
-version = "0.9.1"
+version = "0.9.3"
 dependencies = [
  "console_error_panic_hook",
  "fancy-regex",

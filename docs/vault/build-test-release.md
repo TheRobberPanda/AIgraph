@@ -82,8 +82,9 @@ A change to a pipeline stage needs its stage's tests to pass and, for prompts, a
 
 ## Versioning and release
 
-- Version lives in three places and must agree: `package.json`, `src-tauri/Cargo.toml`, and
-  `src-tauri/tauri.conf.json`. `scripts/release.sh` checks that they agree before it builds.
+- Version lives in four places and must agree: `package.json`, `src-tauri/Cargo.toml`,
+  `src-tauri/tauri.conf.json` and `ui/Cargo.toml` (the window's footer). `scripts/release.sh` checks
+  that they agree before it builds.
 - `CHANGELOG.md` gets an entry per release. It is behind: see [[drift-log]].
 - `RELEASING.md` is the step-by-step. Run the release from a clean `main`.
 

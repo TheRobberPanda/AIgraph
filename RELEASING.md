@@ -25,11 +25,12 @@ by accident.
 ## Cutting a release
 
 1. Update `CHANGELOG.md`.
-2. Bump the version in three places, which must agree — Tauri reads its own,
+2. Bump the version in four places, which must agree — Tauri reads its own,
    and a mismatch ships installers whose filenames disagree with the app:
    - `package.json`
    - `src-tauri/Cargo.toml`
    - `src-tauri/tauri.conf.json`
+   - `ui/Cargo.toml` — the number the window's footer shows
 3. Commit, then build and upload from this machine:
 
    ```bash

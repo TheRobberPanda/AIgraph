@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.3
 
 - **Chat, Ask, Edit.** The composer's mode menu has three modes again. Ask sends
   the open note along with your message; Chat no longer does, so it knows only
@@ -57,6 +57,7 @@
   could start a second install over the first.
 - **A smoother map.** It now moves on every frame the display draws, so it no
   longer stutters on screens faster than 60 Hz.
+- **The footer's version number** is right again (0.9.2 called itself 0.9.1).
 
 ## 0.9.2
 

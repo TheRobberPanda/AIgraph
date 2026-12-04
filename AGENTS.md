@@ -12,7 +12,7 @@ only the page the WASM loads into: `main.ts`, the stylesheets, `dev-mock.ts`. Vi
 stays because it bundles the WASM, CSS and fonts for the webview. There is no React,
 no TypeScript UI code and no JS UI library.
 
-Current version: 0.9.2. `CHANGELOG.md` is the user-facing history.
+Current version: 0.9.3. `CHANGELOG.md` is the user-facing history.
 
 ## Must do, every session
 
@@ -221,7 +221,8 @@ Needs: Rust with the `wasm32-unknown-unknown` target, `wasm-bindgen-cli` 0.2.130
 ## Releases
 
 - Update `CHANGELOG.md` for user-visible changes. Bump the version in `package.json`,
-  `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`. All three must agree.
+  `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` and `ui/Cargo.toml` (the number the
+  window's footer shows). All four must agree.
 - Cut a release with `scripts/release.sh`, as `RELEASING.md` describes. It runs the
   checks, builds the deb and AppImage on this machine, tags, pushes, and opens a **draft**
   release. Then the `Release` workflow builds the Windows NSIS and MSI installers, plus the

@@ -11,11 +11,13 @@ cd "$(dirname "$0")/.."
 version=$(node -p "require('./package.json').version")
 tag="v$version"
 
-# The three versions must agree, or the installers' names disagree with the app.
+# The four versions must agree, or the installers' names disagree with the app
+# and the app's own footer disagrees with both.
 cargo_version=$(grep -m1 '^version' src-tauri/Cargo.toml | cut -d'"' -f2)
 tauri_version=$(node -p "require('./src-tauri/tauri.conf.json').version")
-if [[ "$cargo_version" != "$version" || "$tauri_version" != "$version" ]]; then
-  echo "Versions disagree: package.json $version, Cargo.toml $cargo_version, tauri.conf.json $tauri_version" >&2
+ui_version=$(grep -m1 '^version' ui/Cargo.toml | cut -d'"' -f2)
+if [[ "$cargo_version" != "$version" || "$tauri_version" != "$version" || "$ui_version" != "$version" ]]; then
+  echo "Versions disagree: package.json $version, Cargo.toml $cargo_version, tauri.conf.json $tauri_version, ui $ui_version" >&2
   exit 1
 fi
 
