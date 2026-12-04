@@ -50,6 +50,8 @@ Grep for the name before relying on it; some names are passed through variables.
 | `model:changed` | selected kind, label, model | `commands.rs` |
 | `notes:changed` | none | emitted by every command that changes a note or the note list: `create_note`, `save_note`, `rename_note`, `move_note`, `archive_note`, `delete_note`, `note_auto_title` (only when it wrote a title), `delete_session` (when it binned notes), `restore_trash_item`, `move_session`, `set_session_archived` (a conversation and its note move together), `pin_note`, `tag_note`, every filing, import and MCP add, `rate_note`, `rate_notes` (once, at the end, only if any were rated), `map_notes`, `map_note`, and the end of every read (`extract_session`, the queue drain: a note's wording and idea count move with it). UI constant `NOTES_CHANGED` in `ui/src/shared/notes.rs` |
 | `speech:download`, `speech:ready` | download progress; model ready | `commands.rs` |
+| `model:download`, `voice:download`, `server:download` | `{ what, received, total }` progress for one kind of download, each on its own channel | `commands.rs` / the picker, first run, settings: the bar beside the thing that asked |
+| `downloads:changed` | the **whole** list of downloads as `[{ id, what, received, total, state, error }]`; `state` is `running`, `paused` or `failed`. Sent on every state change and at most every 250 ms for progress | `downloads.rs` through the notifier set in `lib.rs` setup / `Shell::downloads` (top-bar badge, `components/downloads.rs`). UI constant `DOWNLOADS_CHANGED` in `ui/src/shared/downloads.rs` |
 | `dictation:phrase`, `dictation:speaking`, `dictation:error` | dictation state | UI: grep `dictation:phrase` |
 | `intake:progress` | import progress | UI: grep `intake:progress` |
 
@@ -62,7 +64,8 @@ to look. Argument names are in the Rust signature in `commands.rs`.
   `active_models`, `choose_model`, `detect_local`, `test_model`, `trial_model`, `runtime_status`,
   `reset_runtime`, `install_llama_server`, `setup_cuda`, `embedded_status`, `set_engine_flavour`,
   `download_embedded_model`, `start_embedded`, `stop_embedded`, `search_models`, `model_files`,
-  `download_model_file`, `openrouter_credits`, `openrouter_catalog`, `openrouter_endpoints`,
+  `download_model_file`, `list_downloads`, `pause_download`, `resume_download`, `cancel_download`,
+  `openrouter_credits`, `openrouter_catalog`, `openrouter_endpoints`,
   `openrouter_measure`, `key_status`, `set_anthropic_key`, `clear_anthropic_key`,
   `set_openrouter_key`, `clear_openrouter_key`, `diagnostics`, `wire_log`, `close_app`,
   `startup_crash`, `recovered_session`.
@@ -115,6 +118,22 @@ to look. Argument names are in the Rust signature in `commands.rs`.
   `dictation_active`.
 - **Settings and folders on disk:** `get_settings`, `save_settings`, `transcripts_dir`,
   `set_transcripts_dir` ([[settings-secrets-data]]).
+
+## Download commands, with their shapes
+
+Every download the app makes goes through `stt::model::download`, so one list covers the speech model, the
+voices, the model weights and the `llama-server` build ([[downloads]]).
+
+| Command | Arguments | Returns | Emits |
+|---|---|---|---|
+| `list_downloads` | none | `Vec<Item { id, what, received, total, state, error }>`, oldest first | none |
+| `pause_download` | `id: String` | `()` | `downloads:changed` |
+| `resume_download` | `id: String` | `()` | `downloads:changed` |
+| `cancel_download` | `id: String` | `()` | `downloads:changed` |
+
+`id` is the path the finished file will have. An unknown or finished id is ignored, not an error. A cancelled
+download makes the command that asked for the file return the error text `download cancelled`
+(`downloads::CANCELLED`, matched by `shared::downloads::is_cancelled`); callers stay quiet about it.
 
 ## Notes commands, with their shapes
 

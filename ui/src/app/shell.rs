@@ -51,6 +51,7 @@ use crate::shared::forks::{
 };
 use crate::shared::helper::{chat_suggest, HelperMessage, HelperUi, HELPER_UI};
 use crate::shared::i18n::{init_language, t};
+use crate::shared::downloads::{list_downloads, DownloadItem, DOWNLOADS_CHANGED};
 use crate::shared::ideas::{
     extraction_progress, extraction_trouble, keep_progress, on_ideas_changed, ExtractionProgress,
     EXTRACTION_PROGRESS,
@@ -501,6 +502,10 @@ pub(super) struct Shell {
     pub show_trash: RwSignal<bool>,
     pub show_review: RwSignal<bool>,
     pub review_count: RwSignal<usize>,
+    /// Everything being downloaded, paused or failed, as the backend lists it.
+    /// Held here so the top bar can show a badge with the sheet closed.
+    pub downloads: RwSignal<Vec<DownloadItem>>,
+    pub show_downloads: RwSignal<bool>,
     pub read_trouble: RwSignal<Option<ReadTrouble>>,
     pub wire_flash: RwSignal<bool>,
     pub show_wire: RwSignal<bool>,
@@ -679,6 +684,8 @@ impl Shell {
             show_trash: RwSignal::new(false),
             show_review: RwSignal::new(false),
             review_count: RwSignal::new(0),
+            downloads: RwSignal::new(Vec::new()),
+            show_downloads: RwSignal::new(false),
             read_trouble: RwSignal::new(None),
             wire_flash: RwSignal::new(false),
             show_wire: RwSignal::new(false),
@@ -1097,6 +1104,22 @@ impl Shell {
         listen_scoped::<Download>(VOICE_DOWNLOAD, move |p| {
             let share = p.received / if p.total == 0.0 { 1.0 } else { p.total };
             voice_fetch.set(Some((share * 100.0).round()));
+        });
+        // Every download, for the top bar's badge and the downloads sheet. The
+        // list is asked for once, for one already running when the window
+        // opened; the event carries it from then on.
+        let downloads = self.downloads;
+        let heard = StoredValue::new(false);
+        listen_scoped::<Vec<DownloadItem>>(DOWNLOADS_CHANGED, move |list| {
+            heard.set_value(true);
+            let _ = downloads.try_set(list);
+        });
+        leptos::task::spawn_local(async move {
+            if let Ok(list) = list_downloads().await {
+                if !heard.try_get_value().unwrap_or(true) {
+                    let _ = downloads.try_set(list);
+                }
+            }
         });
         // On arrival and every few minutes: the credit figure is read ahead so
         // the dollar button opens at once.

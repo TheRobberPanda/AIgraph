@@ -14,10 +14,13 @@ use crate::components::models::{side_of, Source};
 use crate::components::vitals::Vitals;
 use crate::format::{dollars, model_name};
 use crate::icons::{
-    IconBrain, IconClose, IconCloud, IconComputer, IconDollar, IconDownload, IconMaximize,
-    IconMinimize, IconModels, IconPlug, IconPulse, IconReview, IconUpload, IconWarning,
+    IconBrain, IconClose, IconCloud, IconComputer, IconDollar, IconDownload, IconDownloads,
+    IconMaximize, IconMinimize, IconModels, IconPlug, IconPulse, IconReview, IconUpload,
+    IconWarning,
 };
 use crate::local::cb;
+use crate::shared::downloads::active as downloads_active;
+use crate::shared::i18n::t;
 use crate::shared::notice::{pick_and_export, pick_and_import};
 
 use super::places::{Place, BINS, RIBBON_PLACES};
@@ -63,8 +66,10 @@ fn WindowControls() -> impl IntoView {
     }
 }
 
-/// Import and export: the same two buttons in every layout.
-fn transfer_buttons() -> AnyView {
+/// Import and export, then the downloads list: the same buttons in every
+/// layout.
+fn transfer_buttons(sh: Shell) -> AnyView {
+    let sh_downloads = sh.clone();
     view! {
         <>
             <button
@@ -89,6 +94,21 @@ fn transfer_buttons() -> AnyView {
                 }
             >
                 <IconUpload />
+            </button>
+            <button
+                class="icon-btn topbar-quiet dl-btn"
+                data-tip=move || t("downloads_tip")
+                on:click=move |_| {
+                    let sh = sh_downloads.clone();
+                    sh.show_downloads.update(|open| *open = !*open);
+                }
+            >
+                <IconDownloads />
+                {move || {
+                    let sh = sh_downloads.clone();
+                    let busy = sh.downloads.with(|list| downloads_active(list));
+                    (busy > 0).then(|| view! { <span class="review-badge">{busy}</span> })
+                }}
             </button>
         </>
     }
@@ -239,7 +259,7 @@ pub(super) fn Topbar(sh: Shell) -> impl IntoView {
                             // One set of buttons for both: Simple opens a tab
                             // where Tryptich opens a panel, and only that
                             // differs.
-                            <span class="topbar-pair">{transfer_buttons()}</span>
+                            <span class="topbar-pair">{transfer_buttons(sh.clone())}</span>
                             <span class="topbar-divider" aria-hidden="true"></span>
                             <button
                                 class="icon-btn topbar-quiet place-btn"
@@ -524,7 +544,7 @@ pub(super) fn Ribbon(sh: Shell) -> impl IntoView {
             }}
             // Import, export and settings too: in this layout the top bar keeps
             // only the name, the model and the window.
-            <span class="ribbon-foot">{transfer_buttons()}</span>
+            <span class="ribbon-foot">{transfer_buttons(sh.clone())}</span>
             <span class="ribbon-divider" aria-hidden="true"></span>
             <button
                 class="ribbon-btn place-btn"

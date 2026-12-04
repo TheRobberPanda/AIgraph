@@ -42,6 +42,7 @@ in these notes are relative to it.
 | Duplicate / refines / contradicts / walk-back decisions, review queue, merges | [[reconciliation]] |
 | Embeddings, NLI judge, layout vectors | [[embeddings-and-nli]] |
 | Model providers, runtime, cancel, meters, detection | [[llm-providers]] |
+| Downloading a file: model weights, voices, the speech model, `llama-server`; pause, resume, cancel | [[downloads]] |
 | SQLite schema, migrations, row types, sync groundwork | [[store-and-schema]] |
 | The notebook (home screen), AI spans in notes | [[notes-subsystem]] |
 | Make note (the pencil beside the conversation's title), conversations about a note, the chat's minirail, the modes a conversation used | [[note-conversations]] |

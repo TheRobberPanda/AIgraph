@@ -7,6 +7,7 @@ pub mod chat_context;
 pub mod chat_mode;
 pub mod compose;
 pub mod document;
+pub mod downloads;
 pub mod escape;
 pub mod folders;
 pub mod forks;

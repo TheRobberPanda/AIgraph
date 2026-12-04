@@ -3,6 +3,7 @@
 pub mod bin;
 pub mod deep;
 pub mod definitions;
+pub mod downloads;
 pub mod folders;
 pub mod kit;
 pub mod lists;

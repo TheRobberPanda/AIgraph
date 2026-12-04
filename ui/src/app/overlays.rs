@@ -14,6 +14,7 @@ use crate::components::call::Call;
 use crate::components::classic_tour::ClassicTour;
 use crate::components::crash_notice::CrashNotice;
 use crate::components::deep::{ConversationFile, IdeaFile};
+use crate::components::downloads::Downloads;
 use crate::components::drop_import::DropImport;
 use crate::components::first_run::FirstRun;
 use crate::components::folders::FolderPicker;
@@ -51,6 +52,7 @@ pub(super) fn Overlays(sh: Shell) -> impl IntoView {
     let sh_popup = sh.clone();
     let sh_archive = sh.clone();
     let sh_review = sh.clone();
+    let sh_downloads = sh.clone();
     let sh_trash = sh.clone();
     let sh_call = sh.clone();
     let sh_crash = sh.clone();
@@ -186,6 +188,24 @@ pub(super) fn Overlays(sh: Shell) -> impl IntoView {
                     let sh = sh_close.clone();
                     sh.show_review.set(false);
                 }) />
+            }
+            .into_any()
+        }}
+
+        {move || {
+            let sh = sh_downloads.clone();
+            if !sh.show_downloads.get() {
+                return ().into_any();
+            }
+            let items = sh.downloads;
+            view! {
+                <Downloads
+                    items=items
+                    on_close=Callback::new(move |()| {
+                        let sh = sh.clone();
+                        sh.show_downloads.set(false);
+                    })
+                />
             }
             .into_any()
         }}

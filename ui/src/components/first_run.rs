@@ -16,6 +16,7 @@ use leptos::prelude::*;
 
 use crate::components::kit::Sheet;
 use crate::local::{storage, store};
+use crate::shared::downloads::is_cancelled;
 use crate::shared::settings::{
     get_settings, install_voice, voice_status, Download, VOICE_DOWNLOAD,
 };
@@ -131,6 +132,7 @@ pub fn FirstRun(
                     let _ = speech_here.try_set(true);
                     let _ = neural_here.try_set(true);
                 }
+                Err(e) if is_cancelled(&e) => {}
                 Err(e) => {
                     let _ = failed.try_set(Some(e));
                 }

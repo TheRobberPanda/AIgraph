@@ -1,0 +1,54 @@
+/* The downloads list: what the app is fetching, with a way to hold, resume or
+   cancel each. `dl-` prefix. Reuses the model picker's progress bar
+   (`.pulling-bar`) so the two read as the same thing. */
+
+/* The top-bar button carries a count of what is still going. */
+.dl-btn { position: relative; }
+
+/* Sized to its rows rather than the window, unlike a file's sheet. */
+.dl-sheet {
+  width: min(36rem, 92vw);
+  height: auto;
+  max-height: min(34rem, 88vh);
+}
+.dl-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0.8rem 0.9rem 0.9rem;
+}
+.dl-body .empty { padding: 1.6rem 0; }
+
+.dl-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+.dl-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.35rem 0.8rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.dl-main { display: flex; flex-direction: column; gap: 0.15rem; min-width: 0; }
+.dl-name {
+  font-size: 0.86rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dl-status { font-size: 0.76rem; color: var(--muted); line-height: 1.4; }
+.dl-status.failed { color: var(--danger); }
+.dl-actions { display: flex; gap: 0.3rem; align-items: center; }
+.dl-bar { grid-column: 1 / -1; }
+.dl-fill { height: 100%; background: var(--accent); transition: width 300ms ease; }
+.dl-fill.paused { background: var(--muted); }
+.dl-fill.failed { background: var(--danger); }

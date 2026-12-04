@@ -117,7 +117,9 @@ Sizes (lines, approximate): `commands.rs` ~7,600 · `store/mod.rs` ~7,200 · `ch
 - `src/stt/parakeet.rs` — the Parakeet recogniser.
 - `src/stt/capture.rs` — microphone capture, silence detection, transcription on its own thread.
 - `src/stt/capture_android.rs` — dictation on the phone.
-- `src/stt/model.rs` — fetching and locating the speech models.
+- `src/stt/model.rs` — fetching and locating the speech models, and `download`, the one function every download
+  in the app goes through (resume by `Range`, pause, cancel; see [[downloads]]).
+- `src/downloads.rs` — the list of downloads in flight, and the pause / resume / cancel switches they obey.
 - `src/tts.rs` — reading a reply aloud in a downloaded voice; the system voice is the fallback.
 
 ## Tests and examples
@@ -126,6 +128,8 @@ Sizes (lines, approximate): `commands.rs` ~7,600 · `store/mod.rs` ~7,200 · `ch
 - `tests/reconcile_fixtures.rs` — live pair-judge cases (ignored).
 - `tests/real_session.rs` — extraction on a copy of a real archived session (ignored).
 - `tests/speech.rs` — speech round trip with the real model (ignored; downloads about 488 MB).
+- `tests/downloads.rs` — pause, resume, cancel and partial-file resumption against a local HTTP server that
+  supports `Range`. No network.
 - `tests/lmstudio_live.rs`, `tests/openrouter_live.rs` — live model tests (ignored; the OpenRouter one
   spends money).
 - `examples/engine_probe.rs` — grade pairs from a TSV; calibrate the NLI judge.

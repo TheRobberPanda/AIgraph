@@ -91,6 +91,8 @@ Conversation and reading:
 - `queue.rs` — what is waiting to be read: **notes** (each row a note's source session, titled by the note;
   "Notes waiting to be mapped"); the moment reading is agreed to. Set-aside archives the note. Was `Queue.tsx`.
 - `review.rs` — what the engine would not settle alone (Review). Was `Review.tsx`.
+- `downloads.rs` — the list of everything being downloaded, each row with pause, resume and a two-click cancel.
+  New (no React original). Opened from the top bar's downloads button; the list itself is `Shell::downloads`.
 - `resolve.rs` — settling a contradiction. Was `Resolve.tsx`.
 - `ideas.rs` — the ideas panel: **By note** (grouped by the note's log that first said the idea, subject filter,
   repeat nudges; `IdeasView::ByConversation`, i18n key `ideas_tree_by_conversation`, keep their old names) or
@@ -110,6 +112,8 @@ Conversation and reading:
   the folder's conversations, newest first; a row picks one up.
 - `graph.rs` — the map: canvas-2D force graph, hand-rolled simulation (no d3, no WebGL). Main ideas (kind `main`)
   and `holds` edges are drawn and laid out here; "Separate" mode picks ideas to gather (see [[ui-architecture]]).
+  The simulation steps once per frame by the time that frame covers (`Sim::tick(k)`, 1.0 = 1/60 s), so a new
+  force must scale with `k`.
 - `session_menu.rs` — the actions a conversation has, wherever it is right-clicked.
 - `category_picker.rs`, `category_manager.rs` — filing a conversation under one category; the categories table.
 - `folders.rs` — folder picker, folder-mismatch question, moving conversations.
@@ -275,6 +279,9 @@ Data and logic, no drawing (except pure text helpers).
 - `similarity.rs` — repeated thinking.
 - `voice.rs` — speaking replies aloud; letting a reply open part of the app.
 - `small.rs` — thin wrappers and browser-storage conveniences; `Definition` (with `origin` and `note_ids`).
+- `downloads.rs` — wrappers and types for the downloads list (`list_downloads`, `pause_download`, `resume_download`,
+  `cancel_download`, `DOWNLOADS_CHANGED`) and `is_cancelled`, which every caller of a download command uses to
+  stay quiet about the person's own cancel.
 - `escape.rs` — the Escape stack.
 - `hooks.rs` — hook equivalents (remembered flags, drafts, undo, sliders).
 - `i18n.rs` — `t`, `tv`, language detection. `i18n_table.rs` — **generated** strings table (EN/PL/ES).
@@ -289,4 +296,4 @@ Data and logic, no drawing (except pure text helpers).
 
 `graph.rs` (23), `hierarchy.rs` in shared (16), `models.rs` (6), `review.rs` (7), `notes.rs` in shared (38), `polish.rs` in shared (24), `history.rs` in shared (10), `small.rs` (1), `recall.rs` (7), `helper.rs`
 (7), `voice.rs` (4), `markdown.rs` (3), `format.rs` (3), `forks.rs` (3), `similarity.rs` (3),
-`notes_list.rs` (9), `lists.rs` (5), `note_convs.rs` in shared (7), `live_read.rs` (3), and a few more. Run `cargo test --manifest-path ui/Cargo.toml`.
+`notes_list.rs` (9), `lists.rs` (5), `note_convs.rs` in shared (7), `live_read.rs` (3), `downloads.rs` in shared (5), and a few more. Run `cargo test --manifest-path ui/Cargo.toml`.

@@ -72,6 +72,9 @@ Where tests live and what they pin:
 - `src-tauri/tests/chat_purity.rs` — the chat's purity invariant. Must pass.
 - `src-tauri/tests/reconcile_fixtures.rs`, `lmstudio_live.rs`, `openrouter_live.rs`, `real_session.rs`,
   `speech.rs` — ignored by default; need a model, a key or the speech download.
+- `src-tauri/tests/downloads.rs` — the download manager against a local server (9 tests, about 2 s). Run with
+  `cargo test --manifest-path src-tauri/Cargo.toml --test downloads`. Do not pass a bare `downloads` filter: it
+  matches the registry's unit tests in `src/downloads.rs` and filters these out.
 - `ui/src/**` tests — `shared/notes.rs` (12), `components/graph.rs` (9), `components/models.rs` (6), and others.
 
 A change to a pipeline stage needs its stage's tests to pass and, for prompts, a look at the live-test output

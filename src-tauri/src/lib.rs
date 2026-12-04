@@ -15,6 +15,7 @@ pub mod book;
 pub mod chat;
 pub mod commands;
 pub mod compose;
+pub mod downloads;
 pub mod embed;
 pub mod export;
 pub mod extract;
@@ -124,6 +125,10 @@ pub fn run() {
             commands::source_view,
             commands::speech_model_status,
             commands::download_speech_model,
+            commands::list_downloads,
+            commands::pause_download,
+            commands::resume_download,
+            commands::cancel_download,
             commands::start_dictation,
             commands::stop_dictation,
             commands::dictation_active,
@@ -340,6 +345,14 @@ pub fn run() {
             }
 
             app.manage(state);
+
+            // Downloads run on blocking threads that know nothing of the
+            // window; this is how the list they keep reaches it.
+            let downloads_to = app.handle().clone();
+            downloads::set_notifier(move |items| {
+                use tauri::Emitter;
+                let _ = downloads_to.emit(downloads::EVENT, items);
+            });
 
             // Built here rather than by the config (`"create": false`) for one
             // switch the config has no field for: without it the webview will

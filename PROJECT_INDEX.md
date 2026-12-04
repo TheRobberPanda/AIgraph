@@ -73,6 +73,8 @@ Modules are the pipeline stages; each holds an invariant. Order matters.
 - `settings.rs`  — persisted app/model settings.
 - `stt/`         — speech-to-text. `parakeet.rs` (NVIDIA Parakeet TDT 0.6B, local),
                    `capture.rs`, `model.rs`. `capture_android.rs` for mobile.
+- `downloads.rs` — the list of downloads in flight, with pause / resume / cancel. Every file the
+                   app fetches goes through `stt::model::download`, which reports here.
 - `tts.rs`       — text-to-speech.
 - `writer/`      — typesetting/Markdown rendering. `typeset.rs`.
 - `commands.rs`  — Tauri IPC command handlers.
@@ -83,6 +85,7 @@ Modules are the pipeline stages; each holds an invariant. Order matters.
 - `reconcile_fixtures.rs` — live pair-judge cases.
 - `examples/engine_probe.rs` — end-to-end grading, `--engine <pairs.tsv>`.
 - `real_session.rs`, `speech.rs` — unit/round-trip tests.
+- `downloads.rs`    — pause, resume, cancel and partial resumption against a local `Range` server.
 - `lmstudio_live.rs`, `openrouter_live.rs` — live-model tests, ignored by default
   (run with `IDEA_GRAPH_MODEL=... cargo test -- --ignored`).
 
@@ -110,7 +113,7 @@ build:ui` compiles `ui/` into `src/wasm/` (git-ignored); `build` runs it first,
 - `ui/src/local.rs`    — storage, timers, `Bus` (app-wide announcements),
   DOM listeners, `cb` / `on_cleanup` for non-`Send` closures.
 - `ui/src/format.rs`   — dates, money, names (was `lib/format.ts`).
-- `ui/src/icons.rs`    — GENERATED from `Icons.tsx`; do not hand-edit.
+- `ui/src/icons.rs`    — GENERATED from `Icons.tsx`; `IconPause` and `IconDownloads` were added by hand.
 - `ui/src/shared/`     — was `src/lib/`, all of it: `chat`, `ideas`, `settings`
   (+ `live_settings`), `folders`, `forks`, `categories`, `labels`, `graph`,
   `views` (+ review), `compose` (+ outputs, book, ask), `chat_mode` (Ask / Edit / Chat), `chat_context` (the open note as
@@ -118,11 +121,12 @@ build:ui` compiles `ui/` into `src/wasm/` (git-ignored); `build` runs it first,
   (+ intake), `helper` (Bubik; prompt text in `shared/prompts/*.txt`), `talks`,
   `notes` (types, command wrappers, list label/filter, AI paragraph html), `polish` (the Editor menu's logic: tasks, which paragraphs a run takes, paragraph ids), `history` (the History window's logic: versions by paragraph, Current, a restore's plan), `recall`, `similarity` (+ repeats), `voice`, `i18n` (+ generated
   `i18n_table.rs`), `minimap`, `live_read`, `document`, `escape`, `hooks`,
-  `small` (sessions, trash, definitions, dictation, recents, making, waiting).
+  `small` (sessions, trash, definitions, dictation, recents, making, waiting), `downloads`
+  (the downloads list's commands and types, `is_cancelled`).
 - `ui/src/components/` — one module per React file, all ported: `kit`
   (Sheet, Confirm, ConfirmThrice, ArmedButton, Select, Hint/Mark/Section,
   Tooltip, Notice), `lists`, `markdown`, `bin`, `deep` (conversation and idea
-  files), `definitions`, `folders`, `queue`, `review`, `wire_log`, `credits`,
+  files), `definitions`, `folders`, `queue`, `review`, `downloads` (the downloads list), `wire_log`, `credits`,
   `graph` (hand-rolled force simulation — no d3), `fork_map` / `fork_minimap`,
   `notes_list` (the Notes list place: the old conversations rail, merged with the notes; the conversations had about a note are child rows under it), `ideas`, `notes` (the Notes editor place, the home screen: a
   contenteditable page, selection menu, Continue button, Merge changes; submodules `notes/editor_menu.rs` = the Editor menu and its run,

@@ -19,6 +19,7 @@ use crate::components::kit::{ArmedButton, Confirm, Mark, Section};
 use crate::icons::IconTrash;
 use crate::on_bus;
 use crate::shared::categories::{take_category_manager_request, OPEN_CATEGORY_MANAGER};
+use crate::shared::downloads::is_cancelled;
 use crate::shared::hooks::use_no_wheel;
 use crate::shared::i18n::t;
 use crate::shared::imports::{learn_document, remember_import};
@@ -921,6 +922,7 @@ pub fn Settings() -> impl IntoView {
                                                                         let _ = voices.try_set(Some(list));
                                                                     }
                                                                 }
+                                                                Err(e) if is_cancelled(&e) => {}
                                                                 Err(e) => {
                                                                     let _ = error.try_set(Some(e));
                                                                 }
@@ -982,8 +984,11 @@ pub fn Settings() -> impl IntoView {
                                                                 class="btn"
                                                                 on:click=move |_| {
                                                                     leptos::task::spawn_local(async move {
-                                                                        if let Err(e) = download_speech_model().await {
-                                                                            let _ = error.try_set(Some(e));
+                                                                        match download_speech_model().await {
+                                                                            Err(e) if !is_cancelled(&e) => {
+                                                                                let _ = error.try_set(Some(e));
+                                                                            }
+                                                                            _ => {}
                                                                         }
                                                                     });
                                                                 }

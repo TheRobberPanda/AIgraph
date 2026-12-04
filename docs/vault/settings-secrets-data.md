@@ -20,6 +20,8 @@ journal/                live.json, draft.txt, running, filed/              (sess
 conversations/          readable copies of conversations                   (session-and-journal)
 notes/<id>.md           markdown mirror of each note, AI spans as <ai>     (notes-subsystem)
 models/                 downloaded models (speech, NLI, etc.)              (embeddings-and-nli)
+                        an unfinished download sits beside its target as    (downloads)
+                        <name>.partial plus <name>.partial.etag
 embeddings/             embedding model files                              (embeddings-and-nli)
 llm/                    the llama.cpp engine build                         (llm-providers)
 ```

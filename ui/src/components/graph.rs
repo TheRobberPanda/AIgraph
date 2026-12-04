@@ -104,8 +104,8 @@ const MOON_ORBIT: f64 = 46.0;
 /// And how big a bridge is. Smaller than an idea, on purpose.
 const MOON_RADIUS: f64 = 3.2;
 
-/// One tick of the simulation, in milliseconds. The loop advances the
-/// simulation by this step however fast the display refreshes.
+/// One tick of the simulation, in milliseconds. The loop measures each frame's
+/// step in these, so the map moves at the same speed on any display.
 const SIM_STEP_MS: f64 = 1000.0 / 60.0;
 
 /// A main idea and the ideas that sparked it. The link from a spark to its main
@@ -764,28 +764,44 @@ impl Sim {
         (f64::from(self.seed) / f64::from(0x7fff_ffffu32) - 0.5) * 1e-6
     }
 
-    /// One tick, in d3's order: decay alpha, run every force, then move.
-    fn tick(&mut self) {
-        self.alpha += (self.alpha_target - self.alpha) * self.alpha_decay;
-        let alpha = self.alpha;
+    /// One step, in d3's order: decay alpha, run every force, then move.
+    ///
+    /// `k` is how much time the step covers, counted in d3 ticks: 1.0 is one
+    /// sixtieth of a second, 0.4167 is one frame of a 144 Hz display. Rates d3
+    /// states per tick are raised to that fraction rather than applied whole,
+    /// so the map settles at the same speed and moves on every frame drawn,
+    /// whatever the display refreshes at: no frame repeats the last one.
+    fn tick(&mut self, k: f64) {
+        let k = k.clamp(0.0, 6.0);
+        if k <= 0.0 {
+            return;
+        }
+        self.alpha += (self.alpha_target - self.alpha) * (1.0 - (1.0 - self.alpha_decay).powf(k));
+        // Forces are velocity impulses for one tick, so they shorten with the
+        // step the same way the integration does.
+        let alpha = self.alpha * k;
+        // The grouped forces never fall below a floor, which is per tick too:
+        // flooring the shortened figure would push harder the faster the
+        // display.
+        let floored = self.alpha.max(0.05) * k;
         self.link_force(alpha);
         if self.grouped {
-            self.group_charge_force(alpha);
+            self.group_charge_force(floored);
         } else {
             self.charge_force(alpha);
         }
-        self.collide_force();
+        self.collide_force(k);
         if self.grouped {
-            self.group_centre_force(alpha);
+            self.group_centre_force(floored);
         } else {
-            self.centre_force();
+            self.centre_force(k);
             self.axis_force(alpha);
         }
         if self.grouped {
             self.bounds_force();
-            self.anchor_force(alpha);
+            self.anchor_force(floored);
         }
-        self.integrate();
+        self.integrate(k);
     }
 
     fn link_force(&mut self, alpha: f64) {
@@ -853,8 +869,7 @@ impl Sim {
     /// Ideas of other conversations inside the same disc are pushed `cross()`
     /// times harder, so a category's own members separate into the piles they
     /// came from rather than mingling.
-    fn group_charge_force(&mut self, alpha: f64) {
-        let a = alpha.max(0.05);
+    fn group_charge_force(&mut self, a: f64) {
         let n = self.nodes.len();
         for disc in 0..self.discs.len() {
             let members: Vec<usize> = (0..n).filter(|i| self.disc_of[*i] == Some(disc)).collect();
@@ -895,7 +910,7 @@ impl Sim {
 
     /// `forceCollide`, pair by pair: the same predicted positions, the same
     /// radius-weighted split, so neither node is shoved further than the other.
-    fn collide_force(&mut self) {
+    fn collide_force(&mut self, k: f64) {
         let n = self.nodes.len();
         for i in 0..n {
             let xi = self.nodes[i].x + self.nodes[i].vx;
@@ -923,6 +938,9 @@ impl Sim {
                 let odd = (r - l) / l;
                 x *= odd;
                 y *= odd;
+                // A position correction, so it shortens with the step too.
+                x *= k;
+                y *= k;
                 let weight = rj * rj / (ri * ri + rj * rj);
                 self.nodes[i].vx += x * weight;
                 self.nodes[i].vy += y * weight;
@@ -935,7 +953,7 @@ impl Sim {
     /// `forceCenter`: translate the whole map so its centroid is the origin.
     /// Grouped, each node is held to its own disc centre instead, so the
     /// packing is not dragged onto the origin.
-    fn centre_force(&mut self) {
+    fn centre_force(&mut self, k: f64) {
         let n = self.nodes.len();
         if n == 0 {
             return;
@@ -946,7 +964,8 @@ impl Sim {
             sx += node.x;
             sy += node.y;
         }
-        let strength = 0.25;
+        // A quarter of the way home per tick, whatever length the step is.
+        let strength = 1.0 - 0.75_f64.powf(k);
         sx = (sx / n as f64) * strength;
         sy = (sy / n as f64) * strength;
         for node in &mut self.nodes {
@@ -955,8 +974,7 @@ impl Sim {
         }
     }
 
-    fn group_centre_force(&mut self, alpha: f64) {
-        let a = alpha.max(0.05);
+    fn group_centre_force(&mut self, a: f64) {
         for i in 0..self.nodes.len() {
             let Some(di) = self.disc_of[i] else { continue };
             let d = &self.discs[di];
@@ -1015,8 +1033,7 @@ impl Sim {
     /// other conversations' ideas pushing from the rim cannot drift it off its
     /// own system. Ideas are left to the links that hold them to the
     /// conversation they came from; only conversations are read.
-    fn anchor_force(&mut self, alpha: f64) {
-        let a = alpha.max(0.05);
+    fn anchor_force(&mut self, a: f64) {
         for i in 0..self.nodes.len() {
             let Some(t) = self.anchor[i] else { continue };
             if self.family[i] != Some(i) {
@@ -1028,8 +1045,10 @@ impl Sim {
         }
     }
 
-    fn integrate(&mut self) {
-        let vd = self.velocity_decay;
+    fn integrate(&mut self, k: f64) {
+        // Velocity decays over the step, not once per frame: `vd` is d3's
+        // per-tick figure, so a short step decays less and a long one more.
+        let vd = self.velocity_decay.powf(k);
         for node in &mut self.nodes {
             match node.fx {
                 Some(fx) => {
@@ -1038,7 +1057,7 @@ impl Sim {
                 }
                 None => {
                     node.vx *= vd;
-                    node.x += node.vx;
+                    node.x += node.vx * k;
                 }
             }
             match node.fy {
@@ -1048,7 +1067,7 @@ impl Sim {
                 }
                 None => {
                     node.vy *= vd;
-                    node.y += node.vy;
+                    node.y += node.vy * k;
                 }
             }
         }
@@ -1216,7 +1235,6 @@ struct Map {
     moons: Vec<Moon>,
     /// Until when the map keeps painting though nothing in it is moving.
     busy_until: f64,
-    sim_acc: f64,
     sim_frame: Option<f64>,
     sim_ended: bool,
     /// Seconds since the last drawn frame, capped so a stalled or hidden window
@@ -1263,7 +1281,6 @@ impl Map {
             pan: None,
             moons: Vec::new(),
             busy_until: 0.0,
-            sim_acc: 0.0,
             sim_frame: None,
             sim_ended: true,
             frame_at: None,
@@ -2044,10 +2061,9 @@ fn draw(shared: &Shared, canvas: &NodeRef<html::Canvas>) {
     draw_frame(&mut map, &ctx, w, h);
 }
 
-/// Advance the simulation on the wall clock, in fixed steps, however fast the
-/// display happens to refresh. d3's own `alphaDecay` and `velocityDecay` are per
-/// tick, so the only way the map settles at the same speed everywhere is for
-/// the number of ticks per second to be the same everywhere.
+/// Advance the simulation once for each frame drawn, by the time that frame
+/// covers. Fixed sixtieth-of-a-second steps left a faster display redrawing the
+/// same positions two frames in three, which reads as stutter.
 fn step_simulation(shared: &Shared, canvas: &NodeRef<html::Canvas>) {
     let (w, h) = canvas_size(canvas);
     let mut map = shared.borrow_mut();
@@ -2056,19 +2072,18 @@ fn step_simulation(shared: &Shared, canvas: &NodeRef<html::Canvas>) {
     map.sim_frame = Some(now);
     let Some(last) = last else { return };
     // Capped, so a window that was hidden or a frame that stalled does not come
-    // back and run a thousand ticks at once.
-    map.sim_acc = (map.sim_acc + (now - last)).min(SIM_STEP_MS * 6.0);
-    while map.sim_acc >= SIM_STEP_MS {
-        map.sim_acc -= SIM_STEP_MS;
-        // At rest until something reheats it. The order below is d3's: tick
-        // first, then test, because a tick is what pulls alpha back up toward a
-        // raised `alpha_target` — testing first would leave a map that had
-        // already come to rest unable to respond to a drag.
-        if map.sim_ended {
-            map.sim_acc = 0.0;
-            break;
-        }
-        map.sim.tick();
+    // back and move everything by a second's worth of force in one go.
+    let k = ((now - last) / SIM_STEP_MS).clamp(0.0, 6.0);
+    // At rest until something reheats it. d3's order: step first, then test,
+    // because a step is what pulls alpha back up toward a raised
+    // `alpha_target`; testing first would leave a resting map unable to respond
+    // to a drag.
+    if k <= 0.0 || map.sim_ended {
+        return;
+    }
+    let steps = strides(k);
+    for _ in 0..steps {
+        map.sim.tick(k / f64::from(steps));
         if map.sim.alpha < map.sim.alpha_min {
             map.sim_ended = true;
             // Not `sim.on("end")`: that fires from d3's timer, which is stopped
@@ -2079,10 +2094,17 @@ fn step_simulation(shared: &Shared, canvas: &NodeRef<html::Canvas>) {
             if same {
                 fit_view(&mut map, w, h);
             }
-            map.sim_acc = 0.0;
             break;
         }
     }
+}
+
+/// How many equal steps cover `k` ticks of time. A late or throttled frame is
+/// never taken as one long stride: collisions and springs overshoot when a step
+/// is much longer than a tick. A hair over a tick, which an ordinary 60 Hz
+/// frame often is, still counts as one.
+fn strides(k: f64) -> u32 {
+    (k - 0.05).ceil().max(1.0) as u32
 }
 
 fn wake(shared: &Shared) {
@@ -2094,7 +2116,7 @@ fn wake(shared: &Shared) {
 fn settle_for(sim: &mut Sim, budget: f64) {
     let t0 = performance_now();
     while sim.alpha > sim.alpha_min && performance_now() - t0 < budget {
-        sim.tick();
+        sim.tick(1.0);
     }
 }
 
@@ -2471,7 +2493,6 @@ fn apply_graph(shared: &Shared, ui: Ui, canvas: NodeRef<html::Canvas>, data: Gra
     sim.alpha_target = 0.0;
     map.sim = sim;
     map.moons = moons;
-    map.sim_acc = 0.0;
     map.sim_frame = None;
     map.sim_ended = false;
     map.keep_view = false;
@@ -2747,7 +2768,7 @@ fn settle_for_from(shared: &Shared, budget: f64) {
             if map.sim.alpha <= map.sim.alpha_min || performance_now() - t0 >= budget {
                 true
             } else {
-                map.sim.tick();
+                map.sim.tick(1.0);
                 false
             }
         };
@@ -4252,11 +4273,33 @@ mod tests {
     fn a_tick_decays_alpha_by_its_own_step() {
         let mut sim = Sim::new(vec![node("a", "idea", 0.0, 0.0)], Vec::new(), Grouping::default());
         sim.alpha = 1.0;
-        sim.tick();
+        sim.tick(1.0);
         // `alpha += (alphaTarget - alpha) * alphaDecay`, once per tick.
         assert!((sim.alpha - 0.98).abs() < 1e-12);
-        sim.tick();
+        sim.tick(1.0);
         assert!((sim.alpha - 0.98 * 0.98).abs() < 1e-12);
+    }
+
+    /// What makes a 144 Hz display and a 60 Hz one settle at the same speed.
+    #[test]
+    fn a_step_split_in_two_cools_the_map_as_much_as_the_whole_step() {
+        let mut sim = Sim::new(vec![node("a", "idea", 0.0, 0.0)], Vec::new(), Grouping::default());
+        sim.alpha = 1.0;
+        sim.tick(0.5);
+        sim.tick(0.5);
+        assert!((sim.alpha - 0.98).abs() < 1e-12);
+        // No time passed, so nothing happens.
+        sim.tick(0.0);
+        assert!((sim.alpha - 0.98).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_long_frame_is_taken_in_steps_of_about_a_tick() {
+        // 144 Hz, 60 Hz with its jitter, 30 Hz and a stall at the cap.
+        assert_eq!(strides(0.4167), 1);
+        assert_eq!(strides(1.0003), 1);
+        assert_eq!(strides(2.0), 2);
+        assert_eq!(strides(6.0), 6);
     }
 
     #[test]
@@ -4270,7 +4313,7 @@ mod tests {
             Grouping::default(),
         );
         for _ in 0..40 {
-            sim.tick();
+            sim.tick(1.0);
         }
         assert_eq!((sim.nodes[0].x, sim.nodes[0].y), (40.0, 40.0));
         assert_eq!((sim.nodes[0].vx, sim.nodes[0].vy), (0.0, 0.0));
@@ -4373,7 +4416,7 @@ mod tests {
         }
         let mut sim = Sim::new(nodes, links, Grouping::default());
         for _ in 0..400 {
-            sim.tick();
+            sim.tick(1.0);
         }
         assert!(sim.nodes.iter().all(|n| n.x.is_finite() && n.y.is_finite()));
         for s in &sim.nodes[1..] {
@@ -4398,7 +4441,7 @@ mod tests {
         }
         let mut sim = Sim::new(nodes, links, Grouping::default());
         for _ in 0..500 {
-            sim.tick();
+            sim.tick(1.0);
         }
         assert!(sim.nodes.iter().all(|n| n.x.is_finite() && n.y.is_finite()));
         let dist = |a: usize, b: usize| {
@@ -4526,7 +4569,7 @@ mod tests {
             Grouping::default(),
         );
         for _ in 0..200 {
-            sim.tick();
+            sim.tick(1.0);
         }
         assert!(sim.nodes.iter().all(|n| n.x.is_finite() && n.y.is_finite()));
     }

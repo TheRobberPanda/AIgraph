@@ -13,6 +13,7 @@ use wasm_bindgen::JsCast;
 
 use crate::icons::{IconChevron, IconMic};
 use crate::local::on_cleanup;
+use crate::shared::downloads::is_cancelled;
 use crate::shared::hooks::interval_scoped;
 use crate::shared::small::{
     download_speech_model, on_dictation, speech_model_status, start_dictation, stop_dictation,
@@ -232,6 +233,7 @@ pub fn Mic(
                 Ok(()) => {
                     let _ = installed.try_set(Some(true));
                 }
+                Err(e) if is_cancelled(&e) => {}
                 Err(e) => {
                     let _ = error.try_set(Some(e));
                 }

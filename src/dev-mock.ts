@@ -370,7 +370,49 @@ function emit(event: string, payload: unknown = null): void {
 
 const savedSettings: Args = {};
 
+// Two downloads in flight so the downloads list can be looked at in a browser.
+// The running one creeps forward; pausing, resuming and cancelling answer as
+// the backend does.
+type MockDownload = {
+  id: string;
+  what: string;
+  received: number;
+  total: number;
+  state: "running" | "paused" | "failed";
+  error: string | null;
+};
+let mockDownloads: MockDownload[] = [
+  { id: "models/Bonsai-27B-Q1_0.gguf", what: "Bonsai-27B-Q1_0.gguf", received: 1.2e9, total: 3.8e9, state: "running", error: null },
+  { id: "models/parakeet.tar.bz2", what: "speech model", received: 90e6, total: 487e6, state: "paused", error: null },
+];
+const announceDownloads = () => emit("downloads:changed", mockDownloads.map((d) => ({ ...d })));
+setInterval(() => {
+  const running = mockDownloads.filter((d) => d.state === "running");
+  for (const d of running) d.received = Math.min(d.total, d.received + d.total / 80);
+  mockDownloads = mockDownloads.filter((d) => d.received < d.total);
+  if (running.length) announceDownloads();
+}, 700);
+const downloadNamed = (a: Args) => mockDownloads.find((d) => d.id === String(a.id));
+
 const handlers: Record<string, (a: Args) => unknown> = {
+  list_downloads: () => mockDownloads.map((d) => ({ ...d })),
+  pause_download: (a) => {
+    const d = downloadNamed(a);
+    if (d && d.state === "running") d.state = "paused";
+    announceDownloads();
+    return null;
+  },
+  resume_download: (a) => {
+    const d = downloadNamed(a);
+    if (d && d.state === "paused") d.state = "running";
+    announceDownloads();
+    return null;
+  },
+  cancel_download: (a) => {
+    mockDownloads = mockDownloads.filter((d) => d.id !== String(a.id));
+    announceDownloads();
+    return null;
+  },
   // Every field the backend's `Settings` has: a missing one is a deserialisation
   // error, and the app then draws its error line instead of the window.
   get_settings: () => ({

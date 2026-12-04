@@ -49,6 +49,14 @@
 - **The Simple layout's chat tab** is no longer blank.
 - **Bubik's tidying.** He now offers it when five or more conversations have no
   title, and only proposes new names.
+- **A downloads list.** A button in the top bar (and the classic side ribbon)
+  shows everything the app is fetching: models, the speech model, voices and the
+  engine, each with pause, resume and cancel. A download that was cut off carries
+  on from what it had saved.
+- **One engine install at a time.** Closing and reopening Settings mid-download
+  could start a second install over the first.
+- **A smoother map.** It now moves on every frame the display draws, so it no
+  longer stutters on screens faster than 60 Hz.
 
 ## 0.9.2
 

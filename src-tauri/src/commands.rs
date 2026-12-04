@@ -4108,12 +4108,36 @@ pub async fn warm_voice(state: State<'_, AppState>) -> Result<(), String> {
         .map_err(|e| e.to_string())?
 }
 
+/// Held for the length of an engine install. The panel's own busy flag dies
+/// with the panel, so closing and reopening Settings mid-download used to
+/// leave the button clickable and start a second download over the first.
+static ENGINE_INSTALLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+struct EngineInstall;
+
+impl EngineInstall {
+    fn begin() -> Result<Self, String> {
+        use std::sync::atomic::Ordering;
+        ENGINE_INSTALLING
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| Self)
+            .map_err(|_| "an engine install is already running".to_string())
+    }
+}
+
+impl Drop for EngineInstall {
+    fn drop(&mut self) {
+        ENGINE_INSTALLING.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
 #[tauri::command]
 pub async fn install_llama_server(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     flavour: Option<String>,
 ) -> Result<(), String> {
+    let _installing = EngineInstall::begin()?;
     // Stopped first: the running server holds the file being replaced.
     if let Err(e) = state.embedded.lock().await.stop() {
         return Err(format!("could not stop the running model before installing: {e}"));
@@ -4134,6 +4158,7 @@ pub async fn install_llama_server(
 /// `llama-server` with it. The whole Linux CUDA path, from one button.
 #[tauri::command]
 pub async fn setup_cuda(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let _installing = EngineInstall::begin()?;
     if let Err(e) = state.embedded.lock().await.stop() {
         return Err(format!("could not stop the running model before installing: {e}"));
     }
@@ -4216,6 +4241,35 @@ pub async fn download_model_file(
     .map_err(|e| e.to_string())??;
     let _ = app.emit("model:download:done", ());
     Ok(())
+}
+
+/// Every download in flight, paused or failed. The same list arrives on
+/// `downloads:changed` whenever it changes; this is for a window opening in
+/// the middle of one.
+#[tauri::command]
+pub fn list_downloads() -> Vec<crate::downloads::Item> {
+    crate::downloads::list()
+}
+
+/// Hold a download where it is, keeping what it has saved. An id that is no
+/// longer listed (it finished while the button was being clicked) is ignored
+/// by this and the two commands below, since nothing is wrong.
+#[tauri::command]
+pub fn pause_download(id: String) {
+    crate::downloads::pause(&id);
+}
+
+/// Carry on a paused download from the bytes already on disk.
+#[tauri::command]
+pub fn resume_download(id: String) {
+    crate::downloads::resume(&id);
+}
+
+/// Stop a download and delete what it had saved. The command that asked for
+/// the file returns the error [`crate::downloads::CANCELLED`].
+#[tauri::command]
+pub fn cancel_download(id: String) {
+    crate::downloads::cancel(&id);
 }
 
 #[tauri::command]

@@ -9,6 +9,7 @@ use std::pin::Pin;
 
 use leptos::prelude::*;
 
+use crate::shared::downloads::is_cancelled;
 use crate::shared::settings::{
     embedded_status, install_llama_server, set_engine_flavour, setup_cuda, Download,
     EmbeddedStatus, SERVER_DOWNLOAD,
@@ -135,7 +136,9 @@ pub fn Engine(
                 Err(e) => Err(e),
             };
             if let Err(e) = result {
-                let _ = error.try_set(Some(e));
+                if !is_cancelled(&e) {
+                    let _ = error.try_set(Some(e));
+                }
             }
             let _ = busy.try_set(None);
             let _ = fetching.try_set(None);

@@ -28,6 +28,7 @@ use crate::icons::{
 };
 use crate::local::{store, stored};
 use crate::shared::chat::{detect_local, startup, Detected, ModelInfo};
+use crate::shared::downloads::is_cancelled;
 use crate::shared::ideas::stop_digest;
 use crate::shared::settings::{
     active_models, choose_model, clear_anthropic_key, clear_openrouter_key, download_embedded_model,
@@ -2257,7 +2258,9 @@ pub fn Models(#[prop(optional)] initial_source: Option<Source>) -> impl IntoView
             }
             .await;
             if let Err(e) = outcome {
-                let _ = error.try_set(Some(e));
+                if !is_cancelled(&e) {
+                    let _ = error.try_set(Some(e));
+                }
             }
             let _ = pulling.try_set(None);
         });
@@ -2276,7 +2279,9 @@ pub fn Models(#[prop(optional)] initial_source: Option<Source>) -> impl IntoView
             }
             .await;
             if let Err(e) = outcome {
-                let _ = error.try_set(Some(e));
+                if !is_cancelled(&e) {
+                    let _ = error.try_set(Some(e));
+                }
             }
             let _ = pulling.try_set(None);
         });

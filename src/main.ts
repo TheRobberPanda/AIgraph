@@ -15,6 +15,8 @@ import "./styles/chat-modes.css";
 import "./styles/hierarchy.css";
 // Picking up after a sudden closure.
 import "./styles/resume.css";
+// What the app is downloading, and a way to hold or cancel each.
+import "./styles/downloads.css";
 
 // While the window is in the background, decorative loops stop: nobody is
 // looking, and the webview repaints for each frame.

@@ -394,6 +394,34 @@ pub fn IconPlay() -> impl IntoView {
     }
 }
 
+/// Two bars — hold a download where it is. Added by hand, after the set was
+/// generated.
+#[component]
+pub fn IconPause() -> impl IntoView {
+    view! {
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor">
+            <rect x="4" y="3.5" width="2.8" height="9" rx="0.8" />
+            <rect x="9.2" y="3.5" width="2.8" height="9" rx="0.8" />
+        </svg>
+    }
+}
+
+/// A down arrow over two bars of different lengths — the list of downloads, as
+/// distinct from `IconDownload`, which is import. Added by hand, after the set
+/// was generated.
+#[component]
+pub fn IconDownloads() -> impl IntoView {
+    view! {
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor"
+            stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M8 1.8v6.4" />
+            <path d="M5.2 5.8 8 8.6l2.8-2.8" />
+            <path d="M2.5 11.2h11" />
+            <path d="M2.5 14h6.5" />
+        </svg>
+    }
+}
+
 /// A magnifier with a plus in it — zoom in.
 #[component]
 pub fn IconZoomIn() -> impl IntoView {
