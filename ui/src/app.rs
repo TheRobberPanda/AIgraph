@@ -12,6 +12,7 @@ mod chat;
 mod overlays;
 mod places;
 mod read_button;
+mod resume;
 mod shell;
 mod topbar;
 mod voice;
@@ -79,7 +80,12 @@ fn pane(sh: Shell) -> AnyView {
             let shows_scope = sh_scope.layout.get() == Layout::Simple
                 && matches!(
                     sh_scope.view.get(),
-                    Tab::Notes | Tab::Map | Tab::Ideas | Tab::Definitions | Tab::Outputs
+                    Tab::Chat
+                        | Tab::Notes
+                        | Tab::Map
+                        | Tab::Ideas
+                        | Tab::Definitions
+                        | Tab::Outputs
                 );
             if !shows_scope {
                 return ().into_any();
@@ -271,10 +277,22 @@ fn workspace(sh: Shell) -> AnyView {
                         .into_any()
                 }}
                 {move || {
-                    if sh_chat.center_place.get().is_some() {
+                    // A place covers the chat only where it is drawn there: the
+                    // simple layout draws none, and must not lose the chat to
+                    // the one still named from another layout.
+                    if sh_chat.layout.get() != Layout::Simple && sh_chat.center_place.get().is_some()
+                    {
                         return ().into_any();
                     }
-                    view! { <chat::ChatPane sh=sh_chat.clone() /> }.into_any()
+                    // No panel head here, so the chat carries its own.
+                    view! {
+                        <div class="chat-bar">
+                            <span class="chat-bar-name">"Chat"</span>
+                            {places::chat_history(&sh_chat)}
+                        </div>
+                        <chat::ChatPane sh=sh_chat.clone() />
+                    }
+                        .into_any()
                 }}
                 {move || {
                     let drag = sh_drop.panel_drag.get()?;

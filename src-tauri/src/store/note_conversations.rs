@@ -167,7 +167,8 @@ impl Store {
                 turns: r.get(4)?,
                 started_at,
                 modes: modes_from_concat(r.get(6)?),
-                page_hidden: r.get::<_, Option<i64>>(7)?.unwrap_or(0) != 0,
+                // No page of its own reads the same as one nobody asked to see.
+                page_hidden: r.get::<_, Option<i64>>(7)?.unwrap_or(1) != 0,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)

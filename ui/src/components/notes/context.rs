@@ -16,6 +16,7 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{Element, Node, Range};
 
 use super::changes::{accept_one, change_under, deny_one, leaves};
+use super::decisions::decide;
 use super::{command, has_selection_in, holds, insert_pasted, pid_of, selection, text_of, top_block, Ed};
 use crate::icons::{IconCheck, IconClose, IconCopy, IconCut, IconPaste};
 use crate::local::{frame, listen_capture, listen_dom};
@@ -313,7 +314,7 @@ pub(super) fn ContextBox(ed: Ed, at: Context, on_close: Callback<()>) -> impl In
                             aria-label=move || t("notes_edit_accept")
                             on:click=move |_| {
                                 if let Some(el) = change.get_value() {
-                                    accept_one(ed, &el);
+                                    decide(ed, || accept_one(ed, &el));
                                 }
                                 on_close.run(());
                             }
@@ -328,7 +329,7 @@ pub(super) fn ContextBox(ed: Ed, at: Context, on_close: Callback<()>) -> impl In
                             aria-label=move || t("notes_edit_deny")
                             on:click=move |_| {
                                 if let Some(el) = change.get_value() {
-                                    deny_one(ed, &el);
+                                    decide(ed, || deny_one(ed, &el));
                                 }
                                 on_close.run(());
                             }

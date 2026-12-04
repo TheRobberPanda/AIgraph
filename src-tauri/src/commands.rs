@@ -326,13 +326,6 @@ pub async fn detect_local() -> Result<Vec<Detected>, String> {
 /// Probe for local servers and, when the choice is unambiguous, make it.
 #[tauri::command]
 pub async fn startup(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Startup, String> {
-    // Conversations filed before notes existed, or while the app was closed,
-    // get theirs now. First rather than last because this function has two
-    // ways out, and so the first list of notes already has them.
-    if let Err(e) = sync_notes(&app, &state).await {
-        tracing::warn!(error = %e, "could not make notes of the filed conversations");
-    }
-
     let servers = detect::probe_local().await;
 
     // A saved choice wins over anything detected. Without this, picking a model
@@ -1534,12 +1527,6 @@ pub async fn recover_live(state: &AppState) {
                     }
                 }),
         }
-        // Nobody asked for a page, so the one made here is not listed.
-        .inspect(|id| {
-            if let Err(e) = store.file_session_page(*id, false, Some(&notes_dir(state))) {
-                tracing::warn!(error = %e, "recovered, but without a page");
-            }
-        })
     };
     match filed {
         Ok(id) => {
@@ -1609,7 +1596,7 @@ pub async fn continue_session(
 ) -> Result<usize, String> {
     if let Some(a) = end_session_inner(&state, EndReason::Done, false).await? {
         announce_archived(&app, &a);
-        notes_after_filing(&app, &state).await;
+        notes_after_filing(&app);
     }
 
     let (turns, spans) = {
@@ -1677,9 +1664,9 @@ pub struct Archived {
 
 /// Finish the current session: archive it, then clear the stream.
 ///
-/// Filing makes the conversation's page as well. `keep_page` is the person
-/// asking for it (Make note): otherwise a page made here is hidden from the
-/// rail's list, where the conversation stands for itself.
+/// A conversation does not become a note by being filed. `keep_page` is the
+/// person asking for one (Make note); without it no page is made, and one the
+/// conversation already has stays as it is.
 ///
 /// Archiving comes first and the stream is only cleared if it succeeded. Losing
 /// someone's thinking to a failed write would be the worst bug this app could
@@ -1742,9 +1729,6 @@ pub async fn end_session_inner(
     let folder = *state.current_folder.lock().await;
     let home = *state.chat_home.lock().await;
 
-    // One hold of the store from the row to its page: a `sync_session_notes`
-    // from the window arriving in between would make the page itself, and list
-    // it.
     let session_id = {
         let mut store = state.store.lock().await;
         let session_id = match resumed {
@@ -1786,8 +1770,10 @@ pub async fn end_session_inner(
             }
         }
 
-        if let Err(e) = store.file_session_page(session_id, keep_page, Some(&notes_dir(state))) {
-            tracing::warn!(error = %e, "could not make a note of the conversation");
+        if keep_page {
+            if let Err(e) = store.file_session_page(session_id, true, Some(&notes_dir(state))) {
+                tracing::warn!(error = %e, "could not make a note of the conversation");
+            }
         }
         session_id
     };
@@ -1847,7 +1833,7 @@ pub async fn end_session(
     let out = end_session_inner(&state, reason, keep_page.unwrap_or(false)).await?;
     if let Some(a) = &out {
         announce_archived(&app, a);
-        notes_after_filing(&app, &state).await;
+        notes_after_filing(&app);
     }
     Ok(out)
 }
@@ -6828,6 +6814,17 @@ async fn file_import_into_current_folder(state: &AppState, session_id: i64) {
     let _ = store.set_session_folder(session_id, folder);
 }
 
+/// A document brought in is something to read as a page, so it gets its note at
+/// once. A conversation brought in gets one only when it is asked for (Make
+/// note). Called after the filing above, so the note lands in the same folder.
+async fn page_for_document(app: &tauri::AppHandle, state: &AppState, session_id: i64) {
+    let dir = notes_dir(state);
+    match state.store.lock().await.file_session_page(session_id, true, Some(&dir)) {
+        Ok(_) => notes_after_filing(app),
+        Err(e) => tracing::warn!(error = %e, "imported, but without a note"),
+    }
+}
+
 /// Import one of those conversations, through the same preview-then-keep
 /// pipeline the paste box runs. The text is laid out with labels the parser
 /// knows, so the roles arrive recognised rather than guessed.
@@ -7058,6 +7055,7 @@ pub async fn learn_document(
     );
 
     file_import_into_current_folder(&state, session_id).await;
+    page_for_document(&app, &state, session_id).await;
     Ok(session_id)
 }
 
@@ -7186,6 +7184,7 @@ pub async fn import_obsidian_note(
             .map_err(|e| e.to_string())?
     };
     file_import_into_current_folder(&state, session_id).await;
+    page_for_document(&app, &state, session_id).await;
 
     // Only filed, not read: imports wait in the queue with everything else
     // until the person confirms they should be digested.
@@ -7256,6 +7255,8 @@ pub async fn import_paths(
     let _ = app.emit("intake:progress", IntakeProgress { done: 0, total });
     for (i, item) in found.into_iter().enumerate() {
         use crate::llm::types::{Message, Role};
+        // A PDF takes its own way in below, and is given its note there.
+        let document = matches!(item.body, crate::intake::Body::Document(_));
         let messages: Vec<Message> = match item.body {
             crate::intake::Body::Pdf(path) => {
                 match learn_document(app.clone(), state.clone(), path.to_string_lossy().to_string())
@@ -7307,6 +7308,9 @@ pub async fn import_paths(
             Some(Err(_)) => report.failed += 1,
             Some(Ok(session_id)) => {
                 file_import_into_current_folder(&state, session_id).await;
+                if document {
+                    page_for_document(&app, &state, session_id).await;
+                }
                 report.imported += 1;
                 report.session_ids.push(session_id);
                 let _ = app.emit(
@@ -7373,26 +7377,9 @@ fn notes_dir(state: &AppState) -> PathBuf {
     crate::notes::mirror_dir(&state.md_dir)
 }
 
-/// Give every finished conversation its note, and tell the window if any were
-/// made. Safe to run as often as is convenient: a conversation gets one note,
-/// once.
-pub async fn sync_notes(app: &tauri::AppHandle, state: &AppState) -> Result<usize, String> {
-    let dir = notes_dir(state);
-    let made =
-        state.store.lock().await.sync_session_notes(Some(&dir)).map_err(|e| e.to_string())?;
-    if made > 0 {
-        let _ = app.emit("notes:changed", ());
-    }
-    Ok(made)
-}
-
-/// Tell the window about a conversation just filed. Its page was made as it was
-/// filed, so the sync here only catches anything else still without one, and the
-/// window is told whether or not it made any.
-pub async fn notes_after_filing(app: &tauri::AppHandle, state: &AppState) {
-    if let Err(e) = sync_notes(app, state).await {
-        tracing::warn!(error = %e, "could not make notes of the filed conversations");
-    }
+/// Tell the window about a conversation just filed: the notes list shows it,
+/// with a note or without one.
+pub fn notes_after_filing(app: &tauri::AppHandle) {
     let _ = app.emit("notes:changed", ());
 }
 
@@ -7642,13 +7629,30 @@ pub async fn map_note(
     Ok(appended)
 }
 
-/// Make a note of every finished conversation that has none, and say how many.
+/// Keep a note at the top of the list, or let it back to its place.
 #[tauri::command]
-pub async fn sync_session_notes(
+pub async fn pin_note(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
-) -> Result<usize, String> {
-    sync_notes(&app, &state).await
+    note_id: i64,
+    pinned: bool,
+) -> Result<(), String> {
+    state.store.lock().await.set_note_pinned(note_id, pinned).map_err(|e| e.to_string())?;
+    let _ = app.emit("notes:changed", ());
+    Ok(())
+}
+
+/// Tag a note with one word, or take its tag off with an empty string.
+#[tauri::command]
+pub async fn tag_note(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    note_id: i64,
+    tag: String,
+) -> Result<(), String> {
+    state.store.lock().await.set_note_tag(note_id, &tag).map_err(|e| e.to_string())?;
+    let _ = app.emit("notes:changed", ());
+    Ok(())
 }
 
 /// Every conversation that was had about a note (the note was attached to the
@@ -8559,10 +8563,11 @@ mod chat_notes_tests {
         rows.iter().map(|c| (c.note_id, c.session_id)).collect()
     }
 
-    async fn page_of(state: &AppState, session_id: i64) -> crate::store::NoteSummary {
-        let mut store = state.store.lock().await;
-        let id = store.file_session_page(session_id, false, None).unwrap().unwrap();
-        store.note_summary(id).unwrap()
+    /// The conversation's page, if it has one. Asking makes none.
+    async fn page_of(state: &AppState, session_id: i64) -> Option<crate::store::NoteSummary> {
+        let store = state.store.lock().await;
+        let all = store.list_notes(None, false).unwrap();
+        all.into_iter().find(|n| n.source_session_id == Some(session_id))
     }
 
     #[tokio::test]
@@ -8606,7 +8611,7 @@ mod chat_notes_tests {
     }
 
     #[tokio::test]
-    async fn the_page_is_hidden_unless_it_was_asked_for() {
+    async fn a_conversation_becomes_a_note_only_when_asked() {
         let (state, dir) = state("pages");
         let filed = |keep| {
             let state = &state;
@@ -8621,10 +8626,9 @@ mod chat_notes_tests {
         let idle =
             end_session_inner(&state, EndReason::Idle, false).await.unwrap().unwrap().session_id;
 
-        assert!(page_of(&state, quiet).await.hidden);
-        assert!(!page_of(&state, kept).await.hidden);
-        assert!(page_of(&state, idle).await.hidden);
-        assert_eq!(state.store.lock().await.sync_session_notes(None).unwrap(), 0);
+        assert!(page_of(&state, quiet).await.is_none());
+        assert!(!page_of(&state, kept).await.unwrap().hidden);
+        assert!(page_of(&state, idle).await.is_none());
         drop(state);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -8651,13 +8655,13 @@ mod chat_notes_tests {
 
         assert_eq!(again, first);
         assert_eq!(links(&state).await, vec![(home, first)]);
-        assert!(!page_of(&state, first).await.hidden, "a listed page is not taken away");
+        assert!(!page_of(&state, first).await.unwrap().hidden, "a listed page is not taken away");
         drop(state);
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
-    async fn a_recovered_conversation_goes_under_its_home_with_its_page_hidden() {
+    async fn a_recovered_conversation_goes_under_its_home_without_a_page() {
         let (state, dir) = state("recovered");
         let home = note(&state, "Kings", "<p>A king.</p>").await;
         talk(&state, Some(home)).await;
@@ -8667,7 +8671,7 @@ mod chat_notes_tests {
 
         let filed = state.recovered.lock().await.unwrap();
         assert_eq!(links(&state).await, vec![(home, filed)]);
-        assert!(page_of(&state, filed).await.hidden);
+        assert!(page_of(&state, filed).await.is_none());
         drop(state);
         let _ = std::fs::remove_dir_all(dir);
     }

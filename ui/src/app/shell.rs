@@ -24,6 +24,7 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
 use crate::components::folders::Anchor;
+use crate::components::resume as left_off;
 use crate::components::models::picks_pending;
 use crate::credits::RouterCredits;
 use crate::format::{auto_name, model_name};
@@ -36,7 +37,7 @@ use crate::shared::chat::{
     self, answer_turn, category_kinds, continue_session, delete_turn, end_session, list_sessions,
     load_draft, mark_session_opened, recovered_session, rewind_conversation,
     save_draft, send_message, startup, startup_crash, timing_line, wants_reasoning, Selected,
-    SessionSummary, StartupCrash, Turn, REASONING_REFUSED,
+    SessionSummary, Turn, REASONING_REFUSED,
 };
 use crate::shared::chat_context::{follow, Context, Why};
 use crate::shared::chat_mode::ChatMode;
@@ -60,7 +61,7 @@ use crate::shared::notice::{
     enable_reasoning_for, notify, warn, CONTENT_REFUSED, REASONING_TURNED_ON,
 };
 use crate::shared::settings::{
-    active_models, apply_accent, apply_ai_tint, apply_theme, apply_ui_scale, fit_topbar,
+    active_models, apply_accent, apply_ai_tint, apply_markers, apply_theme, apply_ui_scale, fit_topbar,
     get_settings, install_voice, live_settings, openrouter_credits, runtime_status, save_settings,
     voice_status, Download, Settings, VOICE_DOWNLOAD,
 };
@@ -450,12 +451,14 @@ pub(super) struct Shell {
     pub ending: RwSignal<bool>,
     pub show_timing: RwSignal<bool>,
     pub chat_no: RwSignal<i64>,
-    pub recovered_id: RwSignal<Option<i64>>,
+    /// The conversation this launch filed from the journal, for "Resume".
+    pub recovered: StoredValue<Option<i64>>,
+    /// Where the last run left the window, read before this one writes over it.
+    pub left_behind: StoredValue<left_off::Left>,
     pub resumed: RwSignal<Option<SessionSummary>>,
     pub annotation: RwSignal<Option<Annotation>>,
     pub opening: RwSignal<Option<i64>>,
     pub rail_version: RwSignal<usize>,
-    pub rail_open: RwSignal<bool>,
     pub wait_tick: RwSignal<usize>,
     /// What the composer's box does with what is sent: say it in the
     /// conversation, ask about the open note, or change that note. Kept while the
@@ -509,7 +512,8 @@ pub(super) struct Shell {
     pub show_models: RwSignal<bool>,
     pub models_source: RwSignal<Option<Source>>,
     pub first_run: RwSignal<bool>,
-    pub crash_notice: RwSignal<Option<String>>,
+    /// The reminder that the work was saved is up.
+    pub crash_notice: RwSignal<bool>,
     pub show_credits: RwSignal<bool>,
     pub credits: RwSignal<Option<RouterCredits>>,
     pub turn_action: RwSignal<Option<TurnAction>>,
@@ -597,7 +601,6 @@ impl Shell {
             Arc::new(crate::shared::hooks::use_undoable(draft));
         let folder_id = RwSignal::new(ROOT_FOLDER);
         let resumed = RwSignal::new(None::<SessionSummary>);
-        let recovered_id = RwSignal::new(None::<i64>);
         let opening = RwSignal::new(None::<i64>);
         let provider = RwSignal::new(None::<Selected>);
         let digesting = RwSignal::new(None::<ExtractionProgress>);
@@ -621,7 +624,7 @@ impl Shell {
             if turns.with(|t| t.is_empty()) {
                 return None;
             }
-            resumed.get().map(|s| s.id).or_else(|| recovered_id.get())
+            resumed.get().map(|s| s.id)
         });
 
         let sh = Self {
@@ -640,12 +643,12 @@ impl Shell {
             ending: RwSignal::new(false),
             show_timing: RwSignal::new(false),
             chat_no: RwSignal::new(crate::components::quick_tune::next_chat_number()),
-            recovered_id,
+            recovered: StoredValue::new(None),
+            left_behind: StoredValue::new(left_off::left_behind()),
             resumed,
             annotation: RwSignal::new(None),
             opening,
             rail_version: RwSignal::new(0),
-            rail_open: RwSignal::new(true),
             wait_tick: RwSignal::new(0),
             mode: RwSignal::new(ChatMode::default()),
             editing_note: RwSignal::new(false),
@@ -685,7 +688,7 @@ impl Shell {
             show_models: RwSignal::new(false),
             models_source: RwSignal::new(None),
             first_run: RwSignal::new(false),
-            crash_notice: RwSignal::new(None),
+            crash_notice: RwSignal::new(false),
             show_credits: RwSignal::new(false),
             credits: RwSignal::new(None),
             turn_action: RwSignal::new(None),
@@ -783,7 +786,7 @@ impl Shell {
     fn load_once(self) {
         self.load_queued();
         self.load_draft();
-        self.read_crash_notice();
+        self.keep_window();
         self.follow_settings();
         self.follow_categories();
         self.follow_progress();
@@ -854,24 +857,15 @@ impl Shell {
                     }
                 });
             }
-            if let Some(id) = recovered {
-                sh.recovered_id.set(Some(id));
-            }
+            sh.recovered.set_value(recovered);
             sh.draft_loaded.set_value(true);
-        });
-    }
-
-    /// A crash on the last run is said in the window, not by the operating
-    /// system. Read once here; the setting can ask to stay quiet about it.
-    fn read_crash_notice(self) {
-        let sh = self.clone();
-        leptos::task::spawn_local(async move {
-            let crash: Option<StartupCrash> = startup_crash().await.unwrap_or(None);
-            let settings = get_settings().await.ok();
-            if let Some(crash) = crash {
-                if settings.map(|s| s.show_crash_notice).unwrap_or(true) {
-                    sh.crash_notice.set(Some(crash.folder));
-                }
+            // A closure nobody asked for leaves its mark, a conversation still
+            // open, or both. The setting can ask to stay quiet about it.
+            let crashed = startup_crash().await.unwrap_or(None).is_some();
+            if (crashed || recovered.is_some())
+                && get_settings().await.map_or(true, |s| s.show_crash_notice)
+            {
+                sh.crash_notice.set(true);
             }
         });
     }
@@ -884,6 +878,7 @@ impl Shell {
                 apply_theme(&s.theme);
                 apply_accent(&s.accent);
                 apply_ai_tint(s.ai_tint_kept);
+                apply_markers(s.show_markers);
                 apply_ui_scale(s.ui_scale);
             }
         });
@@ -894,6 +889,7 @@ impl Shell {
         Effect::new(move |_| {
             let Some(s) = live.get() else { return };
             apply_ai_tint(s.ai_tint_kept);
+            apply_markers(s.show_markers);
             sh2.show_timing.set(s.show_timing);
             sh2.reasoning_on.set(s.reasoning);
             sh2.reasoning_auto.set(s.reasoning_auto);
@@ -1042,7 +1038,6 @@ impl Shell {
         let sh = self.clone();
         listen_scoped::<chat::Archived>(chat::SESSION_ARCHIVED, move |_| {
             sh.turns.update(|t| t.retain(|x| x.queued));
-            sh.recovered_id.set(None);
             sh.reading_turn.set(None);
             sh.turn_menu.set(None);
             sh.error.set(None);
@@ -1709,6 +1704,33 @@ impl Shell {
         }
     }
 
+    /// Bring up the chat a conversation was just picked up into, without taking
+    /// the note off the screen: where the notes have the middle, the chat gets
+    /// the side panel that does not hold their list.
+    pub(super) fn show_resumed_chat(&self) {
+        // Only what differs is set: setting a place, even to what it was,
+        // draws it all again.
+        if self.view.get_untracked() != Tab::Chat {
+            self.view.set(Tab::Chat);
+        }
+        if self.layout.get_untracked() == Layout::Simple {
+            return;
+        }
+        if !self.is_place_shown(Place::Chat) {
+            if self.center_place.get_untracked() == Some(Place::Notes) {
+                let sides = self.sides.get_untracked();
+                let side = if sides.right == Place::NoteList { Side::Left } else { Side::Right };
+                self.put_on_side(side, Place::Chat);
+            } else if self.center_place.get_untracked().is_some() {
+                self.center_place.set(None);
+            }
+        }
+        // A side given the whole width would hide the chat just brought up.
+        if self.expanded.get_untracked().is_some() {
+            self.expanded.set(None);
+        }
+    }
+
     /// Open a note in the editor and bring the editor on screen.
     pub(super) fn show_note(&self, id: i64) {
         self.open_note.set(Some(id));
@@ -2052,8 +2074,7 @@ impl Shell {
 
     async fn resume_once(self, id: i64) {
         let turns = self.turns.get_untracked();
-        let same = self.resumed.get_untracked().map(|r| r.id) == Some(id)
-            || self.recovered_id.get_untracked() == Some(id);
+        let same = self.resumed.get_untracked().map(|r| r.id) == Some(id);
         // Clicking the conversation already open closes it, like New.
         if !turns.is_empty() && same {
             self.clone().start_new().await;
@@ -2097,9 +2118,7 @@ impl Shell {
                 self.turns.set(next);
                 self.deep.set(None);
                 self.popup.set(None);
-                self.center_place.set(None);
-                self.expanded.set(None);
-                self.view.set(Tab::Chat);
+                self.show_resumed_chat();
                 // The backend let go of what was attached to the last chat; in
                 // Ask, the open note, if there is one, is this chat's context
                 // again.
@@ -2124,8 +2143,7 @@ impl Shell {
     /// The rail deleted or archived a conversation; if it is the open one, the
     /// chat moves on to a new one instead of staying on something gone.
     pub(super) fn let_go(&self, session_id: i64) {
-        let open = self.resumed.get_untracked().map(|r| r.id) == Some(session_id)
-            || self.recovered_id.get_untracked() == Some(session_id);
+        let open = self.resumed.get_untracked().map(|r| r.id) == Some(session_id);
         if !self.turns.with(|t| t.is_empty()) && open {
             let sh = self.clone();
             leptos::task::spawn_local(async move { sh.start_new().await });
@@ -2858,7 +2876,6 @@ impl Shell {
         match end_session("done", false).await {
             Ok(_) => {
                 self.turns.update(|t| t.retain(|x| x.queued));
-                self.recovered_id.set(None);
                 self.reading_turn.set(None);
                 self.rail_version.update(|v| *v += 1);
             }

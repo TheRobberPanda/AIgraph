@@ -15,7 +15,6 @@ use leptos::prelude::*;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
-use crate::components::conv_rail::ConvMiniRail;
 use crate::components::folders::FolderMismatch;
 use crate::components::folders::MoveTo;
 use crate::components::fork_map::ForkMap;
@@ -25,8 +24,6 @@ use crate::components::markdown::Markdown;
 use crate::components::mic::Mic;
 use crate::components::mode_menu::ModeMenu;
 use crate::components::notes::instruct_note;
-use crate::components::notes_list::ListPrimary;
-use crate::components::other_convs::OtherConversations;
 use crate::components::quick_tune::QuickTune;
 use crate::components::session_menu::{session_menu_items, SessionChange};
 use crate::format::{auto_name, copy_text, long_date, time_only};
@@ -46,8 +43,7 @@ use crate::shared::notes::{
 use crate::shared::notice::{notify, warn};
 use crate::shared::small::thinking_message;
 
-use super::places::note_list;
-use super::shell::{HeadMenu, Layout, Shell, TurnAction, TurnActionKind, TurnMenu};
+use super::shell::{HeadMenu, Shell, TurnAction, TurnActionKind, TurnMenu};
 use super::voice::CallToggle;
 
 /// The conversation, as one element.
@@ -61,12 +57,10 @@ pub(super) fn ChatPane(sh: Shell) -> impl IntoView {
     let sh_resumed = sh.clone();
     let sh_stream = sh.clone();
     let sh_empty = sh.clone();
-    let sh_recovered = sh.clone();
     let sh_rows = sh.clone();
     let sh_menus = sh.clone();
     let sh_fork = sh.clone();
     let sh_composer = sh.clone();
-    let sh_rail = sh.clone();
 
     let each = {
         let turns = sh.turns;
@@ -87,28 +81,8 @@ pub(super) fn ChatPane(sh: Shell) -> impl IntoView {
         })
     };
 
-    // The conversations had about this chat's notes, down its left edge. One
-    // click picks one back up, as a row of the big rail does.
-    let mini_current = {
-        let sh = sh.clone();
-        Signal::derive(move || sh.resumed.get().map(|r| r.id))
-    };
-    let mini_open = {
-        let sh = sh.clone();
-        Callback::new(move |id: i64| {
-            let sh = sh.clone();
-            leptos::task::spawn_local(async move { sh.resume(id).await });
-        })
-    };
-
     view! {
         <div class=move || if sh.turns.with(|t| t.is_empty()) { "think opening" } else { "think" }>
-            <ConvMiniRail
-                current=mini_current
-                reset=sh.rail_version
-                on_open=mini_open
-                busy=Signal::from(sh.opening_now)
-            />
             <div class="think-main">
                 {move || {
                     let sh = sh_open.clone();
@@ -129,7 +103,6 @@ pub(super) fn ChatPane(sh: Shell) -> impl IntoView {
                     }
                 }>
                     {move || empty_state(sh_empty.clone())}
-                    {move || recovered_notice(sh_recovered.clone())}
                     <For each=each key=|i| *i let:i>
                         <TurnRow sh=sh_rows.clone() i=i />
                     </For>
@@ -146,60 +119,7 @@ pub(super) fn ChatPane(sh: Shell) -> impl IntoView {
 
                 {composer(sh_composer)}
 
-                // The other conversations had about the notes this chat is
-                // about, one click from being picked back up.
-                <OtherConversations
-                    current=mini_current
-                    reset=sh.rail_version
-                    on_open=mini_open
-                    busy=Signal::from(sh.opening_now)
-                />
             </div>
-            // Talking to a folder means its conversations are right here — read
-            // one whole, or pick one up and continue it where it left off.
-            //
-            // The handle lives on the edge the rail comes from, rather than as
-            // one more icon in the composer bar: it is about the side of the
-            // screen, not about the message being written. Advanced mode keeps
-            // this list in its own right-hand panel instead.
-            {move || {
-                let sh = sh_rail.clone();
-                if sh.layout.get() != Layout::Simple {
-                    return ().into_any();
-                }
-                view! {
-                    <button
-                        class=move || {
-                            let sh = sh.clone();
-                            if sh.rail_open.get() { "rail-handle open" } else { "rail-handle" }
-                        }
-                        data-tip=move || {
-                            let sh = sh.clone();
-                            if sh.rail_open.get() {
-                                "Hide this folder's conversations"
-                            } else {
-                                "Conversations in this folder"
-                            }
-                        }
-                        on:click=move |_| {
-                            let sh = sh.clone();
-                            sh.rail_open.update(|open| *open = !*open);
-                        }
-                    >
-                        <IconChevron />
-                    </button>
-                }
-                    .into_any()
-            }}
-            {move || {
-                let sh = sh_rail.clone();
-                if sh.layout.get() != Layout::Simple || !sh.rail_open.get() {
-                    return ().into_any();
-                }
-                // Here a row picks its conversation back up; a note the writer
-                // made has no conversation, so it opens on the Notes page.
-                note_list(&sh, ListPrimary::ContinueChat)
-            }}
         </div>
     }
 }
@@ -449,48 +369,6 @@ fn empty_state(sh: Shell) -> AnyView {
                 </div>
             }
             .into_any()
-        }}
-    }
-    .into_any()
-}
-
-/// A conversation the last run left open. Nothing was lost — say so.
-fn recovered_notice(sh: Shell) -> AnyView {
-    view! {
-        {move || {
-            let sh = sh.clone();
-            sh.recovered_id.get()?;
-            let sh_ok = sh.clone();
-            Some(view! {
-                <div class="filed">
-                    <p class="filed-head">
-                        "A conversation was still open when the app last stopped. Nothing was lost — it has been saved with your conversations."
-                    </p>
-                    <div class="row">
-                        <button
-                            class="btn on"
-                            on:click=move |_| {
-                                let sh = sh.clone();
-                                let Some(id) = sh.recovered_id.get_untracked() else { return };
-                                sh.recovered_id.set(None);
-                                let sh = sh.clone();
-                                leptos::task::spawn_local(async move { sh.resume(id).await });
-                            }
-                        >
-                            "Continue it"
-                        </button>
-                        <button
-                            class="btn"
-                            on:click=move |_| {
-                                let sh = sh_ok.clone();
-                                sh.recovered_id.set(None);
-                            }
-                        >
-                            "OK"
-                        </button>
-                    </div>
-                </div>
-            })
         }}
     }
     .into_any()
@@ -1772,8 +1650,10 @@ fn ChatNotes(reset: RwSignal<usize>, #[prop(into)] auto: Signal<Option<i64>>) ->
 
     view! {
         {move || {
-            let open = auto.get();
-            let list = auto_first(attached.get(), |n| n.id, open);
+            // `try_`: the pane can be taken down while this is still queued to
+            // run (Resume moves the windows several times in a row).
+            let open = auto.try_get()?;
+            let list = auto_first(attached.try_get()?, |n| n.id, open);
             let first = list.first().map(|n| note_label(&n.title, &n.preview, &t("notes_untitled")))?;
             let is_open = open.is_some_and(|a| list.first().is_some_and(|n| n.id == a));
             let more = list.len() - 1;

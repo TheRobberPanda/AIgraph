@@ -1,0 +1,25 @@
+/* Picking up after a sudden closure (`ui/src/components/resume.rs`). */
+
+/* The words not yet written out again: there, and not seen. */
+::highlight(resume-hidden) {
+  color: transparent;
+  text-decoration-color: transparent;
+}
+
+/* Where the writing ended, for a moment. */
+.resume-arrow {
+  position: fixed;
+  z-index: 60;
+  transform: translateY(-50%);
+  color: var(--accent);
+  pointer-events: none;
+  animation: resume-arrow 3.6s ease forwards;
+}
+@keyframes resume-arrow {
+  0% { opacity: 0; margin-left: 14px; }
+  10% { opacity: 1; margin-left: 0; }
+  22% { margin-left: 6px; }
+  34% { margin-left: 0; }
+  70% { opacity: 1; }
+  100% { opacity: 0; }
+}

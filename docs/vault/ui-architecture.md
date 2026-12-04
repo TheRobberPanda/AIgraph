@@ -92,9 +92,9 @@ Ported surfaces are listed in `ui/PORTING.md` and in [[ui-code-map]]. Reuse thes
   `FolderMark`, `BinSection`, `Tick`.
 - `components/markdown.rs` — `Markdown` (renders a model reply) and the recall hover card.
 - `components/definitions.rs` — `Addenda`, `NoIdeas`. Conversations wear no tags: neither a category chip nor
-  mode pills are drawn on them.
-- `components/mode_menu.rs`, `other_convs.rs` — the chat's box: the mode pill and its small menu, the "Other
-  conversations" bar. `components/books.rs` — the Outputs shelf.
+  mode pills are drawn on them (a note may carry one, [[ui-code-map]]).
+- `components/mode_menu.rs` — the chat's box: the mode pill and its small menu. `components/chat_history.rs` — the
+  chat head's "Conversations" menu. `components/books.rs` — the Outputs shelf.
 - `components/folders.rs` — folder picker and the folder-mismatch question.
 - `components/deep.rs` — a conversation file and an idea file.
 - `components/source.rs` — click-to-source: the conversation with the quote highlighted in place.
@@ -137,8 +137,9 @@ from what the person sets (`context_own`). Edit works on the open note without i
 and Make note), then the date. Both the live and the picked-up conversation wear it once there is a turn; the
 composer bar has neither button.
 
-Under the box, `OtherConversations` lists the other conversations had about the chat's notes (newest first, the one
-being had left out) and picks one back up.
+**Past conversations** are a menu in the head of whatever holds the chat (`places::chat_history`): between the
+name and Expand of a side panel (`.ws-head`), or in the middle chat's own `.chat-bar`. There is no list down the
+chat's side in any layout.
 
 ## Outputs (the shelf)
 
@@ -159,12 +160,12 @@ gone. The Simple layout has no side panels, so its Notes tab is the `Notes` wrap
 Components outside `app/` never see `Shell`: it reaches them as callbacks built in `app/places.rs`
 (`note_callback`, and `on_open_note` on the list).
 
-A conversation that has finished has exactly one note (`source_session_id`), listed as a row of its own (with the
-chat mark) only if it was asked for: one filed without Make note has a **hidden** page the list leaves out,
-except while its find box holds a query ([[note-conversations]]). A conversation is filed under the note that was open when it began and drawn as a child row
-under it, or among the folding "Noteless conversations" below the notes; its row can be dragged between them
-(`components/notes_list/drag.rs`, pointer events: HTML drag-and-drop does not work in the Tauri window on Windows).
-A conversation with no note yet is a top-level row. Joining,
+A conversation has a note only if the person asked for one (Make note), or it is a document brought in; it then
+has exactly one (`source_session_id`) ([[note-conversations]]). A conversation is filed under the note that was open
+when it began and drawn as a child row under it, or in the folding "Noteless conversations" **at the top of the
+list**; its row can be dragged between them (`components/notes_list/drag.rs`, pointer events: HTML drag-and-drop does
+not work in the Tauri window on Windows). Clicking one picks it up in the chat and leaves the editor's note where it
+is. Pinned notes lead the notes. Joining,
 ordering, searching and sectioning are plain logic in `shared/notes.rs` (`NoteRow`, `join_rows`, `sort_rows`,
 `find_rows`; `sections` still exists with its tests but the list no longer uses it). **The list is one flat list**: no
 Recently opened, Notes or Likely repeated headings and no copies of a row (a repeat keeps its own mark on its row; the
@@ -197,6 +198,7 @@ keeps only those); `changes::page_hue` picks the one after the highest on the pa
 | Right-click menu on the page | `notes/context.rs`: spelling suggestions, accept / deny the one change clicked on (`changes::accept_one`, `deny_one`), cut / copy / paste. Only inside `.nt-doc` | `spell_suggest`, `add_note_version` |
 | Version history, Restore | `notes/history.rs` `HistoryButton` (plain toolbar button) and its `Sheet`. Reads `list_note_versions` and the page's paragraphs when it opens and after each restore; `restore` keeps what it replaces (`add_note_version` kind `edited`), then puts the version in as plain words on the live editor (`live_editor`, after `Ed::flush`, then `touch` + `flush`) or on a detached copy of the stored body (`save`). Grouping and the restore plan are `shared/history.rs` | `list_note_versions`, `add_note_version`, `get_note`, `save_note` |
 | Editor notes | `notes/comments.rs` `CommentLayer`: an overlay beside `.nt-doc` with an icon per paragraph that has notes; open ones push the text below down by a `<style>` rule keyed by `data-pid`. Nothing is written into the page | `list_note_comments`, `delete_note_comment` |
+| Undo / redo a decision | `notes/decisions.rs`, a `keydown` listener on the document in `notes.rs`: Ctrl+Z and Ctrl+Y over accept and deny, only while the page is as the decision left it | `add_note_version` |
 | Accept all changes | `notes.rs`: the head's button (`merge_changes` → `changes::accept_all`, shown while `Ed::ai_spans > 0`). Every accept turns `span.ai` into `span.ai-kept` (`accept_change`) | none |
 | The chat's Edit mode | `notes.rs` `instruct_note` / `apply_instructed`: for each paragraph with a change, keeps the original, then `put_in_ink` replaces the phrase with its new words (the diff's added words are `span.ai`, the rest plain text), then keeps the paragraph as an `ai` version | `note_instruct`, `add_note_version` |
 | Tracked-change menu | `notes.rs` `ChangeMenu`, a `position: fixed` menu over a `span[data-was]` the pointer rests on (or that is clicked): Accept change (`accept_change`), Suggest other (`note_edit_other`, shares `Ed::busy`), Revert to original (`revert_change`). `Hovered` is its anchor; `change_turn` is the counter that lets a later hover or leave call off an earlier one | `note_edit_other` |

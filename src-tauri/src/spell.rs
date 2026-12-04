@@ -6,6 +6,10 @@
 //! `windows` crate: Tauri already builds that crate, so naming it adds no new
 //! code to the lock file, and no dictionary ships with the app. Elsewhere there
 //! is no answer yet, and the menu simply has no spelling rows.
+//!
+//! The answer has to be there as the menu opens. Starting COM and loading a
+//! dictionary takes long enough to see, so one thread does it once, keeps the
+//! checkers, and is asked at start-up ([`warm`]) before anyone right-clicks.
 
 /// Most suggestions a menu is offered.
 #[cfg(windows)]
@@ -30,23 +34,56 @@ fn checkable(word: &str) -> bool {
         && !word.chars().any(|c| c.is_numeric())
 }
 
-#[cfg(windows)]
-async fn check(word: String) -> Result<Option<Vec<String>>, String> {
-    use crate::settings::Language;
+/// Load the dictionaries before the first right-click asks for them.
+pub fn warm() {
+    #[cfg(windows)]
+    {
+        // A misspelling, so the suggestions are loaded too. Nobody waits.
+        drop(ask("helo".to_string()));
+    }
+}
 
+/// One question for the thread that holds the checkers.
+#[cfg(windows)]
+struct Ask {
+    word: String,
+    tags: Vec<String>,
+    reply: tokio::sync::oneshot::Sender<Result<Option<Vec<String>>, String>>,
+}
+
+#[cfg(windows)]
+fn ask(word: String) -> tokio::sync::oneshot::Receiver<Result<Option<Vec<String>>, String>> {
+    use crate::settings::Language;
+    use std::sync::{mpsc, OnceLock};
+
+    static LINE: OnceLock<mpsc::Sender<Ask>> = OnceLock::new();
+    // COM is set up per thread, so the thread that sets it up is the one that
+    // answers, for as long as the app runs.
+    let line = LINE.get_or_init(|| {
+        let (send, asked) = mpsc::channel::<Ask>();
+        std::thread::spawn(move || {
+            let mut checker = windows_checker::Checker::new();
+            for Ask { word, tags, reply } in asked {
+                let _ = reply.send(checker.suggest(&word, &tags));
+            }
+        });
+        send
+    });
     let app_language = match crate::settings::pinned_language() {
         Language::English => Some("en-US"),
         Language::Polish => Some("pl-PL"),
         Language::Spanish => Some("es-ES"),
         Language::Auto => None,
     };
-    // COM is set up per thread, so the work gets a thread it can own for the
-    // length of one question.
-    tauri::async_runtime::spawn_blocking(move || {
-        windows_checker::suggest(&word, &windows_checker::languages(app_language))
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    // A thread that has gone drops the reply, which the caller hears of.
+    let _ = line.send(Ask { word, tags: windows_checker::languages(app_language), reply });
+    answer
+}
+
+#[cfg(windows)]
+async fn check(word: String) -> Result<Option<Vec<String>>, String> {
+    ask(word).await.map_err(|e| e.to_string())?
 }
 
 #[cfg(not(windows))]
@@ -57,6 +94,7 @@ async fn check(_word: String) -> Result<Option<Vec<String>>, String> {
 #[cfg(windows)]
 mod windows_checker {
     use super::MAX_SUGGESTIONS;
+    use std::collections::HashMap;
     use windows::core::{HRESULT, HSTRING, PWSTR};
     use windows::Win32::Globalization::{
         GetUserDefaultLocaleName, ISpellChecker, ISpellCheckerFactory, SpellCheckerFactory,
@@ -105,50 +143,70 @@ mod windows_checker {
         tags
     }
 
-    /// Whether this machine has a dictionary for the language at all.
-    #[cfg(test)]
-    pub(super) fn available(tag: &str) -> bool {
-        let _com = Com::new();
-        let found = checkers(&[tag.to_string()]).is_ok_and(|c| !c.is_empty());
-        found
+    /// The checkers of this thread, made as each language is first asked for.
+    pub struct Checker {
+        // In the order they must be dropped: every COM object before `_com`.
+        made: HashMap<String, Option<ISpellChecker>>,
+        factory: Option<ISpellCheckerFactory>,
+        _com: Com,
     }
 
-    /// A word is misspelled only if every checker that exists says so.
-    pub fn suggest(word: &str, tags: &[String]) -> Result<Option<Vec<String>>, String> {
-        // Declared first, so every COM object below is released before it goes.
-        let _com = Com::new();
-        let checkers = checkers(tags).map_err(|e| e.to_string())?;
-        if checkers.is_empty() {
-            return Ok(None);
+    impl Checker {
+        pub fn new() -> Self {
+            Checker { made: HashMap::new(), factory: None, _com: Com::new() }
         }
 
-        let word = HSTRING::from(word);
-        for checker in &checkers {
-            if accepts(checker, &word).map_err(|e| e.to_string())? {
+        /// Whether this machine has a dictionary for the language at all.
+        #[cfg(test)]
+        pub(super) fn available(&mut self, tag: &str) -> bool {
+            self.checkers(&[tag.to_string()]).is_ok_and(|c| !c.is_empty())
+        }
+
+        /// A word is misspelled only if every checker that exists says so.
+        pub fn suggest(
+            &mut self,
+            word: &str,
+            tags: &[String],
+        ) -> Result<Option<Vec<String>>, String> {
+            let checkers = self.checkers(tags).map_err(|e| e.to_string())?;
+            if checkers.is_empty() {
                 return Ok(None);
             }
-        }
 
-        let lists: Vec<Vec<String>> =
-            checkers.iter().map(|checker| suggestions(checker, &word)).collect();
-        Ok(Some(merge(&lists)))
-    }
-
-    fn checkers(tags: &[String]) -> windows::core::Result<Vec<ISpellChecker>> {
-        // SAFETY: plain COM calls on objects this thread created.
-        unsafe {
-            let factory: ISpellCheckerFactory =
-                CoCreateInstance(&SpellCheckerFactory, None, CLSCTX_INPROC_SERVER)?;
-            let mut found = Vec::new();
-            for tag in tags {
-                let tag = HSTRING::from(tag.as_str());
-                if factory.IsSupported(&tag).is_ok_and(|yes| yes.as_bool()) {
-                    if let Ok(checker) = factory.CreateSpellChecker(&tag) {
-                        found.push(checker);
-                    }
+            let word = HSTRING::from(word);
+            for checker in &checkers {
+                if accepts(checker, &word).map_err(|e| e.to_string())? {
+                    return Ok(None);
                 }
             }
-            Ok(found)
+
+            let lists: Vec<Vec<String>> =
+                checkers.iter().map(|checker| suggestions(checker, &word)).collect();
+            Ok(Some(merge(&lists)))
+        }
+
+        fn checkers(&mut self, tags: &[String]) -> windows::core::Result<Vec<ISpellChecker>> {
+            // SAFETY: plain COM calls on objects this thread created.
+            unsafe {
+                if self.factory.is_none() {
+                    self.factory =
+                        Some(CoCreateInstance(&SpellCheckerFactory, None, CLSCTX_INPROC_SERVER)?);
+                }
+                let Some(factory) = &self.factory else { return Ok(Vec::new()) };
+                let mut found = Vec::new();
+                for tag in tags {
+                    let made = self.made.entry(tag.clone()).or_insert_with(|| {
+                        let tag = HSTRING::from(tag.as_str());
+                        factory
+                            .IsSupported(&tag)
+                            .is_ok_and(|yes| yes.as_bool())
+                            .then(|| factory.CreateSpellChecker(&tag).ok())
+                            .flatten()
+                    });
+                    found.extend(made.clone());
+                }
+                Ok(found)
+            }
         }
     }
 
@@ -226,16 +284,19 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_flags_a_misspelling_and_passes_a_word() {
+        let mut checker = windows_checker::Checker::new();
         // No English dictionary on this machine: nothing to prove.
-        if !windows_checker::available("en-US") {
+        if !checker.available("en-US") {
             eprintln!("skipped: no en-US spell checker");
             return;
         }
         let english = ["en-US".to_string()];
-        let suggested = windows_checker::suggest("helo", &english)
-            .expect("spell check")
-            .expect("helo is not a word");
-        assert!(suggested.iter().any(|s| s.eq_ignore_ascii_case("hello")), "{suggested:?}");
-        assert_eq!(windows_checker::suggest("hello", &english).expect("spell check"), None);
+        // Twice, as the second question is answered by the checker kept.
+        for _ in 0..2 {
+            let suggested =
+                checker.suggest("helo", &english).expect("spell check").expect("not a word");
+            assert!(suggested.iter().any(|s| s.eq_ignore_ascii_case("hello")), "{suggested:?}");
+        }
+        assert_eq!(checker.suggest("hello", &english).expect("spell check"), None);
     }
 }

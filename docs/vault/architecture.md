@@ -30,8 +30,8 @@ TypeScript UI code, no JS UI libraries.
 Background loops started in `lib.rs` `setup`:
 
 - every 60 s: idle check → `end_session_inner(EndReason::Idle)` archives a quiet
-  conversation, emits `session:archived`, files its note (`sync_notes`). Reading it
-  back is never automatic.
+  conversation, emits `session:archived` and `notes:changed`. No note is made of it
+  ([[note-conversations]]). Reading it back is never automatic.
 - every 2 s: `commands::adopt_requested_model` (an MCP agent can ask to be the model;
   the request is a file, so it lands even when the window was closed).
 - on start: `commands::recover_live` files anything left open by a crash, before the

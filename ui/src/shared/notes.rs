@@ -101,6 +101,12 @@ pub struct NoteSummary {
     /// rail's list leaves it out (`listed_rows`).
     #[serde(default)]
     pub hidden: bool,
+    /// Kept at the top of the list (`pinned_first`).
+    #[serde(default)]
+    pub pinned: bool,
+    /// The one word the writer tagged it with, empty for none.
+    #[serde(default)]
+    pub tag: String,
 }
 
 /// The string key that says a note's `map_state` in words, or `None` for a note
@@ -208,10 +214,14 @@ pub async fn delete_note(note_id: i64) -> R<()> {
     invoke("delete_note", json!({ "noteId": note_id })).await
 }
 
-/// Make a note for every finished conversation that has none. Safe to call as
-/// often as is wanted; returns how many were made.
-pub async fn sync_session_notes() -> R<usize> {
-    call("sync_session_notes").await
+/// Keep a note at the top of the list, or let it back to its place.
+pub async fn pin_note(note_id: i64, pinned: bool) -> R<()> {
+    invoke("pin_note", json!({ "noteId": note_id, "pinned": pinned })).await
+}
+
+/// Tag a note with one word, or take its tag off with an empty string.
+pub async fn tag_note(note_id: i64, tag: &str) -> R<()> {
+    invoke("tag_note", json!({ "noteId": note_id, "tag": tag })).await
 }
 
 /// Put the words of every note in a folder (every folder for `None`) that are
@@ -652,9 +662,10 @@ pub fn filter_notes(notes: &[NoteSummary], query: &str) -> Vec<NoteSummary> {
 
 // ── one list, notes and chats together ──────────────────────────────────────
 //
-// A finished conversation has exactly one note (`source_session_id`), so the
-// Notes list shows one row per note and lays the conversation's own marks over
-// the ones that have one. Everything the list decides — which row is which,
+// A conversation has at most one note (`source_session_id`), made when it is
+// asked for. The Notes list shows one row per note, lays the conversation's own
+// marks over the ones that have one, and draws the conversations without one
+// under their note or among the noteless. Everything the list decides — which row is which,
 // what order, what a search finds, which section a row falls in — is here and
 // plain, so it can be tested without a window.
 
@@ -824,16 +835,33 @@ pub fn rows_in_view(rows: &[NoteRow], archived: bool) -> Vec<NoteRow> {
     rows.iter().filter(|r| r.archived() == archived).cloned().collect()
 }
 
-/// The rows of a view that the Notes list draws: all but the pages of
-/// conversations nobody asked to see as pages, which would show each of those
-/// twice. A hidden page that `has_convs` filed under it is drawn all the same, so
-/// they are never out of sight. With `all`, as for the archived view and while
-/// something is being looked for, nothing is left out.
-pub fn listed_rows(view: &[NoteRow], all: bool, has_convs: impl Fn(i64) -> bool) -> Vec<NoteRow> {
+/// The rows of a view that the Notes list draws as rows of their own. A
+/// conversation without a listed page is drawn elsewhere, under its note or
+/// among the noteless, and a row here would show it twice. A hidden page that
+/// `has_convs` filed under it is drawn all the same, so they are never out of
+/// sight. The archived view draws everything it is given, and while something
+/// is being looked for so are the conversations under a note (`filed`, by
+/// session), or what was said in them could not be found.
+pub fn listed_rows(
+    view: &[NoteRow],
+    archived: bool,
+    searching: bool,
+    filed: &HashSet<i64>,
+    has_convs: impl Fn(i64) -> bool,
+) -> Vec<NoteRow> {
     view.iter()
-        .filter(|r| all || r.note.as_ref().is_none_or(|n| !n.hidden || has_convs(n.id)))
+        .filter(|r| match &r.note {
+            _ if archived => true,
+            Some(n) if !n.hidden || has_convs(n.id) => true,
+            _ => searching && r.session_id().is_some_and(|id| filed.contains(&id)),
+        })
         .cloned()
         .collect()
+}
+
+/// The pinned notes first, each half in the order it already had.
+pub fn pinned_first(rows: &mut [NoteRow]) {
+    rows.sort_by_key(|r| !r.note.as_ref().is_some_and(|n| n.pinned && !n.hidden));
 }
 
 /// What an ordering rule orders by.
@@ -921,6 +949,7 @@ pub fn row_haystack(row: &NoteRow) -> String {
     if let Some(n) = &row.note {
         parts.push(&n.title);
         parts.push(&n.preview);
+        parts.push(&n.tag);
     }
     if let Some(s) = &row.session {
         parts.push(&s.title);
@@ -1099,6 +1128,8 @@ mod tests {
             updated_at: String::new(),
             map_state: String::new(),
             hidden: false,
+            pinned: false,
+            tag: String::new(),
         }
     }
 
@@ -1341,17 +1372,31 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_page_is_left_out_of_the_list_unless_something_hangs_under_it() {
+    fn a_conversation_without_a_page_is_a_row_only_when_set_aside_or_looked_for() {
         let mut quiet = note(2, "Quiet", Some(9));
         quiet.hidden = true;
         let mut holding = note(3, "Holding", Some(10));
         holding.hidden = true;
         let notes = vec![note(1, "Plain", None), quiet, holding];
-        let rows = join_rows(notes, &[chat(9, "Quiet", 0), chat(10, "Holding", 0)]);
+        let talks = [chat(9, "Quiet", 0), chat(10, "Holding", 0), chat(11, "Pageless", 0)];
+        let rows = join_rows(notes, &talks);
         let view = rows_in_view(&rows, false);
-        assert_eq!(keys(&listed_rows(&view, false, |id| id == 3)), vec![1, 3]);
-        // The archived view and a find see whatever they are given.
-        assert_eq!(keys(&listed_rows(&view, true, |_| false)), vec![1, 2, 3]);
+        let none = HashSet::new();
+        assert_eq!(keys(&listed_rows(&view, false, false, &none, |id| id == 3)), vec![1, 3]);
+        // A find reaches the ones under a note; the noteless have their section.
+        let filed = HashSet::from([9, 11]);
+        assert_eq!(keys(&listed_rows(&view, false, true, &filed, |_| false)), vec![1, 2, -11]);
+        // The archived view sees whatever it is given.
+        assert_eq!(keys(&listed_rows(&view, true, false, &none, |_| false)), vec![1, 2, 3, -11]);
+    }
+
+    #[test]
+    fn pinned_notes_lead_and_the_rest_keep_their_order() {
+        let mut pinned = note(3, "Kept at hand", None);
+        pinned.pinned = true;
+        let mut rows = join_rows(vec![note(1, "A", None), note(2, "B", None), pinned], &[]);
+        pinned_first(&mut rows);
+        assert_eq!(keys(&rows), vec![3, 1, 2]);
     }
 
     #[test]

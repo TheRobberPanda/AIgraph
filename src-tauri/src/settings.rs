@@ -218,6 +218,9 @@ pub struct Settings {
     /// writer has accepted them. Off. Only how the page draws them: the mark
     /// is kept either way, so the switch reaches past accepts too.
     pub ai_tint_kept: bool,
+    /// Whether the small markers beside a note are drawn: that it was made from
+    /// a conversation, how much of it is on the map. On.
+    pub show_markers: bool,
     /// The one-click instructions on the Make tab.
     ///
     /// Stored rather than compiled in, because the whole point of them is that
@@ -811,6 +814,7 @@ impl Default for Settings {
             current_folder: crate::store::ROOT_FOLDER,
             accent: String::new(),
             ai_tint_kept: false,
+            show_markers: true,
             presets: default_presets(),
             router_routes: Default::default(),
             ask_presets: default_ask_presets(),

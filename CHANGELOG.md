@@ -14,21 +14,39 @@
   accept or deny one of the AI's changes at a time, and cut, copy and paste. "How
   do I continue from here?" is no longer on it.
 - **Accepted words.** An optional tint (off by default) keeps the AI's words in a
-  dimmed shade of the accent after you accept them.
+  darkened shade of the accent after you accept them.
 - **Editor menu.** Split paragraphs lets the AI decide where a paragraph can
   break into more, accepted or denied as a whole; Reasoning order rewrites a
   paragraph details-first (Inductive) or main-point-first (Deductive).
 - **Conversations file themselves under a note.** The note open when you send a
   conversation's first message is its home; merely attaching a note no longer
-  links it. Make note puts the conversation's page in the list. New, switching
-  conversations, going idle or closing the app file it without a row of its own:
-  Make note in its right-click menu, or editing the page, lists it (renaming does
-  not). The rail's Find box still finds it.
-- **Conversations in the rail.** Each note shows its two newest, with "more" for
-  the rest (Settings, Layout: Off, 2, 4, 8 or All). Those under no note are in a
-  folding "Noteless conversations" section, shut by default. Drag a conversation
-  onto another note, or onto that section to take it out; if it would land behind
-  "more", the note opens out.
+  links it.
+- **A conversation is not a note until you say so.** Filing one no longer makes a
+  page, and neither does importing a conversation: Make note (the chat's head, or
+  right-click on the conversation) does. Documents you import still become notes,
+  and pages you already have stay.
+- **Conversations in the rail.** The ones under no note lead the list in a folding
+  "Noteless conversations" section. Each note shows its two newest, with "more"
+  for the rest (Settings, Layout: Off, 2, 4, 8 or All). Drag a conversation onto
+  another note, or onto that section to take it out; if it would land behind
+  "more", the note opens out. Clicking one opens it in the chat and leaves the
+  page you have open where it is.
+- **Pins and tags for notes.** Right-click a note to pin it to the top, or to tag
+  it: project, work, study, philosophy, opinion, story, dream or personal. Find
+  looks through tags too.
+- **Markers can be hidden.** A switch in Settings takes away the "made from a
+  conversation" mark, the map wording and the small chips beside notes.
+- **The chat's conversations are in its head.** A searchable Conversations menu
+  replaces the rail down the chat's side and the "Other conversations" bar.
+- **Ctrl+Z and Ctrl+Y** undo and redo accepting or denying the AI's changes.
+- **Spelling suggestions** are there as the right-click menu opens.
+- **After a sudden closure** a reminder says your work was saved. Resume puts the
+  windows back and writes out the last thing you typed, and the last exchange in
+  the chat, again. It can be switched off.
+- **Local server** has its own button on the model page, under Cloud API; Local is
+  the built-in model.
+- "Slightly mapped out" now reads "outdated map".
+- **The Simple layout's chat tab** is no longer blank.
 - **Bubik's tidying.** He now offers it when five or more conversations have no
   title, and only proposes new names.
 

@@ -37,6 +37,7 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{Element, Node};
 
+use super::decisions::decide;
 use super::{
     accept_change, ai_spans, block_by_pid, blocks, comments, elements, has_neighbour, is_doc,
     is_split_part, keep_selection, page_is_blank, pid_of, split_marks, text_nodes, top_block, Ed,
@@ -260,7 +261,7 @@ fn put_marker(block: &Element, at: usize, words: &str) {
 
 /// Something changed on the page: save it, and put the overlays where the text
 /// now is.
-fn settle(ed: Ed) {
+pub(super) fn settle(ed: Ed) {
     ed.touch();
     ed.reposition();
     comments::relayout(ed);
@@ -951,7 +952,7 @@ fn EditControls(ed: Ed, pid: String) -> impl IntoView {
                 on:mousedown=keep_selection
                 on:click=move |_| {
                     if let Some(block) = block() {
-                        accept_edit(ed, &block);
+                        decide(ed, || accept_edit(ed, &block));
                     }
                 }
             >
@@ -965,7 +966,7 @@ fn EditControls(ed: Ed, pid: String) -> impl IntoView {
                 on:mousedown=keep_selection
                 on:click=move |_| {
                     if let Some(block) = block() {
-                        deny_edit(ed, &block);
+                        decide(ed, || deny_edit(ed, &block));
                     }
                 }
             >

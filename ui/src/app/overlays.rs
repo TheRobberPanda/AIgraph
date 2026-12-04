@@ -278,27 +278,27 @@ pub(super) fn Overlays(sh: Shell) -> impl IntoView {
 
         {move || {
             let sh = sh_crash.clone();
-            let folder = sh.crash_notice.get()?;
-            let sh_close = sh.clone();
-            let sh_forever = sh.clone();
-            Some(view! {
-                <CrashNotice
-                    folder=folder
-                    on_close=Callback::new(move |()| {
-                        let sh = sh_close.clone();
-                        sh.crash_notice.set(None);
-                    })
-                    on_dismiss_forever=Callback::new(move |()| {
-                        let sh = sh_forever.clone();
-                        sh.crash_notice.set(None);
+            sh.crash_notice.get().then(|| {
+                let close = move |never: bool| {
+                    sh.crash_notice.set(false);
+                    if never {
                         leptos::task::spawn_local(async move {
                             if let Ok(mut current) = get_settings().await {
                                 current.show_crash_notice = false;
                                 let _ = save_settings(&current).await;
                             }
                         });
-                    })
-                />
+                    }
+                };
+                view! {
+                    <CrashNotice
+                        on_close=Callback::new(close)
+                        on_resume=Callback::new(move |never| {
+                            close(never);
+                            leptos::task::spawn_local(async move { sh.pick_up().await });
+                        })
+                    />
+                }
             })
         }}
 

@@ -1,7 +1,7 @@
 ---
 title: Notes (the notebook)
 tags: [aigraph, backend, notes, ui]
-updated: 2026-11-21
+updated: 2026-12-04
 ---
 
 # Notes — the notebook, the app's home screen
@@ -51,7 +51,9 @@ Every one is in the "Notes" section at the end of `commands.rs`, registered in `
 - **Rows:** `list_notes(folder, archived)`, `get_note`, `create_note(folder)`, `save_note`,
   `rename_note`, `move_note(note_id, folder)`, `archive_note(note_id, archived)`,
   `delete_note` (the bin; refused for a note with a conversation behind it),
-  `sync_session_notes`. The ones that touch a conversation's note also emit `ideas:changed`.
+  `pin_note(note_id, pinned)` (kept at the top of the list) and `tag_note(note_id, tag)` (one tag a note, the first
+  word of what is sent, lower case; empty takes it off). The ones that touch a conversation's note also emit
+  `ideas:changed`.
 - **Naming:** `note_auto_title(note_id) -> Option<String>` (see "Automatic titles"); it emits `notes:changed` when it writes.
 - **The map:** `map_notes(folder) -> usize` (every note not set aside that has unmapped words is put on the
   list to be read; returns how many notes now wait), `map_note(note_id) -> usize` (paragraphs appended). Both
@@ -220,6 +222,13 @@ person's act and nothing else does it:
 - The old tracked change's hover menu (Accept change, Suggest other, Revert to original) is unchanged; taking one of
   those leaves plain words, no `ai-kept`.
 
+**Ctrl+Z / Ctrl+Y take decisions back** (`components/notes/decisions.rs`). Accept and deny change the page from
+code, which the browser's undo does not see, so every one (one change, a paragraph, a split, the whole page) goes
+through `decisions::decide`, which keeps the page and its originals just before and just after, 40 deep. The key
+is taken only while the page still reads exactly as that decision left it: anything typed since is the browser's to
+undo first. A denied change brought back is yellow again with its removed words marked. The list is the editor's
+and goes with the note.
+
 **Accepted words stay remembered, not marked.** `span.ai-kept` is always written on accept, and is the person's text
 in every way. Only with the setting `ai_tint_kept` (default off, [[settings-secrets-data]]) is `data-ai-tint` put on
 `<html>` and the words drawn in a dimmed accent (`notes.css`), which reaches past accepts too. Typing inside one
@@ -233,7 +242,8 @@ goes to the point. Three groups, each shown only if it has something:
 
 1. **Spelling:** up to 5 suggestions for the word under the pointer (`shared::notes::word_at`, then
    `spell_suggest`, [[tauri-contract]]). The menu opens at once and the rows arrive when the reply does; a stale
-   reply is dropped. Picking one selects the word and runs `execCommand("insertText")`, so undo works. A misspelt
+   reply is dropped. `spell.rs` keeps one worker thread with the checker built (warmed at start-up, `spell::warm`),
+   because making it anew for each click took long enough to see. Picking one selects the word and runs `execCommand("insertText")`, so undo works. A misspelt
    word with no suggestions gets one disabled row, and with no selection the word is selected.
 2. **A change of the model's** (right-click on `span.ai` or a `.nt-del` marker): accept or deny that one only
    (`changes::accept_one`, `deny_one`). A change is the markers just before a stretch of ink plus the ink; either
@@ -464,10 +474,9 @@ how many changes went in.
 
 ## A conversation is also a page
 
-- Every finished conversation gets its note, once: `conversation_body` renders its turns as a body. A filing
-  makes it there and then (`Store::file_session_page`, which also decides whether the rail lists it:
-  `notes.hidden`, [[note-conversations]]); `sync_session_notes` catches any conversation still without one
-  (imports, say) and lists what it makes. The note is never rewritten from the transcript afterwards;
+- A conversation gets a note only when asked (Make note), or when what was brought in is a document
+  ([[note-conversations]] "Pages"): `conversation_body` renders its turns as a body and
+  `Store::file_session_page` writes it. The note is never rewritten from the transcript afterwards;
   `source_session_id` and its unique index make a second run a no-op.
 - The two are kept in step. `archive_note` and `set_session_archived` are the same write
   (`put_session_archived`), as are `move_note` and `set_session_folder` (`put_session_in_folder`).
@@ -514,7 +523,7 @@ folder included, are deleted with their copies, no bin entry).
 ## Automatic titles
 
 A note is **unnamed** when its title is blank, or `notes.title_auto = 1`: the model wrote the title
-(`note_auto_title`, or `sync_session_notes` for a conversation made into a note) or the writer deleted it. Notes
+(`note_auto_title`, or `file_session_page` for a conversation made into a note) or the writer deleted it. Notes
 from before the column have `title_auto = 0`, so nothing that may have been typed is touched. Who owns the title is
 kept up by the writer's own writes: `save_note` (the editor sends the title with every save) sets `title_auto` from a
 title that **differs** from the stored one (non-empty: 0, cleared: 1 and `titled_hash` forgotten, so the same words
@@ -546,9 +555,8 @@ itself (a cleared title forgets the hash, so the note is named again after the n
 ## The map is made from notes
 
 The owner's decision: **we only map notes, not conversations.** The ideas, quotes and nodes on the map are
-read out of the words in notes. A conversation reaches the map through the note it became (every filed
-conversation already gets its note, `sync_session_notes`), and a page the person only typed is mapped like
-any other. A coined term is still a definition, not an idea: it has no evidence and is not on the map.
+read out of the words in notes. A conversation reaches the map through the note it became (Make note),
+and a page the person only typed is mapped like any other. A coined term is still a definition, not an idea: it has no evidence and is not on the map.
 
 How, without rewriting extraction ([[extraction]] works on a session's turns and checks every quote against
 the transcript): each mapped note has one **source session**, a hidden session (`sessions.kind = 'note'`,
@@ -575,7 +583,7 @@ transcript is a *log of what has been mapped* of the note. `note_maps` links not
   (>= 0.999). A paragraph is mapped when its id is in `note_map_paras` with the same hash. Returned as
   `NoteSummary.map_state` (one query for the whole list, `note_maps::map_index`) and on `Note.map_state`. It
   turns to `mapped` when the words are in the log, not when the read ends; the wording is "mapped out",
-  "mostly mapped out", "partly mapped out", "slightly mapped out", "not mapped out".
+  "mostly mapped out", "partly mapped out", "outdated map" (for `slightly`), "not mapped out".
 - **The note owns its log.** Naming a note (the writer's `save_note`/`rename_note`, or the model's
   `set_auto_title`) names its session; moving or setting aside a note (or the
   conversation it was made from) does the same to the session (`follow_note`, `follow_notes_of`,

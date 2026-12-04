@@ -602,6 +602,29 @@ pub fn IconTag() -> impl IntoView {
     }
 }
 
+/// A server: two units of a rack, a light on each.
+#[component]
+pub fn IconServer() -> impl IntoView {
+    view! {
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="4" width="16" height="7" rx="1.5" />
+            <rect x="4" y="13" width="16" height="7" rx="1.5" />
+            <path d="M7.5 7.5h.01M7.5 16.5h.01" />
+        </svg>
+    }
+}
+
+/// A drawing pin: keep this one at the top.
+#[component]
+pub fn IconPin() -> impl IntoView {
+    view! {
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 4h6l-1 6 3 3H7l3-3z" />
+            <path d="M12 13v7" />
+        </svg>
+    }
+}
+
 /// A conversation's group: a cluster — one shape, three dots, many of a kind.
 #[component]
 pub fn IconGroup() -> impl IntoView {

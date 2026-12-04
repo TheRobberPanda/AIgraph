@@ -17,6 +17,7 @@ use leptos::prelude::*;
 use crate::components::bin::{Archive, Trash};
 use crate::components::books::Outputs;
 use crate::components::boundary::Boundary;
+use crate::components::chat_history::ChatHistory;
 use crate::components::definitions::Definitions;
 use crate::components::graph::Graph;
 use crate::components::ideas::Ideas;
@@ -270,6 +271,27 @@ fn place_at(sh: &Shell, side: Side) -> Place {
     }
 }
 
+/// The chat's list of conversations, wired to the shell. It sits in the head of
+/// whatever holds the chat.
+pub(super) fn chat_history(sh: &Shell) -> AnyView {
+    let sh = sh.clone();
+    let current = sh.resumed_id;
+    let folder = sh.folder_sig;
+    let busy = Signal::from(sh.opening_now);
+    view! {
+        <ChatHistory
+            folder=folder
+            current=current
+            busy=busy
+            on_open=cb(move |id: i64| {
+                let sh = sh.clone();
+                leptos::task::spawn_local(async move { sh.resume(id).await });
+            })
+        />
+    }
+    .into_any()
+}
+
 /// A side panel: its head, its body, and the zone it accepts a drag on.
 ///
 /// The three are drawn separately rather than as one block so that a drag
@@ -280,18 +302,32 @@ pub(super) fn side_panel(sh: &Shell, side: Side) -> AnyView {
     let sh2 = sh.clone();
     let head = view! {
         {move || {
-            let sh = sh2;
+            let sh = sh2.clone();
             let kind = place_at(&sh, side);
+            let history = (kind == Place::Chat).then(|| chat_history(&sh));
+            let sh_name = sh.clone();
+            let sh_grow = sh.clone();
             view! {
-                <button class="ws-head" on:click=move |_| sh.toggle_expand(side)>
-                    {kind.icon()}
-                    {kind.name()}
-                    <span class="ws-grow" aria-hidden="true">
+                <div class="ws-head">
+                    <button
+                        type="button"
+                        class="ws-head-name"
+                        on:click=move |_| sh_name.toggle_expand(side)
+                    >
+                        {kind.icon()}
+                        {kind.name()}
+                    </button>
+                    {history}
+                    <button
+                        type="button"
+                        class="ws-grow"
+                        on:click=move |_| sh_grow.toggle_expand(side)
+                    >
                         {move || {
                             if sh.expanded.get() == Some(side) { "Close" } else { "Expand" }
                         }}
-                    </span>
-                </button>
+                    </button>
+                </div>
             }
         }}
     };

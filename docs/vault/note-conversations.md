@@ -1,7 +1,7 @@
 ---
-title: Conversations filed under a note, Make note, the rail, the chat's minirail
+title: Conversations filed under a note, Make note, the rail, the chat's Conversations menu
 tags: [aigraph, backend, ui, notes, chat]
-updated: 2026-12-03
+updated: 2026-12-04
 ---
 
 # Conversations filed under a note
@@ -26,38 +26,37 @@ conversation is not about the page made of it.
   `note_id`. A missing note, or the conversation's own page, is refused before anything changes. Emits
   `notes:changed`.
 
-## Pages: listed or hidden
+## Pages: made when asked for
 
-Every filed conversation still becomes exactly one note ([[invariants]] #11). Whether the rail **lists** that page is
-decided at filing and kept in `notes.hidden`:
+A conversation does **not** become a note by being filed ([[invariants]] #11). A page is made only here:
 
-| Filed by | Page |
+| Made by | Page |
 |---|---|
-| Make note (`end_session("done", keepPage: true)`, `Shell::finish_done`) | listed, even if it was hidden before |
-| New, picking another conversation, the idle timer, app closing, recovery | hidden, but only if this filing creates it |
+| Make note (`end_session("done", keepPage: true)`, `Shell::finish_done`) | made if there is none, listed |
+| `show_conversation_page(session_id) -> note id` ("Make note" on a conversation's row) | made if there is none, listed, opened |
+| A **document** brought in (`learn_document`, `import_obsidian_note`, a `Document` or PDF in `import_paths`: `page_for_document`) and MCP `add_note` | listed |
 
-- `Store::file_session_page(session_id, listed, notes_dir)` makes the page during the filing, inside the same hold of
-  the store as the transcript: a later `sync_session_notes` from the window would list it. Filing a continued
-  conversation again never hides a page it already has.
-- Editing a hidden page (`save_note` with a different title or body) lists it. `rename_note` does not: it leaves
-  `hidden` as it was, because renaming a conversation from the rail renames its page and naming one is not editing
-  it.
-- `show_conversation_page(session_id) -> note id` lists it ("Make note" in the conversation row's menu, offered only
-  while the page is hidden), emits `notes:changed`, and the window opens it.
-- Putting the conversation in the bin takes its page with it (`trash_session`, as before); restored, the page is
-  hidden if it was.
-- Only the rail's list leaves hidden pages out (`shared::notes::listed_rows`): a hidden page that has conversations
-  filed under **it** stays listed, the archived view shows everything, and search, pickers and the map are unchanged.
-  While the list's find box holds a query nothing is left out, so a find reaches conversations as it did before.
-  The editor does not open a hidden page on its own (`open_newest` in `components/notes.rs`).
-- Imported conversations, messages queued with no model, and every note that existed before the column did are listed.
+New, picking another conversation, the idle timer, app closing, recovery and importing a **conversation** make none.
+There is no sweep: `sync_session_notes` is gone as a command (it survives as a `#[cfg(test)]` store method).
+
+- `Store::file_session_page(session_id, listed, notes_dir)` is the one writer. Filing a continued conversation
+  again never touches a page it already has unless Make note was pressed.
+- `notes.hidden` remains for pages made by earlier builds, which made one for every conversation and hid it. Editing
+  such a page (`save_note` with a different title or body) lists it; `rename_note` does not.
+- `NoteConversation.page_hidden` is true when there is no listed page, whether none exists or it is hidden: that is
+  when a row offers Make note.
+- Putting the conversation in the bin takes its page with it (`trash_session`); restored, it is as it was.
+- Which rows the list draws is `shared::notes::listed_rows`: a conversation with no listed page is **not** a row of
+  its own among the notes (it is in the noteless section, or under its note). The archived view shows everything;
+  while the find box holds a query, those filed under a note are rows too, so a find reaches them. A hidden page that
+  has conversations filed under it stays listed. The editor does not open a hidden page on its own.
 
 ## Make note
 
 **Make note** replaced **Done** (same code path: `Shell::done` in `ui/src/app/shell.rs`, then
 `end_session("done", true)`). It is the pencil beside the conversation's title (`head_actions` in
 `ui/src/app/chat.rs`), next to the plus that starts another. The page has the person's turns as plain paragraphs and
-the model's as `<span class="ai">` (`sync_session_notes`, [[notes-subsystem]]).
+the model's as `<span class="ai">` (`make_pages`, [[notes-subsystem]]).
 
 - The label, tip and busy label ("Making note…") come from the string table (`chat_make_note`, `chat_making_note`,
   `chat_make_note_tip`).
@@ -104,24 +103,27 @@ recorded and read back, and nothing draws them.
 
 | Piece | Where |
 |---|---|
-| `NoteConversation`, the wrappers (`note_conversations`, `file_conversation`, `show_conversation_page`) and the choosing: `by_note` (newest first, for the list), `noteless`, `for_chat` (longest first, for the chat), `behind_more` (would a conversation moved to a note sit behind its "more" line). Tested | `ui/src/shared/note_convs.rs` |
-| Which rows the list draws given hidden pages: `listed_rows`. Tested | `ui/src/shared/notes.rs` |
+| `NoteConversation`, the wrappers (`note_conversations`, `file_conversation`, `show_conversation_page`) and the choosing: `by_note` (newest first, for the list), `noteless`, `behind_more` (would a conversation moved to a note sit behind its "more" line). Tested | `ui/src/shared/note_convs.rs` |
+| Which rows the list draws: `listed_rows`; pinned notes first: `pinned_first`. Tested | `ui/src/shared/notes.rs` |
 | `use_conversations`, `use_conversations_by_note` (re-read on `session:archived`, `notes:changed`, `SESSIONS_CHANGED`) | `ui/src/components/conv_rail.rs` |
 | **Child rows**, **more/less**, **noteless section**, the row menu | `ui/src/components/notes_list.rs` (`lines_of`, `conv_row`, `more_row`, `loose_row`) |
 | Dragging a conversation's row | `ui/src/components/notes_list/drag.rs` (`DragLayer`) |
-| `ConvMiniRail`: the chat's rail, one chip per conversation, showing its turns | `conv_rail.rs`, first child of `.think` in `ui/src/app/chat.rs` `ChatPane` |
-| CSS (`rail-child`, `has-kids`, `rail-conv-row`, `rail-more*`, `rail-loose`, `rail-drop`, `rail-drag`, `conv-mini*`) | `src/styles/conv-rail.css`, imported by `src/main.ts` |
+| `ChatHistory`: "Conversations" in the chat's head, a find box over the folder's conversations | `ui/src/components/chat_history.rs`, placed by `places::chat_history` |
+| CSS (`rail-child`, `has-kids`, `rail-conv-row`, `rail-more*`, `rail-loose`, `rail-drop`, `rail-drag`) | `src/styles/conv-rail.css`, imported by `src/main.ts` |
+| CSS (`chat-hist*`, `chat-bar`, `ws-head-name`) | `src/styles/chat-modes.css` |
 
 **Child rows.** Under each note, its newest conversations, one row each: chat mark and title. At most
 `Settings.rail_convs_per_note` of them (default 2; 0 shows no rows and no button; "All" is stored as 1000), set in
 Settings, Layout, "Conversations rail". With more than that, a "more" line shows the rest of that note's, then reads
 "less"; which notes are opened out lives in memory only. A click picks the conversation back up in the chat
-(`on_continue`); right-click unfolds Make note (only while its page is hidden), Rename, Set aside (hover hint
+(`on_continue`) and leaves the editor's page as it is: where the notes have the middle, the chat is docked in the
+side panel that does not hold the list (`Shell::show_resumed_chat`). Right-click unfolds Make note (only while it
+has no listed page), Rename, Set aside (hover hint
 "Archive") and Delete. A note waiting behind its delete notice takes its rows out of sight. Rename on a child row
 renames the note the conversation became when the list holds it (that is the name the row shows), else the
 conversation; Delete deletes the conversation (and so its note and ideas, with a restore notice).
 
-**Noteless conversations.** Below the notes, a folding section of the current folder's conversations that are not set
+**Noteless conversations.** **At the top of the list**, above the notes (pinned ones included), a folding section of the current folder's conversations that are not set
 aside and have no link at all, newest first (`noteless`). Shut by default, remembered in local storage
 (`rail.looseOpen`). Its head shows the count and is there whenever the list has a note or a noteless conversation,
 because it is also where one is dropped. Not in the archived view. The find box narrows it as it does the notes; it
@@ -137,17 +139,17 @@ nothing. `DragLayer` is mounted only while a row is held, so its listeners and t
 leave the conversation behind the target's "more" line opens that note out (`move_conv`, `behind_more`), so what was
 just dropped is in sight.
 
-**No tags.** `NoteConversation.modes`, `SessionSummary.modes` and `ConversationView.modes` are still `Vec<String>`,
+**No tags on conversations** (a note may carry one; [[ui-code-map]]). `NoteConversation.modes`, `SessionSummary.modes` and `ConversationView.modes` are still `Vec<String>`,
 `#[serde(default)]`, a subset of `"ask"`, `"edit"`, `"chat"` (an ordinary conversation is `["chat"]`), filled from
 `session_modes`. No row or header draws them, nor the category the app once guessed, nor the conversation's topic
 tags and read subtags. The computed marks (Imported, Short, No model: `ConvTag`) are gone too.
 
-`ConvMiniRail` is **per chat**: it shows the conversations filed under the notes attached to this chat now
-and, when a filed conversation was picked back up, those under the note *that* conversation is filed under
-(`for_chat`, so siblings stay one click apart even though picking one up clears what was attached). A
-fresh conversation shows as the lit dot at the top. The chip of the conversation being had is lit and
-does nothing when clicked (clicking the open conversation closes it, as in the big rail). A chat with no
-attached notes and no linked conversation draws nothing.
+**The chat's list.** `ChatHistory` sits in the head of whatever holds the chat: between the name and Expand in a
+side panel's `.ws-head`, or in a `.chat-bar` of its own where the chat has no panel round it. It reads
+`list_sessions(folder)` each time it opens, drops the ones set aside, narrows by every word of the find box against
+title and opening, newest first. The one being had is lit and does nothing. It replaces the rail down the chat's
+side, the "Other conversations" bar and the simple layout's slide-out list (the simple layout's chat now shows the
+folder button in its scope bar).
 
 Lines of the list are not one height. It is flattened into lines (`Line::Note`, `Line::Conv`, `Line::More`,
 `Line::Loose`) and `WindowedList` is told each line's kind (`kind=line_kind`): it measures the first drawn row of
@@ -158,15 +160,15 @@ list element is kept while its lines change, so moving or opening something does
 
 The owner asked for conversations to file themselves under the note that was selected when they were had, to be
 draggable between notes and into a folding "noteless" group, and for each note to show two of them (adjustable, or
-off) with a "more" button. Hidden pages follow from that: without them every conversation would be listed twice, as
-its own page and as a row under its note. Earlier the same table was filled from attached notes, and a button to turn
-a chat into a note like the old Done, with the AI's messages in yellow, and a rail per chat were asked for.
+off) with a "more" button. Later: conversations must not become notes by themselves, the noteless group leads the
+list, clicking a conversation must not change the note on screen, and the chat's side rail and "Other
+conversations" menu became one searchable menu in its head.
 
 ## Tests
 
 `store/note_conversations.rs` (moving, hidden pages, the bin, the column's migration, the modes),
 `commands.rs` `chat_notes_tests` (home filing, recovery, continuing) and `chat_modes_tests`,
-`ui/src/shared/note_convs.rs`, `ui/src/shared/notes.rs` (`listed_rows`), `ui/src/shared/chat_mode.rs`,
+`ui/src/shared/note_convs.rs`, `ui/src/shared/notes.rs` (`listed_rows`, `pinned_first`), `ui/src/components/chat_history.rs`, `ui/src/shared/chat_mode.rs`,
 `ui/src/shared/chat_context.rs`, `ui/src/components/notes_list.rs` (`lines_of`, saved sort rules, the filter's rule
 logic) and `ui/src/components/lists.rs` (the windowed list's row arithmetic). Dragging has no automated test.
 

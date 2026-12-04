@@ -115,6 +115,8 @@ type MockNote = {
   updated_at: string;
   // A conversation's page that was never asked for: the list leaves it out.
   hidden?: boolean;
+  pinned?: boolean;
+  tag?: string;
 };
 
 const mockNote = (id: number, title: string, body: string, over: Partial<MockNote> = {}): MockNote => ({
@@ -152,10 +154,9 @@ const notes: MockNote[] = [
     "Reading list",
     "<h2>This autumn</h2><p>Start with <em>The Overstory</em>, then something short. <strong>Finish</strong> one before buying the next.</p>",
   ),
-  // The pages of the conversations filed without Make note.
+  // A hidden page from before conversations stopped becoming notes. The other
+  // two conversations (12 and 13) have none.
   mockNote(51, "What the Tuesday review is for", '<p><span class="ai">A made-up page.</span></p>', { source_session_id: 11, hidden: true }),
-  mockNote(52, "Why I stopped planning", '<p><span class="ai">A made-up page.</span></p>', { source_session_id: 12, hidden: true }),
-  mockNote(53, "A walk without the phone", '<p><span class="ai">A made-up page.</span></p>', { source_session_id: 13, hidden: true }),
 ];
 // Which conversation is filed under which note. Note 1 has four, so two wait
 // behind "more"; the walk is filed under none.
@@ -197,6 +198,8 @@ const noteSummary = (n: MockNote) => {
     updated_at: n.updated_at,
     map_state: mapState(n),
     hidden: Boolean(n.hidden),
+    pinned: Boolean(n.pinned),
+    tag: n.tag ?? "",
   };
 };
 const findNote = (id: unknown) => {
@@ -411,7 +414,8 @@ const handlers: Record<string, (a: Args) => unknown> = {
       ollama_context: 8192,
     },
     layout: "classic",
-    show_crash_notice: false,
+    // localStorage "mock.crash" stands in for a sudden closure last time.
+    show_crash_notice: localStorage.getItem("mock.crash") !== null,
     current_folder: 1,
     show_explanations: false,
     ask_why: true,
@@ -431,6 +435,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
     answer_styles: [],
     accent: "",
     ai_tint_kept: false,
+    show_markers: true,
     presets: [],
     router_routes: {},
     ask_presets: [],
@@ -443,7 +448,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
     return handlers.get_settings({});
   },
   startup: () => ({ servers: [], selected: null }),
-  startup_crash: () => null,
+  startup_crash: () => (localStorage.getItem("mock.crash") === null ? null : { folder: "conversations" }),
   recovered_session: () => null,
   load_draft: () => "",
   save_draft: () => null,
@@ -738,7 +743,16 @@ const handlers: Record<string, (a: Args) => unknown> = {
     emit("notes:changed");
     return null;
   },
-  sync_session_notes: () => 0,
+  pin_note: (a) => {
+    findNote(a.noteId).pinned = Boolean(a.pinned);
+    emit("notes:changed");
+    return null;
+  },
+  tag_note: (a) => {
+    findNote(a.noteId).tag = String(a.tag);
+    emit("notes:changed");
+    return null;
+  },
   // Canned, after a pause like a model's.
   note_ai: async (a) => {
     await wait(600);
@@ -905,7 +919,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
       const s = sessions.find((s) => s.id === session_id && !s.archived);
       if (!s || !notes.some((n) => n.id === note_id)) return [];
       const own = notes.find((n) => n.source_session_id === session_id);
-      return [{ note_id, session_id, title: own?.title || s.title, turns: s.turn_count, started_at: s.started_at, modes: ["chat"], page_hidden: Boolean(own?.hidden) }];
+      return [{ note_id, session_id, title: own?.title || s.title, turns: s.turn_count, started_at: s.started_at, modes: ["chat"], page_hidden: own ? Boolean(own.hidden) : true }];
     }),
   file_conversation: (a) => {
     const under = a.noteId == null ? null : findNote(a.noteId).id;
@@ -915,8 +929,13 @@ const handlers: Record<string, (a: Args) => unknown> = {
     return null;
   },
   show_conversation_page: (a) => {
-    const n = notes.find((n) => n.source_session_id === a.sessionId);
-    if (!n) throw "That conversation has nothing to make a note of.";
+    let n = notes.find((n) => n.source_session_id === a.sessionId);
+    if (!n) {
+      const s = sessions.find((s) => s.id === a.sessionId);
+      if (!s) throw "That conversation has nothing to make a note of.";
+      n = mockNote(60 + s.id, s.title, '<p><span class="ai">A made-up page.</span></p>', { source_session_id: s.id });
+      notes.push(n);
+    }
     n.hidden = false;
     emit("notes:changed");
     return n.id;

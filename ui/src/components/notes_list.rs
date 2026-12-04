@@ -1,16 +1,15 @@
 //! The Notes list: every note in the folder.
 //!
-//! A conversation that has finished already has a note (`source_session_id`),
-//! so one list does for both, and a row is a note. That page is hidden unless it
-//! was asked for (Make note) or has been edited since, so that a conversation is
-//! not listed twice; a find looks through the hidden ones all the same. A
-//! conversation is drawn instead under the note it is filed under, as a row of
-//! its own: a chat mark and a title, newest first, the first few of them with
-//! "more" for the rest. The ones filed under no note fold away in a section
-//! below the notes. A click on one picks it back up in the chat, and
-//! a drag moves it to another note or out to the noteless (`drag.rs`). Scoped
-//! hard to the folder: a list that quietly included a neighbouring folder's
-//! thinking would read as something it is not.
+//! A conversation has a note (`source_session_id`) only once it was asked for
+//! (Make note), and that note is a row like any other. The conversations without
+//! one are never rows among the notes: the ones filed under no note lead the
+//! list in a section that folds away, and the rest are drawn under the note they
+//! are filed under, each a chat mark and a title, newest first, the first few of
+//! them with "more" for the rest. A click on one picks it back up in the chat
+//! and leaves the page on screen as it is; a drag moves it to another note or
+//! out to the noteless (`drag.rs`). Pinned notes lead the notes. Scoped hard to
+//! the folder: a list that quietly included a neighbouring folder's thinking
+//! would read as something it is not.
 //!
 //! What a click on a note's row does is the host's to say (`ListPrimary`): the
 //! Notes places open the note in the editor, and the Chat tab picks the
@@ -18,7 +17,8 @@
 //! How the notes and the conversations are joined, ordered, searched and
 //! sectioned is plain logic in `shared::notes`; this file draws it. The head
 //! has one ordering control (`FilterBubble`), the archive toggle and the filter
-//! box; no category, rating or reading-state UI lives here any more.
+//! box. A note may wear one of the preset tags; no rating or reading-state UI
+//! lives here any more.
 //!
 //! Departures from the TSX it started as, all forced by what was ported:
 //!
@@ -53,12 +53,12 @@ use crate::components::lists::{icon_for, Bounds, ContextMenu, MenuItem, Windowed
 use crate::components::markdown::Markdown;
 use crate::format::{long_date, parse_ms, when_ago};
 use crate::icons::{
-    IconArchive, IconBook, IconChats, IconChevron, IconClose, IconExpand, IconPencil, IconPlus,
-    IconRepeat, IconReturn, IconSearch, IconSliders,
+    IconArchive, IconBook, IconChats, IconChevron, IconClose, IconExpand, IconPencil, IconPin,
+    IconPlus, IconRepeat, IconReturn, IconSearch, IconSliders, IconTag,
 };
 use crate::local::{listen_dom, store, stored};
 use crate::on_bus;
-use crate::shared::categories::seed_from;
+use crate::shared::categories::{seed_from, DEFAULT_CATEGORIES};
 use crate::shared::chat::{
     delete_session, list_sessions, mark_session_opened, rename_session, set_session_archived,
     Archived, SessionSummary, SESSIONS_CHANGED, SESSION_ARCHIVED,
@@ -72,8 +72,9 @@ use crate::shared::note_convs::{
 };
 use crate::shared::notes::{
     archive_note, create_note, delete_note, find_rows, join_rows, list_notes, listed_rows,
-    map_note, map_state_key, mark_fresh, recent_rows, rename_note, row_haystack, row_name,
-    row_preview, rows_in_view, sort_rows, sync_session_notes, Metric, NoteRow, NOTES_CHANGED,
+    map_note, map_state_key, mark_fresh, pin_note, pinned_first, recent_rows, rename_note,
+    row_haystack, row_name, row_preview, rows_in_view, sort_rows, tag_note, Metric, NoteRow,
+    NOTES_CHANGED,
 };
 use crate::shared::notice::{notify, warn};
 use crate::shared::settings::setting;
@@ -552,6 +553,8 @@ pub fn NotesList(
     let conv_renaming = RwSignal::new(None::<(i64, String)>);
     // A talk with Bubik right-clicked, and where.
     let talk_menu = RwSignal::new(None::<TalkMenu>);
+    // The note whose preset tags are laid out under its row.
+    let tagging = RwSignal::new(None::<i64>);
     // The one row being pointed at, so only it draws its icons.
     let hover = RwSignal::new(None::<i64>);
     // The single scroller every section's window is measured against.
@@ -588,11 +591,6 @@ pub fn NotesList(
             return;
         };
         leptos::task::spawn_local(async move {
-            // A conversation that has finished gets its note here, so a row
-            // for it is never missing for long. Whether it worked or not, the
-            // list below is joined so that a conversation without a note
-            // still shows.
-            let _ = sync_session_notes().await;
             let (live, aside, convs) = futures::join!(
                 list_notes(which, false),
                 list_notes(which, true),
@@ -824,13 +822,17 @@ pub fn NotesList(
             needle.split_whitespace().map(str::to_string).collect()
         }
     });
-    // The ones of those the list draws: a conversation's page that nobody asked
-    // for is left to the conversation's own row. A find looks at every page, or
-    // what was said in those conversations could no longer be found.
+    // The ones of those drawn as rows of their own (`listed_rows`): a
+    // conversation without a note is left to its own line, under a note or
+    // among the noteless.
     let listed = Memo::new(move |_| {
-        let all = show_archived.get() || !words.with(Vec::is_empty);
+        let archived = show_archived.get();
+        let searching = !words.with(Vec::is_empty);
         note_convs.with(|convs| {
-            shown.with(|view| listed_rows(view, all, |note| convs.contains_key(&note)))
+            let filed: HashSet<i64> = convs.values().flatten().map(|c| c.session_id).collect();
+            shown.with(|view| {
+                listed_rows(view, archived, searching, &filed, |note| convs.contains_key(&note))
+            })
         })
     });
     // The chosen order, applied once to the archive-filtered list so every
@@ -842,6 +844,7 @@ pub fn NotesList(
         let rules: Vec<(Metric, bool)> =
             rules.get().iter().map(|r| (r.key.metric(), r.asc)).collect();
         sort_rows(&mut list, &rules, &|r| parse_ms(r.age_text()).unwrap_or(0.0));
+        pinned_first(&mut list);
         list
     });
     // Every word has to be in there somewhere, in any order: "tax march" finds
@@ -894,11 +897,8 @@ pub fn NotesList(
     let lines = Memo::new(move |_| {
         let found = found.get();
         let limit = per_note.get().map_or(2, |n| n.max(0.0) as usize);
-        let mut out = note_convs.with(|convs| {
-            doomed.with(|gone| {
-                expanded.with(|open| lines_of(found, convs, gone, limit, open))
-            })
-        });
+        let mut out = Vec::new();
+        // The noteless conversations lead; the notes follow them.
         if loose_head.get() {
             let list = loose.get();
             let open = loose_open.get();
@@ -912,6 +912,11 @@ pub fn NotesList(
                 }));
             }
         }
+        out.extend(note_convs.with(|convs| {
+            doomed.with(|gone| {
+                expanded.with(|open| lines_of(found, convs, gone, limit, open))
+            })
+        }));
         out
     });
     // Only which of these stands there, so that the list itself, and where it
@@ -1068,6 +1073,44 @@ pub fn NotesList(
         None => t("notes_untitled"),
     };
 
+    // Make note: the page of a conversation, made if it has none, listed and
+    // opened.
+    let show_page = move |sid: i64| {
+        leptos::task::spawn_local(async move {
+            match show_conversation_page(sid).await {
+                Ok(id) => {
+                    refresh();
+                    let _ = open_note.try_set(Some(id));
+                    if let Some(told) = on_open_note {
+                        // The host looks at what is on screen to bring the
+                        // editor up: read once, here, and not followed.
+                        untrack(|| told.try_run(id));
+                    }
+                }
+                Err(e) => {
+                    let _ = error.try_set(Some(e));
+                }
+            }
+        });
+    };
+    let pin = move |id: i64, pinned: bool| {
+        leptos::task::spawn_local(async move {
+            if let Err(e) = pin_note(id, pinned).await {
+                let _ = error.try_set(Some(e));
+            }
+            refresh();
+        });
+    };
+    let set_tag = move |id: i64, tag: String| {
+        tagging.set(None);
+        leptos::task::spawn_local(async move {
+            if let Err(e) = tag_note(id, &tag).await {
+                let _ = error.try_set(Some(e));
+            }
+            refresh();
+        });
+    };
+
     // A right-clicked note's actions, laid out in place of its text: one menu
     // for every row, whatever the note is made of. Rename leads; then what
     // needs the conversation behind the note, which every note shows but a
@@ -1083,6 +1126,29 @@ pub fn NotesList(
             Callback::new(move |()| renaming.set(Some((key, name.clone())))),
         )
         .group("work"));
+        // A listed note can be kept at the top and tagged; a conversation with
+        // no note of its own can be made into one.
+        if let Some(n) = r.note.as_ref().filter(|n| !n.hidden && !archived) {
+            let (id, pinned) = (n.id, n.pinned);
+            add(MenuItem::new(
+                if pinned { t("notes_list_unpin") } else { t("notes_list_pin") },
+                Callback::new(move |()| pin(id, !pinned)),
+            )
+            .group("work")
+            .icon(|| view! { <IconPin /> }));
+            add(MenuItem::new(
+                t("notes_list_tag"),
+                Callback::new(move |()| tagging.set(Some(id))),
+            )
+            .group("work")
+            .icon(|| view! { <IconTag /> }));
+        }
+        let paged = r.note.as_ref().is_some_and(|n| !n.hidden);
+        if let Some(sid) = session.filter(|_| !paged && !archived) {
+            add(MenuItem::new(t("chat_make_note"), Callback::new(move |()| show_page(sid)))
+                .group("work")
+                .icon(|| view! { <IconBook /> }));
+        }
         let mut transcript = MenuItem::new(
             "Open the transcript",
             Callback::new(move |()| {
@@ -1248,26 +1314,6 @@ pub fn NotesList(
             d.remove(&sid);
         });
     };
-    // A conversation filed without a page being asked for: list the page and
-    // open it.
-    let show_page = move |sid: i64| {
-        leptos::task::spawn_local(async move {
-            match show_conversation_page(sid).await {
-                Ok(id) => {
-                    refresh();
-                    let _ = open_note.try_set(Some(id));
-                    if let Some(told) = on_open_note {
-                        // The host looks at what is on screen to bring the
-                        // editor up: read once, here, and not followed.
-                        untrack(|| told.try_run(id));
-                    }
-                }
-                Err(e) => {
-                    let _ = error.try_set(Some(e));
-                }
-            }
-        });
-    };
     // Where a drag may go: anywhere but the conversation's own page.
     let takes = Callback::new(move |(sid, group): (i64, Group)| {
         group.is_none() || note_of(sid) != group
@@ -1379,6 +1425,9 @@ pub fn NotesList(
         };
         let sub = row_subtext_parts(&when, &detail).join(" · ");
         let map_say = row_map_part(&r);
+        let paged = r.note.as_ref().is_some_and(|n| !n.hidden);
+        let pinned = r.note.as_ref().is_some_and(|n| n.pinned && !n.hidden);
+        let tag = r.note.as_ref().map(|n| n.tag.clone()).unwrap_or_default();
         // The whole row, kept for the two callbacks that need one — the
         // actions and the menu they come from.
         let this = StoredValue::new(r);
@@ -1401,12 +1450,14 @@ pub fn NotesList(
         let rename_value =
             move || renaming.with(|r| r.as_ref().map(|(_, v)| v.clone()).unwrap_or_default());
 
-        // A click on the row; see `ListPrimary`.
-        let click = move |_| match (primary, session_id, note_id) {
-            (ListPrimary::ContinueChat, Some(id), _) => on_continue.run(id),
-            (_, _, Some(id)) => open_it(id),
-            // A conversation with no note has nothing to open, only its actions.
-            (_, _, None) => menu.set(Some(this.get_value())),
+        // Whether a click picks a conversation back up: always for a chat row in
+        // the Chat tab (see `ListPrimary`), and anywhere for a conversation with
+        // no note of its own, which leaves the page on screen as it is.
+        let resumes = is_chat && (primary == ListPrimary::ContinueChat || !paged);
+        let click = move |_| match (session_id, note_id) {
+            (Some(id), _) if resumes => on_continue.run(id),
+            (_, Some(id)) => open_it(id),
+            _ => menu.set(Some(this.get_value())),
         };
         // In the Chat tab a click continues the conversation, so the note it
         // made is reached by the row's second button.
@@ -1414,7 +1465,7 @@ pub fn NotesList(
             (ListPrimary::ContinueChat, Some(_), Some(id)) => Some(id),
             _ => None,
         };
-        let row_tip = (is_chat && primary == ListPrimary::ContinueChat).then(|| t("rail_continue_tip"));
+        let row_tip = resumes.then(|| t("rail_continue_tip"));
 
         view! {
             <li
@@ -1469,6 +1520,7 @@ pub fn NotesList(
                     let same = menu.get_untracked().as_ref().map(NoteRow::key) == Some(key);
                     menu.set(if same { None } else { Some(this.get_value()) });
                     conv_menu.set(None);
+                    tagging.set(None);
                 }
             >
                 {move || {
@@ -1544,11 +1596,7 @@ pub fn NotesList(
                                 aria-current=move || is_open.get().then_some("true")
                                 // Picking a chat back up has to wait for one that
                                 // is still loading; opening a note does not.
-                                disabled=move || {
-                                    busy.get()
-                                        && is_chat
-                                        && primary == ListPrimary::ContinueChat
-                                }
+                                disabled=move || busy.get() && resumes
                                 aria-busy=move || {
                                     (busy.get() && is_open.get()).then_some("true")
                                 }
@@ -1556,6 +1604,11 @@ pub fn NotesList(
                                 on:click=click
                             >
                                 <span class="rail-name">
+                                    {pinned.then(|| view! {
+                                        <span class="nt-row-pin" data-tip=t("notes_list_pinned")>
+                                            <IconPin />
+                                        </span>
+                                    })}
                                     {is_chat.then(|| view! {
                                         <span class="nt-row-chat" data-tip=t("notes_from_chat")>
                                             <IconChats />
@@ -1590,6 +1643,8 @@ pub fn NotesList(
                                             };
                                             view! { <span class=format!("rail-map {state}")>{text}</span> }
                                         })}
+                                    {(!tag.is_empty())
+                                        .then(|| view! { <span class="nt-tag">{tag.clone()}</span> })}
                                 </span>
                             </button>
                         }
@@ -1615,6 +1670,22 @@ pub fn NotesList(
                     } else {
                         None
                     }
+                }}
+                {move || {
+                    note_id
+                        .filter(|id| tagging.get() == Some(*id))
+                        .map(|id| {
+                            let current = this
+                                .with_value(|r| r.note.as_ref().map(|n| n.tag.clone()))
+                                .unwrap_or_default();
+                            view! {
+                                <TagPicker
+                                    current=current
+                                    on_pick=Callback::new(move |tag| set_tag(id, tag))
+                                    on_close=Callback::new(move |()| tagging.set(None))
+                                />
+                            }
+                        })
                 }}
                 {repeat.map(|original| {
                     let id = session_id.unwrap_or_default();
@@ -1828,6 +1899,7 @@ pub fn NotesList(
         view! {
             <li
                 class=if last { "rail-item rail-loose last" } else { "rail-item rail-loose" }
+                class:shut=!open
                 class:rail-drop=move || over.get()
                 data-drop=drop_key(None)
             >
@@ -2075,12 +2147,13 @@ pub fn NotesList(
                 })
             }}
 
-            {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
+            // `try_` here and below: these closures can be run once more while
+            // the list is being taken down (a layout switch, which can follow
+            // hard on the first read), after its signals are disposed.
+            {move || error.try_get().flatten().map(|e| view! { <p class="error">{e}</p> })}
 
             {move || {
-                // `try_`: this closure can be run once more while the list is
-                // being taken down (a layout switch), after its signals are
-                // disposed. Reading one then panics; saying "loading" does not.
+                // Reading a disposed signal panics; saying "loading" does not.
                 match body.try_get().unwrap_or(Body::Loading) {
                     Body::Loading => {
                         view! { <p class="muted rail-empty">{t("notes_list_loading")}</p> }
@@ -2507,6 +2580,43 @@ fn FilterPanel(
                             <span class="rail-bubble-name">{key.label()}</span>
                             <span class="rail-bubble-opts">{choices}</span>
                         </div>
+                    }
+                })
+                .collect_view()}
+        </div>
+    }
+}
+
+/// The preset tags, laid out under a row. The one the note wears is lit, and
+/// pressing it again takes it off. Escape or a press elsewhere puts them away.
+#[component]
+fn TagPicker(current: String, on_pick: Callback<String>, on_close: Callback<()>) -> impl IntoView {
+    use_escape_layer(move || on_close.run(()));
+    let node = NodeRef::<html::Div>::new();
+    let doc: web_sys::EventTarget = document().into();
+    listen_dom(&doc, "mousedown", None, move |e| {
+        let target = e.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok());
+        if node.try_get_untracked().flatten().is_some_and(|n| !n.contains(target.as_ref())) {
+            on_close.run(());
+        }
+    });
+    view! {
+        <div class="rail-tags" node_ref=node>
+            {DEFAULT_CATEGORIES
+                .iter()
+                .map(|&tag| {
+                    let on = current == tag;
+                    view! {
+                        <button
+                            type="button"
+                            class=if on { "nt-tag on" } else { "nt-tag" }
+                            aria-pressed=on.to_string()
+                            on:click=move |_| {
+                                on_pick.run(if on { String::new() } else { tag.to_string() })
+                            }
+                        >
+                            {tag}
+                        </button>
                     }
                 })
                 .collect_view()}

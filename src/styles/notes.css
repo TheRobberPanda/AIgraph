@@ -46,6 +46,36 @@
 }
 .nt-row-chat { flex: none; display: inline-flex; color: var(--accent); }
 .nt-row-chat svg { width: 13px; height: 13px; }
+.nt-row-pin { flex: none; display: inline-flex; color: var(--gold); }
+.nt-row-pin svg { width: 12px; height: 12px; }
+/* A note's tag: a small word on the row, and the choices under it. */
+.nt-tag {
+  display: inline-block;
+  padding: 0 0.4em;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-family: var(--mono);
+  font-size: 0.6rem;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.rail-sub .nt-tag { margin-left: 0.45em; }
+.rail-tags {
+  flex: 1 1 100%;
+  order: 10;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  margin: 0.3rem 0 0.35rem;
+  padding: 0.35rem;
+  background: var(--surface-lift);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.rail-tags .nt-tag { background: transparent; cursor: pointer; }
+.rail-tags .nt-tag:hover,
+.rail-tags .nt-tag:focus-visible { color: var(--fg); border-color: var(--accent); }
+.rail-tags .nt-tag.on { color: var(--accent); border-color: var(--accent); }
 
 /* The Notes list in the Simple layout's column fills it, rather than hugging
    its own 17rem edge. */
@@ -116,6 +146,10 @@
 .nt-title:focus-visible { outline: none; }
 .nt-chat-mark { flex: none; display: inline-flex; color: var(--accent); }
 .nt-chat-mark svg { width: 15px; height: 15px; }
+/* Markers switched off in Settings (`data-markers` on the root). */
+:root[data-markers="off"] :is(.nt-row-chat, .nt-chat-mark, .rail-map, .nt-map-line, .reread-note, .recent-note) {
+  display: none;
+}
 .nt-status { flex: none; font-family: var(--mono); font-size: 0.64rem; color: var(--faint); }
 .nt-status.busy { color: var(--muted); }
 .nt-status.failed { color: var(--danger); }
@@ -256,7 +290,9 @@
 /* Accepted words are the writer's and look it. Only with Settings -> Appearance
    asking (`data-ai-tint` on the root) do they keep a dimmed trace of the accent. */
 :root[data-ai-tint] .nt-doc .ai-kept {
-  color: color-mix(in srgb, var(--accent) 65%, var(--muted));
+  /* Darkened, so that with a gold accent it is not taken for words still
+     waiting to be accepted. */
+  color: color-mix(in srgb, var(--accent) 70%, #000);
 }
 
 /* The writer's own marks. Underline and highlight are the writer's, so they are

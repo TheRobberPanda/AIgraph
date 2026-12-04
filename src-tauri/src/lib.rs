@@ -277,7 +277,8 @@ pub fn run() {
             commands::note_auto_title,
             commands::move_note,
             commands::delete_note,
-            commands::sync_session_notes,
+            commands::pin_note,
+            commands::tag_note,
             commands::map_notes,
             commands::map_note,
             commands::note_ai,
@@ -356,6 +357,9 @@ pub fn run() {
                 .enable_clipboard_access()
                 .build()?;
 
+            // So the first right-click on a misspelling answers at once.
+            spell::warm();
+
             // A session that ends because the user wandered off still has to be
             // archived. Without this, walking away from a good ramble loses it.
             let handle = app.handle().clone();
@@ -372,7 +376,7 @@ pub fn run() {
                         Ok(Some(archived)) => {
                             tracing::info!(session = archived.session_id, "archived idle session");
                             let _ = tauri::Emitter::emit(&handle, "session:archived", archived);
-                            commands::notes_after_filing(&handle, &state).await;
+                            commands::notes_after_filing(&handle);
                         }
                         Ok(None) => {}
                         Err(e) => tracing::error!(error = %e, "failed to archive idle session"),

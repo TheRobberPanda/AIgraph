@@ -24,7 +24,7 @@ use crate::shared::i18n::t;
 use crate::shared::imports::{learn_document, remember_import};
 use crate::shared::note_questions;
 use crate::shared::settings::{
-    apply_accent, apply_ai_tint, apply_theme, apply_ui_scale, embedded_status, get_settings,
+    apply_accent, apply_ai_tint, apply_markers, apply_theme, apply_ui_scale, embedded_status, get_settings,
     install_voice, reset_presets, reextract_all, save_settings, set_transcripts_dir,
     transcripts_dir, voice_list, Download, EmbeddedStatus, Settings as S, VoiceEntry, ACCENTS,
     ANSWER_STYLES, LANGUAGES, OUTPUT_FORMATS, SERVER_DOWNLOAD, VOICE_DOWNLOAD,
@@ -417,6 +417,8 @@ pub fn Settings() -> impl IntoView {
     let idle_minutes = field(s, |x| x.idle_minutes);
     let accent = field(s, |x| x.accent.clone());
     let ai_tint = field(s, |x| x.ai_tint_kept);
+    // Drawn unless switched off, so a page still loading does not read as off.
+    let markers = Signal::derive(move || s.with(|st| st.as_ref().map_or(true, |x| x.show_markers)));
     let ui_scale = field(s, |x| x.ui_scale);
     let layout = field(s, |x| x.layout.clone());
     let advanced_swap = field(s, |x| x.advanced_swap);
@@ -648,6 +650,15 @@ pub fn Settings() -> impl IntoView {
                             on_change=Callback::new(move |v| {
                                 apply_ai_tint(v);
                                 update(s, error, move |st| st.ai_tint_kept = v)
+                            })
+                        />
+                        <SwitchRow
+                            name=t("settings_markers")
+                            desc=t("settings_markers_desc")
+                            on=markers
+                            on_change=Callback::new(move |v| {
+                                apply_markers(v);
+                                update(s, error, move |st| st.show_markers = v)
                             })
                         />
                         <SetRow name="Interface size" desc="Scales text and controls together. Applies when you let go.">
@@ -1261,8 +1272,8 @@ pub fn Settings() -> impl IntoView {
                             on_change=Callback::new(move |v| update(s, error, |st| st.show_timing = v))
                         />
                         <SwitchRow
-                            name="Crash notice"
-                            desc="After a crash, say so on the next launch and offer to open the transcripts folder."
+                            name="Saved-work reminder"
+                            desc="After a sudden closure, say your work was saved and offer to pick up where you left off."
                             on=crash_notice
                             on_change=Callback::new(move |v| update(s, error, |st| st.show_crash_notice = v))
                         />

@@ -24,7 +24,7 @@ use crate::components::route_picker::RoutePicker;
 use crate::components::runtime::RuntimePanel;
 use crate::format::model_name;
 use crate::icons::{
-    IconCheck, IconCloud, IconComputer, IconDownload, IconPlay, IconPlug, IconRemake, IconStop,
+    IconCheck, IconCloud, IconComputer, IconDownload, IconPlay, IconPlug, IconRemake, IconServer, IconStop,
 };
 use crate::local::{store, stored};
 use crate::shared::chat::{detect_local, startup, Detected, ModelInfo};
@@ -41,7 +41,10 @@ use crate::tauri::{invoke, listen_scoped};
 /// Where a model comes from. One tab each, because the setup is different.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
+    /// The model the app runs itself.
     Local,
+    /// LM Studio or Ollama, running on this computer.
+    Server,
     Cloud,
     /// Agents' own CLIs: the MCP side, not the cloud one.
     Mcp,
@@ -51,6 +54,7 @@ impl Source {
     fn name(self) -> &'static str {
         match self {
             Source::Local => "local",
+            Source::Server => "server",
             Source::Cloud => "cloud",
             Source::Mcp => "mcp",
         }
@@ -59,6 +63,7 @@ impl Source {
     fn from_name(name: &str) -> Option<Self> {
         match name {
             "local" => Some(Source::Local),
+            "server" => Some(Source::Server),
             "cloud" => Some(Source::Cloud),
             "mcp" => Some(Source::Mcp),
             _ => None,
@@ -81,6 +86,8 @@ pub fn side_of(kind: &str) -> Source {
         Source::Mcp
     } else if is_remote(kind) {
         Source::Cloud
+    } else if matches!(kind, "lmstudio" | "ollama") {
+        Source::Server
     } else {
         Source::Local
     }
@@ -1633,13 +1640,12 @@ fn HfFile(repo: String, file: RemoteFile, on_pull: Callback<(String, RemoteFile)
 
 // ── the page ───────────────────────────────────────────────────────────────
 
-const SOURCES: [(Source, &str, &str); 2] = [
-    (
-        Source::Local,
-        "Local",
-        "Runs on this computer — the bundled model, LM Studio, Ollama",
-    ),
+/// In the order the grid takes them: the two halves of the first row, then the
+/// local server in its second row, under the cloud one.
+const SOURCES: [(Source, &str, &str); 3] = [
+    (Source::Local, "Local", "Runs on this computer — the bundled model"),
     (Source::Cloud, "Cloud API", "Runs on a provider's servers, with an API key"),
+    (Source::Server, "Local server", "LM Studio or Ollama, running on this computer"),
 ];
 
 /// The cloud provider a pasted key belongs to, from its prefix.
@@ -1853,13 +1859,13 @@ pub fn Models(#[prop(optional)] initial_source: Option<Source>) -> impl IntoView
             let _ = detecting.try_set(false);
         });
     };
-    // Autodetect: while the Local tab is open, LM Studio and Ollama are asked
+    // Autodetect: while the Local server tab is open, LM Studio and Ollama are asked
     // every few seconds whether they are there, so starting one — or loading a
     // model in it — shows up without pressing anything. Only a change runs the
     // full refresh, which is the part that may pick a model.
     let poll = StoredValue::new(None::<IntervalHandle>);
     Effect::new(move |_| {
-        let local = source.get() == Source::Local;
+        let local = source.get() == Source::Server;
         if let Some(handle) = poll.get_value() {
             handle.clear();
             poll.set_value(None);
@@ -1985,7 +1991,9 @@ pub fn Models(#[prop(optional)] initial_source: Option<Source>) -> impl IntoView
         if current.is_none() && nothing_shown && WAITING_SIDE.with(|w| w.get()) == Some(side) {
             return;
         }
-        let last = read_last(side);
+        // (One remembered under "local" may be a server's, from before the two
+        // were told apart.)
+        let last = read_last(side).filter(|l| side_of(&l.kind) == side);
         let server = last.as_ref().and_then(|l| {
             servers.with(|all| {
                 all.iter().find(|x| x.kind == l.kind && x.host == l.host).cloned()
@@ -2359,10 +2367,10 @@ pub fn Models(#[prop(optional)] initial_source: Option<Source>) -> impl IntoView
                                 }
                                 on:click=move |_| choose_source(side)
                             >
-                                {if side == Source::Local {
-                                    view! { <IconComputer /> }.into_any()
-                                } else {
-                                    view! { <IconCloud /> }.into_any()
+                                {match side {
+                                    Source::Cloud => view! { <IconCloud /> }.into_any(),
+                                    Source::Server => view! { <IconServer /> }.into_any(),
+                                    _ => view! { <IconComputer /> }.into_any(),
                                 }}
                                 <span class="source-tab-copy">
                                     <span class="source-tab-label">{label}</span>
@@ -2651,10 +2659,9 @@ pub fn Models(#[prop(optional)] initial_source: Option<Source>) -> impl IntoView
                     }}
                 </Show>
 
-                <Show when=move || looked.get() && source.get() == Source::Local>
-                    // LM Studio and Ollama together, under the switch: servers
-                    // found on this machine rather than models the app runs
-                    // itself.
+                <Show when=move || looked.get() && source.get() == Source::Server>
+                    // LM Studio and Ollama: servers found on this machine
+                    // rather than models the app runs itself.
                     <section class="local-servers">
                         <div class="local-servers-head">
                             <h3 class="section">"Local servers"</h3>
@@ -2699,7 +2706,9 @@ pub fn Models(#[prop(optional)] initial_source: Option<Source>) -> impl IntoView
                             on_refresh=refresh_cb
                         />
                     </section>
+                </Show>
 
+                <Show when=move || looked.get() && source.get() == Source::Local>
                     <section class="model-role">
                         // No heading: the only thing under it is a download
                         // button that appears when there is nothing downloaded,

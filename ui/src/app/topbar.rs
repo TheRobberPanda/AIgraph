@@ -510,7 +510,7 @@ pub(super) fn Ribbon(sh: Shell) -> impl IntoView {
                     match side_of(&p.kind) {
                         Source::Mcp => view! { <IconPlug /> }.into_any(),
                         Source::Cloud => view! { <IconCloud /> }.into_any(),
-                        Source::Local => view! { <IconComputer /> }.into_any(),
+                        Source::Local | Source::Server => view! { <IconComputer /> }.into_any(),
                     }
                 }}
             </button>

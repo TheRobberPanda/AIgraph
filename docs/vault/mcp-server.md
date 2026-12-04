@@ -40,8 +40,8 @@ Descriptions and argument schemas are in `tools()`. Effect classes below.
 | `list_conversations` | reads conversations | conversations only: a note's hidden source session is not one |
 | `get_conversation` | reads one conversation | by id; a note's source session can be read this way too (the ideas on the map cite it) |
 | `map` | reads the map | |
-| `add_note` | writes a conversation of the person's words | it becomes a note when the app next runs and waits to be mapped |
-| `import_conversation` | writes a conversation | filed the way an import is; it becomes a note and waits to be mapped |
+| `add_note` | writes a conversation of the person's words, and its note | the note is listed and waits to be mapped |
+| `import_conversation` | writes a conversation | filed the way an import is; it stays a conversation until the person presses Make note |
 | `use_as_model` | asks the app to switch model (`claude`, `codex`, `gemini`) | a request file; the app adopts it within about 2 s, whether or not the window was open |
 
 Rules the tools keep:

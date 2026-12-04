@@ -425,6 +425,10 @@ CREATE TABLE IF NOT EXISTS notes (
     -- noteless) instead, and the page stays out of the rail until the person
     -- asks for it or changes it. Everything else about it is an ordinary note.
     hidden            INTEGER NOT NULL DEFAULT 0,
+    -- 1 for a note the person keeps at the top of the list.
+    pinned            INTEGER NOT NULL DEFAULT 0,
+    -- The one word the person tagged the note with, empty for none.
+    tag               TEXT NOT NULL DEFAULT '',
     created_at        TEXT NOT NULL,
     updated_at        TEXT NOT NULL
 );
@@ -1124,6 +1128,12 @@ pub fn migrate(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
     // Pages that are not listed. Every note there already is stays listed.
     if !note_cols.is_empty() && !note_cols.iter().any(|c| c == "hidden") {
         conn.execute_batch("ALTER TABLE notes ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    if !note_cols.is_empty() && !note_cols.iter().any(|c| c == "pinned") {
+        conn.execute_batch("ALTER TABLE notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    if !note_cols.is_empty() && !note_cols.iter().any(|c| c == "tag") {
+        conn.execute_batch("ALTER TABLE notes ADD COLUMN tag TEXT NOT NULL DEFAULT '';")?;
     }
 
     // Every folder merge, kept for good, so one can be taken apart again

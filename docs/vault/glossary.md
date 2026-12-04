@@ -86,10 +86,13 @@ words, the UI word is what the person sees and the code word is in parentheses.
   (`source_session_id`), kept in step with it.
 - **Home note** — the note open in the editor when a conversation's first message was sent; the conversation is
   filed under it (`session_notes`) and can be dragged to another or to none. See [[note-conversations]].
-- **Hidden page** — the note of a conversation filed without Make note (`notes.hidden`): it exists, but the rail's
-  list does not give it a row (a find still does). Editing it, or **Make note** on its conversation's row, lists it;
-  renaming does not.
-- **Noteless conversations** — the ones filed under no note; a folding section under the notes in the rail.
+- **Hidden page** — a note that an earlier build made of a conversation filed without Make note (`notes.hidden`): it
+  exists, but the rail's list does not give it a row (a find still does). Editing it, or **Make note** on its
+  conversation's row, lists it; renaming does not. Nothing makes a new one: such a conversation now has no page.
+- **Noteless conversations** — the ones filed under no note; a folding section at the top of the rail, above the
+  notes.
+- **Saved-work reminder** — what is said after a sudden closure, with **Resume** to put the windows back and write
+  the last words out again ([[session-and-journal]]).
 - **Probe / reading** — what the model says a few notes seem to be about: a thesis, a conclusion and
   questions (`note_probe`, `notes/reading.rs`). Shown, not stored. No screen calls it any more: the "What is
   all this about?" panel was removed; the backend command and module stay.

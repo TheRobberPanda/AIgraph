@@ -62,6 +62,10 @@ pub struct NoteSummary {
     /// it out and shows the conversation instead (see `notes.hidden` in the
     /// schema).
     pub hidden: bool,
+    /// Kept at the top of the list.
+    pub pinned: bool,
+    /// The one word it is tagged with, empty for none.
+    pub tag: String,
 }
 
 /// What a paragraph said before the model rewrote it (see `note_versions` in
@@ -127,7 +131,7 @@ const GET_NOTE: &str = "SELECT id, folder_id, title, body, source_session_id, qu
                         FROM notes WHERE id = ?1";
 
 const SUMMARY_COLUMNS: &str = "id, folder_id, title, body, source_session_id, quality, archived,
-                               updated_at, quality_why, hidden";
+                               updated_at, quality_why, hidden, pinned, tag";
 
 fn note_from_row(r: &Row) -> rusqlite::Result<Note> {
     Ok(Note {
@@ -174,6 +178,8 @@ fn summary_from_row(r: &Row, mapped: &MapIndex) -> rusqlite::Result<NoteSummary>
         updated_at: r.get(7)?,
         map_state,
         hidden: r.get::<_, i64>(9)? != 0,
+        pinned: r.get::<_, i64>(10)? != 0,
+        tag: r.get(11)?,
     })
 }
 
@@ -789,6 +795,31 @@ impl Store {
         Ok(())
     }
 
+    /// Keep a note at the top of the list, or let it back to its place. Not an
+    /// edit, so it does not move the note's date.
+    pub fn set_note_pinned(&mut self, id: i64, pinned: bool) -> Result<()> {
+        let found = self
+            .conn
+            .execute("UPDATE notes SET pinned = ?2 WHERE id = ?1", params![id, pinned as i64])?;
+        if found == 0 {
+            return Err(missing(id));
+        }
+        Ok(())
+    }
+
+    /// Tag a note, or take its tag off with an empty string. A tag is one
+    /// lowercase word, the first of whatever was given. Not an edit either.
+    pub fn set_note_tag(&mut self, id: i64, tag: &str) -> Result<()> {
+        let word: String =
+            tag.split_whitespace().next().unwrap_or("").to_lowercase().chars().take(40).collect();
+        let found =
+            self.conn.execute("UPDATE notes SET tag = ?2 WHERE id = ?1", params![id, word])?;
+        if found == 0 {
+            return Err(missing(id));
+        }
+        Ok(())
+    }
+
     /// Move a note to the bin, whole, to be restored from there.
     ///
     /// Only for a page with no conversation behind it. A note that is the other
@@ -955,7 +986,9 @@ impl Store {
     }
 
     /// Give every finished conversation that has none a note of its own, and say
-    /// how many were made.
+    /// how many were made. Nothing in the app does this any more (a
+    /// conversation gets a page when it is asked for, see
+    /// [`Store::file_session_page`]); the tests use it to make pages in bulk.
     ///
     /// A conversation is finished once it is in `sessions` with an `ended_at`:
     /// `archive_session` and `extend_session` are the only writers and both set
@@ -967,14 +1000,13 @@ impl Store {
     /// and the transcript it came from is not altered by any of this: evidence
     /// offsets point into it. `source_session_id` and its unique index are what
     /// make a second run a no-op, including when two overlap.
+    #[cfg(test)]
     pub fn sync_session_notes(&mut self, notes_dir: Option<&Path>) -> Result<usize> {
         self.make_pages(None, false, notes_dir)
     }
 
     /// Make the page of a conversation as it is filed, and say which note it is.
     ///
-    /// Filing decides whether the page is listed, so it cannot be left to a
-    /// later [`Store::sync_session_notes`], which lists everything it makes.
     /// With `listed` false the page is hidden, but only if this call is what
     /// makes it: a conversation continued and filed again keeps the page it has
     /// as it was. With `listed` true the page is listed even if it was hidden

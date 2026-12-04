@@ -17,7 +17,7 @@ Rust breaks the look silently ([[invariants]] #17).
 | `src/styles/review.css` | Review, `rv-` prefix | |
 | `src/styles/workbench.css` | The layout Make (the Outputs place's composer) uses, `wb-` prefix | It was shared with Ask until Ask became a mode of the chat |
 | `src/styles/make.css` | Make and the Outputs shelf: `mk2-` prefix, and `shelf-*` (the shelf of books: `shelf`, `shelf-book`, `shelf-book-new`, `shelf-cover`, `shelf-spine`, `shelf-plus`, `shelf-caption`, `shelf-name`, `shelf-meta`, `shelf-rename`, `shelf-page`) plus `make-back`. Not `book-*`: the book writer owns those | |
-| `src/styles/chat-modes.css` | The chat's box: `mode-pick`, `mode-btn`, `mode-caret`, `mode-menu`, `mode-item*` (the mode pill and its small menu: names only, descriptions on the hover), `other-convs*` (the bar under the box), `nt-chat-chip-auto` (the "open note" label), and the `.composer[data-mode]` accent (Edit only; Ask looks like Chat) | Imported by `src/main.ts` after `conv-rail.css`. Markup: `components/mode_menu.rs`, `other_convs.rs`, `app/chat.rs`. The Ask card's `ask-card*` rules were deleted with it |
+| `src/styles/chat-modes.css` | The chat's box: `mode-pick`, `mode-btn`, `mode-caret`, `mode-menu`, `mode-item*` (the mode pill and its small menu: names only, descriptions on the hover), `ws-head`, `ws-head-name` (a side panel's head: name, then for the chat its history, then Expand), `chat-bar`, `chat-bar-name` (the same head where the chat has the middle), `chat-hist*` (the Conversations button and its menu), `nt-chat-chip-auto` (the "open note" label), and the `.composer[data-mode]` accent (Edit only; Ask looks like Chat) | Imported by `src/main.ts` after `conv-rail.css`. Markup: `components/mode_menu.rs`, `chat_history.rs`, `app/chat.rs`, `app/places.rs`, `app.rs`. The Ask card's `ask-card*` rules were deleted with it |
 | `src/styles/hierarchy.css` | The idea hierarchy: the Ideas tab's Hierarchy view, the windows that make a main idea, a main idea's file, the map's Separate mode | `hy-` prefix. Imported by `src/main.ts` after `notes.css`; see the table below |
 | `src/styles/notes.css` | The notebook (home screen): the editor, the list's notes marks, the windows the model's help opens | `nt-` prefix. Imported by `src/main.ts` after `styles.css`, so it can override a `rail-` rule; not listed in `AGENTS.md` ([[drift-log]]) |
 
@@ -81,15 +81,25 @@ Imported by `src/main.ts` after `notes.css`.
 |---|---|
 | `rail-child` (`.end`, `.last`), `has-kids` (on a note's `.rail-item`), `rail-conv-row` | A conversation's own row under its note in the Notes list: indented, one line, shorter than a note's row (the windowed list measures each kind of line apart). `.has-kids` and `.rail-child` draw no rule; the rule goes under the `.end` row. Removed with the old three-line list: `rail-convs`, `rail-conv`, `rail-conv-title`, `rail-conv-n`, `rail-conv-more` |
 | `rail-more` (with `rail-child`), `rail-more-btn` | The quiet "more" / "less" line under a note's first conversations |
-| `rail-loose` | The row holding the head of the noteless conversations |
+| `rail-loose` (`.shut`) | The row holding the head of the noteless conversations, at the top of the list; `.shut` while folded, when it draws the rule under itself |
 | `rail-drop` | On every row of the group a dragged conversation would land on |
 | `rail-drag` | The dragged conversation's name at the pointer, portalled to `body`; while it exists `body:has(.rail-drag)` stops text selection and shows the grabbing cursor |
-| `conv-mini`, `conv-mini-chip` (`.open`, `.live`) | The chat's rail down its left edge: a column of round chips, the lit one is the conversation being had |
+| `nt-row-pin`, `nt-tag` (`.on`), `rail-tags` (in `notes.css`) | A pinned note's mark; the tag chip in a row's subtext; the row of eight chips the menu's Tag opens (`.on` is the note's) |
 | `nt-doc.from-chat` (in `notes.css`) | Set by `notes.rs` on a page made of a conversation. It no longer changes a colour: `.ai` is `--gold` on every page |
 
 ## Class names the Notes list's head and menus own (`styles.css`)
 
 Markup: `ui/src/components/notes_list.rs`, `lists.rs`, `definitions.rs`.
+
+**Switched from the root:** `<html data-markers="off">` (setting `show_markers`) hides `nt-row-chat`, `nt-chat-mark`,
+`rail-map`, `nt-map-line`, `reread-note` and `recent-note` (`notes.css`).
+
+**After a sudden closure:** `src/styles/resume.css` holds `::highlight(resume-hidden)` (words the replay has not
+written yet) and `resume-arrow` (where the writing ended, gone after a few seconds); `crash-notice-never` is the
+reminder's tick box (`styles.css`). Markup: `components/resume.rs`, `crash_notice.rs`.
+
+**The Models tab:** `source-tab.source-server` is the local-server button, alone in the grid's second column, under
+the cloud one.
 
 | Classes | What they style |
 |---|---|

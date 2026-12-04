@@ -107,7 +107,10 @@ Outputs and notes:
   words are never titled twice; null until then), `archived`, `hidden` (`NOT NULL DEFAULT 0`, added by migration:
   1 for the page of a conversation filed without Make note, which the rail's list leaves out; set only by the filing
   that creates the page (`file_session_page`), cleared by `save_note` when something changed and by
-  `show_conversation_page`; `rename_note` leaves it alone). A note with no title, no words, no
+  `show_conversation_page`; `rename_note` leaves it alone; only pages from earlier builds are still hidden),
+  `pinned` (`NOT NULL DEFAULT 0`, added by migration: listed above the others), `tag` (`NOT NULL DEFAULT ''`,
+  added by migration: one lower-case word, empty is none; `set_note_pinned`, `set_note_tag`, neither moves
+  `updated_at`'s meaning for the words). A note with no title, no words, no
   conversation, versions or comments is deleted for good at exit and start-up (`purge_empty_notes`). See
   [[notes-subsystem]] "Empty notes" and "Automatic titles".
 - `session_notes`: `session_id`, `note_id` (primary key both, both `ON DELETE CASCADE`): which note a
@@ -248,7 +251,7 @@ always resolve. `Kinds` (`Chats` / `Notes` / `All`) is how a listing says which 
 | `archived_sessions` (Archive place) | **hidden**: conversations only; a set-aside note is in the Notes list |
 | `pending_extraction(_in)`, `queue_reread*`, `stalled`, `diagnostics.sessions_pending`, `drain_pending_in` | **notes only**: a conversation is never queued, read automatically or counted as waiting |
 | `reextract_session` on a conversation | refused with a plain sentence (the note is what is mapped) |
-| `sync_session_notes`, `file_session_page` | **hidden**: never makes a note of a source session |
+| `file_session_page` (and the test-only `sync_session_notes`) | **hidden**: never makes a note of a source session |
 | `folder_turns` (Make and Ask packing) | **hidden**: the note's words are the record, and a conversation's note would repeat its turns |
 | `has_transcript` (import duplicate check) | **hidden** |
 | `folders().session_count` (conversations per folder) | **hidden** |

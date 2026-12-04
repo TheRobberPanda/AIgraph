@@ -1,5 +1,4 @@
-//! The open note as the context of the chat's Ask mode, and the other
-//! conversations about the notes the chat is about.
+//! The open note as the context of the chat's Ask mode.
 //!
 //! The owner decided the chat should use the note being written only when the
 //! person is asking about it: Ask mode attaches it, Chat gives the model nothing
@@ -23,8 +22,6 @@
 //! * A note the person attached by hand is never taken off by this logic.
 //! * Taking the auto note off (the chip's cross, or replacing the set by hand)
 //!   keeps it off until a *different* note opens, or the person picks Ask again.
-
-use crate::shared::note_convs::{for_chat, NoteConversation};
 
 /// Most notes the backend lets the chat hold (`MAX_CHAT_NOTES`).
 pub const MAX_ATTACHED: usize = 12;
@@ -115,24 +112,6 @@ pub fn auto_first<T>(mut items: Vec<T>, id: impl Fn(&T) -> i64, auto: Option<i64
         items.insert(0, item);
     }
     items
-}
-
-/// The other conversations had about the notes this chat is about, newest
-/// first, with the one being had left out. `attached` is what the chat is
-/// grounded in; `current` the filed conversation picked back up, if any.
-pub fn other_conversations(
-    all: &[NoteConversation],
-    attached: &[i64],
-    current: Option<i64>,
-) -> Vec<NoteConversation> {
-    let mut out: Vec<NoteConversation> = for_chat(all, attached, current)
-        .into_iter()
-        .filter(|c| Some(c.session_id) != current)
-        .collect();
-    // Started-at is an ISO timestamp, so the text sorts as time does; the id
-    // settles two that began in the same instant.
-    out.sort_by(|a, b| b.started_at.cmp(&a.started_at).then(b.session_id.cmp(&a.session_id)));
-    out
 }
 
 #[cfg(test)]
@@ -265,35 +244,5 @@ mod tests {
         assert_eq!(shown, vec![3, 1, 2]);
         assert_eq!(auto_first(vec![1, 2, 3], |n| *n, None), vec![1, 2, 3]);
         assert_eq!(auto_first(vec![1, 2, 3], |n| *n, Some(9)), vec![1, 2, 3]);
-    }
-
-    /// Built the way the backend sends it, so the test does not care which
-    /// fields the struct has grown.
-    fn conv(note: i64, session: i64, started: &str) -> NoteConversation {
-        serde_json::from_value(serde_json::json!({
-            "note_id": note,
-            "session_id": session,
-            "title": format!("talk {session}"),
-            "turns": 2,
-            "started_at": started,
-            "modes": ["chat"],
-        }))
-        .unwrap()
-    }
-
-    #[test]
-    fn the_other_conversations_come_newest_first_without_the_one_being_had() {
-        let all = [
-            conv(1, 10, "2026-11-01T10:00:00Z"),
-            conv(1, 11, "2026-11-03T10:00:00Z"),
-            conv(1, 12, "2026-11-02T10:00:00Z"),
-            conv(2, 13, "2026-11-04T10:00:00Z"),
-        ];
-        let ids = |list: Vec<NoteConversation>| list.iter().map(|c| c.session_id).collect::<Vec<_>>();
-        assert_eq!(ids(other_conversations(&all, &[1], None)), vec![11, 12, 10]);
-        // Picked back up: it is not "other", and its note's siblings are.
-        assert_eq!(ids(other_conversations(&all, &[], Some(12))), vec![11, 10]);
-        // Nothing attached, nothing picked up: nothing to list.
-        assert!(other_conversations(&all, &[], None).is_empty());
     }
 }

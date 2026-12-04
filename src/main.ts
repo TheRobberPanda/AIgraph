@@ -13,6 +13,8 @@ import "./styles/conv-rail.css";
 import "./styles/chat-modes.css";
 // The idea hierarchy: main ideas, and what sparked them.
 import "./styles/hierarchy.css";
+// Picking up after a sudden closure.
+import "./styles/resume.css";
 
 // While the window is in the background, decorative loops stop: nobody is
 // looking, and the webview repaints for each frame.

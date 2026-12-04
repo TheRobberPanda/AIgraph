@@ -289,7 +289,11 @@ fn call(store: &mut Store, dir: &Path, name: &str, args: &Value) -> Result<Value
             let sid = store
                 .archive_session(&rendered, &source("note"), chrono::Utc::now(), Some(md_dir))
                 .map_err(s)?;
-            json!({ "conversation_id": sid, "status": "filed in AIgraph; it becomes a note and waits to be mapped" })
+            // Added as a note, so it is one.
+            store
+                .file_session_page(sid, true, Some(&crate::notes::mirror_dir(md_dir)))
+                .map_err(s)?;
+            json!({ "conversation_id": sid, "status": "added to AIgraph's notes; it waits to be mapped" })
         }
         "import_conversation" => {
             let parsed = crate::session::import::parse(args["transcript"].as_str().unwrap_or(""));
@@ -302,7 +306,7 @@ fn call(store: &mut Store, dir: &Path, name: &str, args: &Value) -> Result<Value
             let sid = store
                 .archive_session(&rendered, &source("imported"), chrono::Utc::now(), Some(md_dir))
                 .map_err(s)?;
-            json!({ "conversation_id": sid, "turns": parsed.turns.len(), "status": "filed in AIgraph; it becomes a note and waits to be mapped" })
+            json!({ "conversation_id": sid, "turns": parsed.turns.len(), "status": "filed in AIgraph with its conversations; the person can make a note of it" })
         }
         "use_as_model" => {
             let kind = match args["agent"].as_str().unwrap_or("") {

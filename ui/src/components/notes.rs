@@ -50,6 +50,7 @@
 mod changes;
 mod comments;
 mod context;
+mod decisions;
 mod editor_menu;
 mod history;
 mod selbar;
@@ -66,6 +67,7 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Element, Node};
 
+use crate::components::resume;
 use crate::icons::{IconCheck, IconChats, IconClose, IconPlus};
 use crate::local::{on_cleanup, listen_dom, sleep};
 use crate::on_bus;
@@ -359,6 +361,8 @@ struct Ed {
     /// Bumped by every edit, so that the minute's wait before the note is named
     /// (`schedule_title`) knows whether anything happened since it began.
     title_turn: StoredValue<u32>,
+    /// What was accepted and denied, for Ctrl+Z and Ctrl+Y.
+    decisions: StoredValue<decisions::Decisions>,
 }
 
 impl Ed {
@@ -686,6 +690,7 @@ fn Editor(
         edits: RwSignal::new(Vec::new()),
         before: RwSignal::new(HashSet::new()),
         originals: StoredValue::new(HashMap::new()),
+        decisions: StoredValue::new(Default::default()),
         title_turn: StoredValue::new(0),
     };
     let doc = ed.doc;
@@ -814,6 +819,23 @@ fn Editor(
             leptos::task::spawn_local(async move {
                 let _ = save(id, &title, &body).await;
             });
+        }
+    });
+
+    // Ctrl+Z and Ctrl+Y for what was accepted or denied. Anywhere in the editor
+    // or with nothing focused, but not in a text box, which has an undo of its
+    // own; and only when there is a decision to move.
+    listen_dom(&document(), "keydown", None, move |e| {
+        let Some(key) = e.dyn_ref::<web_sys::KeyboardEvent>() else { return };
+        let command = key.ctrl_key() || key.meta_key();
+        let Some(way) = decisions::asked(&key.key(), command, key.shift_key(), key.alt_key()) else {
+            return;
+        };
+        if ed.busy.get_untracked() || !meant_for_page(ed, e.target()) {
+            return;
+        }
+        if decisions::travel(ed, way) {
+            key.prevent_default();
         }
     });
 
@@ -1184,7 +1206,12 @@ fn Editor(
                     ed.hover_y.set_value(None);
                     ed.reposition();
                 }
-                on:scroll=move |_| {
+                on:scroll=move |e: ev::Event| {
+                    if let Some(el) = e.target().and_then(|t| t.dyn_into::<Element>().ok()) {
+                        if ed.ready.get_untracked() {
+                            resume::keep_scroll(ed.id, f64::from(el.scroll_top()));
+                        }
+                    }
                     // A menu fixed to the window would be left behind by the
                     // text it belongs to.
                     if menu.with_untracked(Option::is_some) && !ed.busy.get_untracked() {
@@ -1214,6 +1241,7 @@ fn Editor(
                             c
                         }
                         node_ref=doc
+                        data-note=id
                         contenteditable=move || if ed.ready.get() { "true" } else { "false" }
                         spellcheck="true"
                         role="textbox"
@@ -1222,7 +1250,8 @@ fn Editor(
                         data-placeholder=move || t("notes_placeholder")
                         on:input=move |e: ev::Event| {
                             let Some(el) = ed.doc_el() else { return };
-                            if let Some(typed) = e.dyn_ref::<web_sys::InputEvent>() {
+                            let typed = e.dyn_ref::<web_sys::InputEvent>();
+                            if let Some(typed) = typed {
                                 claim_typing(typed, &el);
                             }
                             keep_blocks(&el);
@@ -1232,6 +1261,10 @@ fn Editor(
                                 close_change.run(());
                             }
                             ed.touch();
+                            // After `touch`, which gives every paragraph an id.
+                            if let Some(typed) = typed {
+                                resume::typed_into(ed.id, &el, typed);
+                            }
                             ed.reposition();
                             comments::relayout(ed);
                         }
@@ -1340,6 +1373,19 @@ fn insert_pasted(ed: Ed, text: &str) {
         command("insertHTML", Some(&html));
         ed.touch();
     }
+}
+
+/// Whether a key pressed on `target` is the page's: on the editor outside its
+/// text boxes, or on nothing at all.
+fn meant_for_page(ed: Ed, target: Option<web_sys::EventTarget>) -> bool {
+    let Some(el) = target.and_then(|t| t.dyn_into::<Element>().ok()) else { return false };
+    if matches!(el.tag_name().as_str(), "INPUT" | "TEXTAREA" | "SELECT") {
+        return false;
+    }
+    el.tag_name() == "BODY"
+        || ed.doc_el().is_some_and(|doc| {
+            doc.closest(".nt-editor").ok().flatten().is_some_and(|editor| editor.contains(Some(&el)))
+        })
 }
 
 /// A toolbar button must not take the selection or the focus from the page.
@@ -1711,7 +1757,8 @@ fn waiting(doc: &Element) -> usize {
 /// changes. Keeps no version of anything and removes none: the originals stay
 /// where they are kept.
 fn merge_changes(ed: Ed) {
-    let n = changes::accept_all(ed);
+    let mut n = 0;
+    decisions::decide(ed, || n = changes::accept_all(ed));
     if n == 0 {
         return;
     }
@@ -2113,14 +2160,18 @@ fn ChangeMenu(
     let span = move || at.with_value(|h| (*h.span).clone());
 
     let accept = move |_| {
-        accept_change(&span());
-        ed.touch();
+        decisions::decide(ed, || {
+            accept_change(&span());
+            ed.touch();
+        });
         ed.reposition();
         on_close.run(());
     };
     let revert = move |_| {
-        revert_change(&span());
-        ed.touch();
+        decisions::decide(ed, || {
+            revert_change(&span());
+            ed.touch();
+        });
         ed.reposition();
         on_close.run(());
     };

@@ -114,6 +114,9 @@ pub struct Settings {
     /// The model's words keep a dimmed tint of the accent after they are
     /// accepted. Off. Only the drawing: the backend keeps the mark either way.
     pub ai_tint_kept: bool,
+    /// The markers beside a note (made from a conversation, how much is on the
+    /// map) are drawn. On.
+    pub show_markers: bool,
     /// The one-click instructions on the Outputs place's Create new page, yours to edit.
     pub presets: Vec<Preset>,
     /// Which OpenRouter provider each model goes through, by model id.
@@ -388,6 +391,17 @@ pub fn apply_ai_tint(on: bool) {
         let _ = root.set_attribute("data-ai-tint", "");
     } else {
         let _ = root.remove_attribute("data-ai-tint");
+    }
+}
+
+/// Say on the document when the markers beside notes are switched off; the
+/// stylesheet hides them.
+pub fn apply_markers(show: bool) {
+    let root = root();
+    if show {
+        let _ = root.remove_attribute("data-markers");
+    } else {
+        let _ = root.set_attribute("data-markers", "off");
     }
 }
 

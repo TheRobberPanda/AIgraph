@@ -1,6 +1,5 @@
 /* The conversations had about a note: rows of their own under it in the Notes
-   list (.rail-child), and a small rail down the edge of the chat (.conv-mini).
-   Drawn by ui/src/components/notes_list.rs and conv_rail.rs. */
+   list (.rail-child). Drawn by ui/src/components/notes_list.rs. */
 
 /* ---- Under a note in the Notes list ---- */
 
@@ -42,6 +41,8 @@
 /* The head of the noteless conversations. A row of the same list, so that one
    can be dropped on it; the heading fills it. */
 .rail-item.rail-loose { padding: 0; border-bottom: none; }
+/* Shut, it heads the list on its own and is ruled off from the notes. */
+.rail-item.rail-loose.shut:not(.last) { border-bottom: 1px solid var(--line); }
 
 /* Dragging a conversation: the rows it would land on, and its name at the
    pointer. */
@@ -66,44 +67,3 @@
 .rail-drag svg { flex: none; width: 0.8rem; height: 0.8rem; }
 body:has(.rail-drag) { user-select: none; cursor: grabbing; }
 body:has(.rail-drag) .rail-scroll button { cursor: grabbing; }
-
-/* ---- Down the edge of the chat ---- */
-
-.conv-mini {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.3rem;
-  width: 2.1rem;
-  padding: 0.6rem 0.25rem;
-  overflow-y: auto;
-  border-right: 1px solid var(--line);
-}
-.conv-mini-chip {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 1.5rem;
-  height: 1.5rem;
-  padding: 0 0.25rem;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--muted);
-  font-family: var(--mono);
-  font-size: 0.6rem;
-  line-height: 1;
-  cursor: pointer;
-}
-.conv-mini-chip:hover:not(:disabled),
-.conv-mini-chip:focus-visible { color: var(--accent); border-color: var(--accent); }
-.conv-mini-chip:disabled { cursor: progress; opacity: 0.6; }
-/* The conversation being had, on the accent as in the big rail. */
-.conv-mini-chip.open {
-  color: var(--accent);
-  border-color: var(--accent);
-  box-shadow: inset 0 0 0 1px var(--accent);
-  cursor: default;
-}
-.conv-mini-chip.live { font-size: 0.9rem; }

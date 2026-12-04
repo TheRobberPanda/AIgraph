@@ -973,7 +973,6 @@ input, textarea {
 
 /* The folder's past, beside the conversation being had now. Read one whole,
    or pick one back up where it left off. */
-/* Shared with .rail-handle.open, which has to sit exactly on the rail's edge. */
 :root { --rail-w: 17.05rem; }
 .rail {
   flex: none;
@@ -2332,17 +2331,16 @@ button { font-family: inherit; }
 .modal.crash-notice { min-width: 0; width: min(28rem, 88vw); }
 .modal.crash-notice .crash-notice-title { margin: 0 0 0.7rem; font-size: 1rem; font-weight: 600; }
 .modal.crash-notice p { margin: 0 0 0.6rem; color: var(--fg); font-size: 0.88rem; }
-.modal.crash-notice .crash-notice-path {
-  margin: 0 0 0.7rem;
-  padding: 0.45rem 0.6rem;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  font-family: var(--mono);
-  font-size: 0.78rem;
-  word-break: break-all;
-  user-select: text;
+.modal.crash-notice .crash-notice-never {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin: 0 0 0.9rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+  cursor: pointer;
 }
+.modal.crash-notice .crash-notice-never input { accent-color: var(--accent); }
 .modal.crash-notice .modal-actions { justify-content: space-between; }
 
 /* An in-app tooltip, replacing the browser's own — which renders as an
@@ -5008,31 +5006,6 @@ blockquote {
 }
 
 
-/* The rail's handle: on the edge it opens from, pointing the way it moves.
-   Above the rail so it stays reachable once the panel is out, and it is the
-   only thing in the app anchored to a screen edge — which is the point, since
-   what it does is about that edge and not about the page. */
-.rail-handle {
-  position: absolute;
-  right: 0;
-  top: 50%;
-  transform: translateY(-50%);
-  z-index: 30;
-  display: flex; align-items: center; justify-content: center;
-  width: 1.15rem; height: 3.4rem;
-  padding: 0;
-  border: 1px solid var(--line); border-right: none;
-  border-radius: 7px 0 0 7px;
-  background: var(--surface);
-  color: var(--muted);
-  cursor: pointer;
-}
-.rail-handle:hover { color: var(--fg); border-color: var(--accent); }
-/* Pointing left to bring the panel out, right to send it back. */
-.rail-handle svg { transform: rotate(90deg); }
-.rail-handle.open { right: var(--rail-w); }
-.rail-handle.open svg { transform: rotate(-90deg); }
-
 /* A folder's own language, on its row in the picker. Narrow: it is a
    qualifier on the folder, not a field of its own. */
 .folder-language {
@@ -5857,6 +5830,8 @@ textarea.field.book-ch-plan { margin-top: 0.35rem; font-size: 0.8rem; color: var
   transition: background 0.15s, border-color 0.15s, color 0.15s;
 }
 .source-tab.source-cloud { --side: var(--gold); }
+/* The second row's one button, under the cloud one. */
+.source-tab.source-server { grid-column: 2; }
 .source-tab svg { flex: none; width: 22px; height: 22px; color: var(--side); opacity: 0.7; }
 .source-tab:hover { color: var(--fg); border-color: color-mix(in srgb, var(--side) 55%, var(--line)); }
 .source-tab.on {

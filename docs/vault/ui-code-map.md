@@ -32,9 +32,11 @@ Read the module's `//!` comment for why it is the way it is. Find a symbol with 
   `Shell::mode`) decides what Send and Enter (`submit`) do: Chat and Ask say the draft (`Shell::send`; Ask only with
   a note open, and records the mode), Edit goes to `send_edit`, which asks `components::notes::instruct_note` to
   change the open note; see [[notes-subsystem]] "Modes". The conversation's head (`live_head`, `resumed_head`)
-  carries New and Make note as icons (`head_actions`). `ChatPane` also draws the "Other conversations" bar
-  (`OtherConversations`) below the composer.
+  carries New and Make note as icons (`head_actions`). Past conversations are reached from the chat's own head,
+  not from inside the pane (`places::chat_history`).
 - `app/overlays.rs` — everything that opens over the window.
+- `app/resume.rs` — the shell's half of Resume: `keep_window` records which places are open as they change,
+  `pick_up` puts them back, picks the last conversation up and has the last words written out again.
 - `app/places.rs` — the places (`Place`: Notes, NoteList, Chat, Outputs, Map, Ideas, Definitions, Archive, Trash)
   and what each draws (the Map is `MapPlace`: the Map ideas strip, `MapStrip`, above the map); `note_list` wires the Notes
   list to the shell; `note_callback` turns `show_note` into the callback the components take.
@@ -62,12 +64,16 @@ Conversation and reading:
   `rail.sortRules`, unknown or removed rules ignored on load), the archive toggle, the filter-by-name box; one flat
   list (no Recently opened, Notes (n) or Likely repeated sections), and a deleted row waits 8 s behind a bar that
   drains (`DeletedNotice`, `.rail-deleted-bar`). One row menu for every note (`menu_items`, unfolds under the row as
-  `RailMenu`: Rename first, Open the transcript (greyed, with a reason, for a note with no conversation), Set aside
-  (hint "Archive"), Move to folder, Delete, repeat actions). The conversations filed under a note are child rows under
+  `RailMenu`: Rename first, Pin / Unpin and Tag (`TagPicker`, the eight built-in names, one a note), Open the
+  transcript (greyed, with a reason, for a note with no conversation), Make note (a conversation row with no page),
+  Set aside (hint "Archive"), Move to folder, Delete, repeat actions). Pinned notes lead the notes
+  (`pinned_first`); a pinned row wears `nt-row-pin`, a tagged one `nt-tag` in its subtext. The conversations filed under a note are child rows under
   it (`Line::Conv`, `conv_row`, `conv_menu_items`), its newest `rail_convs_per_note` with a more/less line
-  (`Line::More`, `more_row`); below the notes, the folding "Noteless conversations" (`Line::Loose`, `loose_row`,
+  (`Line::More`, `more_row`); **above the notes**, the folding "Noteless conversations" (`Line::Loose`, `loose_row`,
   `rail.looseOpen`). `notes_list/drag.rs` (`Drag`, `DragLayer`) drags a conversation's row to another note or out, by
-  pointer events. A conversation's hidden page is not a row (`listed_rows`) except while the find box holds a query.
+  pointer events. A conversation with no listed page is not a row of its own (`listed_rows`) except while the find box
+  holds a query and it is filed under a note. Clicking a conversation picks it up in the chat and leaves the
+  editor's page alone.
   See [[note-conversations]]. No category, rating, reading-state or
   "what is all this about?" UI is here any more, and the Read button is gone from the head (it is Map ideas, in the
   Map place). Was `conversations_rail.rs`, itself `ConversationsRail.tsx`. Each note row shows two lines of its note under
@@ -97,9 +103,11 @@ Conversation and reading:
   `EditClaimSheet`, and `attach` / `detach`.
 - `fork_map.rs`, `fork_minimap.rs` — the forks of a conversation.
 - `conv_rail.rs` — the conversations filed under notes: `use_conversations` / `use_conversations_by_note` keep the list
-  current (the Notes list draws them as child rows itself) and `ConvMiniRail` is the chat's small rail, first child
-  of `.think`. Logic and tests in `shared/note_convs.rs` (`by_note`, `noteless`, `for_chat`, `behind_more`, and
-  the `file_conversation` / `show_conversation_page` wrappers). See [[note-conversations]].
+  current (the Notes list draws them as child rows itself). Logic and tests in `shared/note_convs.rs` (`by_note`,
+  `noteless`, `behind_more`, and the `file_conversation` / `show_conversation_page` wrappers). See
+  [[note-conversations]].
+- `chat_history.rs` — `ChatHistory`: the "Conversations" button in the chat's head and its menu, a find box over
+  the folder's conversations, newest first; a row picks one up.
 - `graph.rs` — the map: canvas-2D force graph, hand-rolled simulation (no d3, no WebGL). Main ideas (kind `main`)
   and `holds` edges are drawn and laid out here; "Separate" mode picks ideas to gather (see [[ui-architecture]]).
 - `session_menu.rs` — the actions a conversation has, wherever it is right-clicked.
@@ -120,8 +128,6 @@ Making and asking:
 - `mode_menu.rs` — `ModeMenu`: the composer's mode pill and the small menu it opens above itself (Chat, Ask, Edit;
   number keys 1 to 3, Up/Down + Enter, Esc through the layer stack, an outside press). The keys are taken in the capture phase.
   (`ask_card.rs`, Ask mode's answer card, was deleted with Ask mode.)
-- `other_convs.rs` — `OtherConversations`: the bar under the box, "Other conversations (N)", with an upward menu of
-  `chat_context::other_conversations`; a row picks the conversation back up.
 - `books.rs` — the Outputs place: `Outputs` (the three rooms: the shelf, the composer `Make`, one output's page
   `OutputFile`, with Back to the shelf; right-click a book for Rename, Re-try, Archive, Delete) and `BookShelf` (the
   grid of books, "Create new" first).
@@ -138,6 +144,8 @@ Making and asking:
   read with the note and again on every `notes:changed`).
   Its submodules are in `ui/src/components/notes/` (they see `Ed`, the editor's shared handles, which is private
   to `notes.rs`):
+  - `notes/decisions.rs` — `Decisions`: undo and redo (Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z) for accept and deny, the page
+    and its originals before and after each. `decide` wraps every such call.
   - `notes/changes.rs` — `ChangeLayer`: per paragraph with the model's ink, accept and deny in the left margin and a
     before/after flip under it (`EditSpot`, `Ed::edits`, `Ed::before`); `accept_edit`, `deny_edit`, `accept_all`,
     `flip_all`; the ink's colour and diff pieces as html (`page_hue`, `pieces_html`); the removed-word markers
@@ -174,7 +182,9 @@ Making and asking:
 - `preset_preview.rs` — the wording before it is sent.
 
 Model, voice and runtime:
-- `models.rs` — where the model comes from: this computer, a cloud API, or an agent's CLI. Was `Models.tsx`.
+- `models.rs` — where the model comes from: this computer (`Source::Local`, the bundled model), a cloud API, a
+  local server (`Source::Server`: LM Studio or Ollama, the button under Cloud API, autodetected while its tab is
+  open), or an agent's CLI. Was `Models.tsx`.
 - `route_picker.rs` — which OpenRouter provider serves the model. Was `RoutePicker.tsx`.
 - `engine.rs` — the llama.cpp build the app runs. Was `Engine.tsx`.
 - `runtime.rs` — how the embedded model is started. Was `Runtime.tsx`.
@@ -194,7 +204,11 @@ Helper and onboarding:
 Settings and system:
 - `settings.rs` — settings sorted by the question you arrive with. Was `Settings.tsx`.
 - `credits.rs` — OpenRouter credits.
-- `crash_notice.rs` — the last run did not close cleanly. Was `CrashNotice.tsx`.
+- `crash_notice.rs` — the last run did not close cleanly: your work was saved (Okay, never again, Resume). Was
+  `CrashNotice.tsx`.
+- `resume.rs` — what Resume puts back: the record in local storage (`resume.window`, `resume.typed`,
+  `resume.scroll`) of the places open, the last text typed in a page and each page's scroll, and the typewriter
+  replay (`replay_all`: a CSS highlight hides the words not yet "written"; the document is never changed).
 - `boundary.rs` — keeps one broken panel from taking the window down. Was `Boundary.tsx`.
 - `markdown.rs` — renders model replies and recall hover cards. Was `Markdown.tsx`, `RecallHighlight.tsx`.
 - `lists.rs` — context menu (`MenuItem` may carry a hover `tip` and an `off` reason that greys it), windowed list (rows
@@ -224,13 +238,14 @@ Data and logic, no drawing (except pure text helpers).
 - `labels.rs` — colours for labels (tag, category).
 - `settings.rs` — settings, runtime, providers, voices.
 - `chat_mode.rs` — `ChatMode` (Chat, Ask, Edit): names, tips, number keys, stepping. Tested.
-- `chat_context.rs` — the open note as Ask mode's context (`follow`: which ids to attach, with `Context` and `Why`) and
-  the other conversations about the chat's notes (`other_conversations`). Plain logic, tested.
+- `chat_context.rs` — the open note as Ask mode's context (`follow`: which ids to attach, with `Context` and `Why`).
+  Plain logic, tested.
 - `compose.rs` — Make's commands, outputs, the book writer, asking a folder (`ask_load`, `ask_send`, `ask_clear`).
 - `document.rs` — a made document read the way its file will be written.
 - `notes.rs` — note types and one wrapper per notes command; how the Notes list joins notes to conversations
-  (`NoteRow`, `join_rows`), orders (`sort_rows`, `Metric`), searches and sections them, and leaves out hidden
-  conversation pages (`listed_rows`, `NoteSummary.hidden`; not while finding); AI paragraph html;
+  (`NoteRow`, `join_rows`), orders (`sort_rows`, `Metric`, then `pinned_first`), searches (a note's tag counts) and
+  sections them, and leaves out conversations with no listed page (`listed_rows`, `NoteSummary.hidden`); `pin_note`,
+  `tag_note`; AI paragraph html;
   `NOTES_CHANGED`, `NOTE_CHANGED`, `CHAT_NOTES_CHANGED` (the chat chip) and `OPEN_NOTE` (a panel asks the window
   to open a note). The map is made from notes: `NoteSummary.map_state`, `map_state_key` (the string key that says
   it, none for an empty note), and the wrappers `map_notes` / `map_note`. The model's help lives here too, as
