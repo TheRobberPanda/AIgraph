@@ -142,7 +142,7 @@ Making and asking:
   minute after the last edit or after opening it (`Ed::schedule_title` / `name_note`, `TITLE_QUIET_MS`, the title
   field's placeholder follows `auto_title`; [[notes-subsystem]] "Automatic titles"), and the tracked-change menu
   `ChangeMenu` for pages that still hold one; `instruct_note` is how the chat's Edit mode puts yellow changes
-  into the open note, live editor or stored body, via `apply_instructed`) and `Notes`, the
+  into the open note, live editor or stored body, via `apply_rewritten`) and `Notes`, the
   Simple layout's page that sets the list (passed in as children) beside it. Which note shows is `Shell::open_note`.
   A small muted line under the title says how much of the page is on the map (`nt-map-line`, from `Note.map_state`,
   read with the note and again on every `notes:changed`).
@@ -260,7 +260,7 @@ Data and logic, no drawing (except pure text helpers).
   `Metric::Quality`, no `rate_notes` wrapper). The Editor menu's commands are here too (`note_polish`, `add_note_version`, `list_note_versions`, `add_note_comment`,
   `list_note_comments`, `delete_note_comment`, with `Polished`, `NoteVersion`, `NoteComment`), `note_auto_title`,
   `unread_count` (the Map ideas button's number), and for the chat's Edit
-  mode `note_instruct_para`, `EditHint`, `EditRow`, `edit_rows`, `PageBlock`. The wrappers for `note_edits`,
+  mode `note_instruct_para` (returns the paragraph as a `String`) and `PageBlock` (a block's words and whether it is `pending`). The wrappers for `note_edits`,
   `note_simplify` and `note_styles` and the style rows (`StyleHint`, `StyleRole`, `StyleRow`, `style_rows`) are gone.
 - `helper.rs` — Bubik's data layer: what he knows, what an action does, how a reply is read. Prompt text in
   `prompts/self.txt`.
@@ -270,8 +270,7 @@ Data and logic, no drawing (except pure text helpers).
   how the ticks are remembered, `plan` (which paragraphs a run takes: `p` blocks of 3 words or more, inside the
   selection, with nothing pending), `selection_scope`, `neighbours`, `fix_pids` (paragraph ids, same rule as the
   backend's `assign_pids`), a split reply and a pending split (`reply_parts`, `same_words`, `part_starts`,
-  `SplitMark`, `split_groups`, `in_split`), `Tally`/`Outcome` for a run's notice, `rows_by_para` for the chat's Edit
-  mode, `POLISH_PARALLEL`, `PID_ATTR`, `SPLIT_ATTR`. Tested.
+  `SplitMark`, `split_groups`, `in_split`), `Tally`/`Outcome` for a run's notice, `POLISH_PARALLEL`, `PID_ATTR`, `SPLIT_ATTR`. Tested.
 - `history.rs` — the History window's logic: `group` (versions by paragraph, newest first, in page order, with the
   paragraphs that left the page set apart; which row is `current`), `plain` (a version's words), `unwrap_spans`,
   `restore_plan` (what a Restore keeps first and what it puts in), `Kind`, `Row`, `Card`, `History`. Tested.

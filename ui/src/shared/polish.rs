@@ -1,15 +1,13 @@
 //! The Editor menu's logic, with no drawing and no browser in it: what can be
 //! asked of the model, which paragraphs a run takes, how paragraphs are told apart
-//! (`data-pid`), how a split paragraph is cut and held together (`data-split`),
-//! what a run did, and how the chat's Edit mode groups its changes.
+//! (`data-pid`), how a split paragraph is cut and held together (`data-split`)
+//! and what a run did.
 //!
 //! `components/notes/editor_menu.rs` reads the page into the plain shapes here,
 //! asks these functions what to do, and does it. Keeping the decisions apart from
 //! the DOM is what lets them be tested.
 
-use std::collections::{BTreeMap, HashSet};
-
-use crate::shared::notes::EditRow;
+use std::collections::HashSet;
 
 /// The attribute that gives a block its stable id. The backend reads and writes
 /// it on save (`notes::assign_pids`); versions and comments are tied to it.
@@ -400,22 +398,9 @@ impl Tally {
     }
 }
 
-// ── the chat's Edit mode ────────────────────────────────────────────────────
-
-/// The changes of the chat's Edit mode by paragraph, in page order, each
-/// paragraph's in the order they were given.
-pub fn rows_by_para(rows: &[EditRow]) -> Vec<(usize, Vec<EditRow>)> {
-    let mut by: BTreeMap<usize, Vec<EditRow>> = BTreeMap::new();
-    for row in rows {
-        by.entry(row.para).or_default().push(row.clone());
-    }
-    by.into_iter().collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shared::notes::EditKind;
 
     fn block(tag: &str, text: &str, pending: bool) -> BlockInfo {
         BlockInfo { tag: tag.into(), text: text.into(), pending }
@@ -716,20 +701,5 @@ mod tests {
         }
         assert_eq!(t, Tally { rewrote: 2, commented: 2, unchanged: 1, skipped: 2 });
         assert_eq!(t.left_out(3), 5, "the yellow ones count as left out");
-    }
-
-    // ── the chat's Edit mode ────────────────────────────────────────────────
-
-    fn row(id: usize, para: usize, was: &str) -> EditRow {
-        EditRow { id, para, kind: EditKind::Polish, was: was.into(), now: "x".into() }
-    }
-
-    #[test]
-    fn changes_are_grouped_by_paragraph_in_page_order_keeping_their_own_order() {
-        let rows = [row(0, 2, "c"), row(1, 0, "a"), row(2, 2, "d"), row(3, 1, "b")];
-        let grouped = rows_by_para(&rows);
-        assert_eq!(grouped.iter().map(|(p, _)| *p).collect::<Vec<_>>(), vec![0, 1, 2]);
-        assert_eq!(grouped[2].1.iter().map(|r| r.was.as_str()).collect::<Vec<_>>(), vec!["c", "d"]);
-        assert!(rows_by_para(&[]).is_empty());
     }
 }

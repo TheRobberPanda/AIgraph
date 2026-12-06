@@ -7904,15 +7904,18 @@ pub async fn note_instruct(
     Ok(edits::parse_instructed(&reply, &paragraphs))
 }
 
-/// Changes to ONE paragraph as the writer asked for them, from the chat's edit
-/// mode: the same as `note_instruct` for a page of one, with the page's size and
-/// the paragraphs either side to go by. `place` is the paragraph's number in the
-/// page from 0 (put on each hint), `total` how many paragraphs the page has,
-/// `before` and `after` the ones beside it, cut short here. A long paragraph is
-/// read in parts, one request each. Nothing is applied or stored here. Every hint
-/// is a `polish` change whose phrase is in `paragraph` word for word. A request
-/// that fails ends this paragraph's changes and no other's. Reasoning is off, and
-/// the store lock is not held while the model reads.
+/// One paragraph as the writer asked it changed, from the chat's edit mode: the
+/// paragraph as it should now read, or an empty string to leave it as it is.
+/// `place` is the paragraph's number in the page from 0 and `total` how many
+/// paragraphs the page has (the model is told "paragraph 3 of 12", which is how
+/// an instruction such as "the last line" finds its paragraph); `before` and
+/// `after` are the ones beside it, cut short here, as context. A long paragraph
+/// is read in parts, one request each. Nothing is applied or stored here: the
+/// page keeps the writer's original (`add_note_version`) and writes the reply as
+/// the model's yellow ink, as for the Editor menu's `note_polish`. A reply that
+/// is not the paragraph is an error, which the page counts as a paragraph left
+/// as it was. Reasoning is off, and the store lock is not held while the model
+/// reads.
 #[tauri::command]
 pub async fn note_instruct_para(
     state: State<'_, AppState>,
@@ -7922,11 +7925,12 @@ pub async fn note_instruct_para(
     before: String,
     after: String,
     instruction: String,
-) -> Result<Vec<crate::notes::edits::EditHint>, String> {
+) -> Result<String, String> {
     use crate::notes::edits;
     edits::check_instruction(&instruction)?;
     let parts = edits::instruct_parts(&paragraph);
-    let mut lines = String::new();
+    let mut now = Vec::with_capacity(parts.len());
+    let mut changed = false;
     for (n, part) in parts.iter().enumerate() {
         let reply = note_model(
             &state,
@@ -7942,10 +7946,11 @@ pub async fn note_instruct_para(
             Some(false),
         )
         .await?;
-        lines.push_str(&reply);
-        lines.push('\n');
+        let text = edits::parse_instructed_para(&reply, part)?;
+        changed |= !text.is_empty();
+        now.push(if text.is_empty() { part.clone() } else { text });
     }
-    Ok(edits::parse_instructed_para(&lines, &paragraph, place))
+    Ok(if changed { now.join(" ") } else { String::new() })
 }
 
 /// Another replacement for the phrase of a tracked change, when the writer does

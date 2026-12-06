@@ -891,7 +891,8 @@ const handlers: Record<string, (a: Args) => unknown> = {
     });
     return hints;
   },
-  // The same, one paragraph at a time, as Edit mode now asks.
+  // The same, one paragraph at a time, as Edit mode now asks: the whole paragraph
+  // with the change made, or "" when it is to stay as it is.
   note_instruct_para: async (a) => {
     await wait(300);
     if (!String(a.instruction ?? "").trim()) throw "Say what to change in the note.";
@@ -901,10 +902,10 @@ const handlers: Record<string, (a: Args) => unknown> = {
       ["and nobody presents slides", "and nobody shows slides"],
       ["You asked whether a habit survives a bad mood", "You asked whether a habit outlasts a bad mood"],
     ];
-    const paragraph = String(a.paragraph ?? "");
-    return rules
-      .filter(([was]) => paragraph.includes(was))
-      .map(([was, now]) => ({ para: a.place, kind: "polish", was, now }));
+    let paragraph = String(a.paragraph ?? "");
+    const was = paragraph;
+    for (const [from, to] of rules) paragraph = paragraph.replace(from, to);
+    return paragraph === was ? "" : paragraph;
   },
   note_edit_other: async (a) => {
     await wait(700);

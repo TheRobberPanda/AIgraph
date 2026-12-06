@@ -75,12 +75,12 @@ use crate::on_bus;
 use crate::shared::escape::use_escape_layer;
 use crate::shared::i18n::{t, tv};
 use crate::shared::note_questions;
-use crate::shared::word_diff::{ink_class, word_diff, Piece};
+use crate::shared::word_diff::{word_diff, Piece};
 use crate::shared::notes::{
-    add_note_version, ai_html_in, canonical_html, clip, create_note, edit_rows, get_note, join_blocks,
+    add_note_version, ai_html_in, canonical_html, clip, create_note, get_note, join_blocks,
     list_note_comments, list_note_versions, list_notes, map_state_key, mark_fresh, note_ai,
     note_auto_title, note_edit_other, note_instruct_para, note_suggest_prompts, paste_html, save_note,
-    take_fresh, utf16_span, AiAction, EditKind, EditRow, NoteChange, NoteComment, NoteSummary,
+    take_fresh, AiAction, EditKind, NoteChange, NoteComment, NoteSummary,
     PageBlock, NOTES_CHANGED, NOTE_CHANGED, WAS_ATTR,
 };
 use crate::shared::notice::{notify, warn};
@@ -1751,8 +1751,21 @@ fn worded_blocks(doc: &Element) -> Vec<Element> {
     blocks(doc).into_iter().filter(|b| !page_is_blank(b)).collect()
 }
 
-fn read_blocks(found: &[Element]) -> Vec<PageBlock> {
-    found.iter().map(|b| PageBlock { text: b.text_content().unwrap_or_default() }).collect()
+/// The worded blocks of the page as the chat's Edit mode reads them: their
+/// words, and whether each holds the model's words not yet settled or is a side
+/// of a split not yet settled (`pending`). Same list, same order, as
+/// `worded_blocks`.
+fn read_blocks(doc: &Element) -> Vec<PageBlock> {
+    let all = blocks(doc);
+    let marks = split_marks(&all);
+    all.iter()
+        .enumerate()
+        .filter(|(_, b)| !page_is_blank(b))
+        .map(|(i, b)| PageBlock {
+            text: b.text_content().unwrap_or_default(),
+            pending: has_ai(b) || polish::in_split(&marks, i),
+        })
+        .collect()
 }
 
 /// Every text node under `node`, in the order the words are read.
@@ -1903,166 +1916,92 @@ fn change_of(doc: &Element, node: &Node) -> Option<Element> {
     None
 }
 
-/// The text nodes under `node` that are the writer's plain words, in order:
-/// those inside the model's ink or a change are left out.
-fn plain_text(node: &Node, out: &mut Vec<web_sys::Text>) {
-    let children = node.child_nodes();
-    for i in 0..children.length() {
-        let Some(child) = children.item(i) else { continue };
-        if child.node_type() == Node::TEXT_NODE {
-            if let Ok(text) = child.dyn_into::<web_sys::Text>() {
-                out.push(text);
-            }
-        } else if !child.dyn_ref::<Element>().is_some_and(is_marked) {
-            plain_text(&child, out);
-        }
-    }
-}
-
 // ── the chat's Edit mode ────────────────────────────────────────────────────
 //
-// The writer says in the chat what to change; the model reads the page and says
-// which phrases to replace. Each new wording goes in as the model's yellow ink,
-// in place of the phrase, inside its own paragraph, and the paragraph as the
-// writer had it is kept first as an `original` version (once for each paragraph,
-// however many phrases of it change), so that it can be put back. Only a phrase
-// that sits whole in one run of the writer's plain words is replaced: not one
-// across a bold or italic edge, and never one inside yellow words or a change.
+// The writer says in the chat what to change; the model is given one paragraph
+// at a time and gives it back with the change made. Which words are new is
+// worked out here (`word_diff`): only those are the model's yellow ink, the
+// writer's own stay theirs, and what went is struck through in red. The
+// paragraph as the writer had it is kept first as an `original` version, so
+// that it can be put back. A paragraph that already holds the model's yellow
+// words, or is a side of a split not yet settled, is not asked about again: the
+// writer settles it first, as with the Editor menu.
 
-/// Does `row.was` sit whole in a run of `block`'s plain words?
-fn has_phrase(block: &Element, row: &EditRow) -> bool {
-    let mut texts = Vec::new();
-    plain_text(block, &mut texts);
-    texts.iter().any(|t| utf16_span(&t.text_content().unwrap_or_default(), &row.was).is_some())
+/// What became of one paragraph's new wording.
+enum Put {
+    /// It is in the page.
+    Done,
+    /// The reply said what the paragraph already says.
+    Same,
+    /// The paragraph had moved, changed or gone, held the model's words not yet
+    /// settled, or its original could not be kept: it is as it was.
+    Left,
 }
 
-/// Replace the first plain appearance of `row.was` in `block` with the model's
-/// `row.now`. Only the words that are new are ink, in colour `hue`: the ones the
-/// phrase already had stay the writer's plain words, and the ones that went are
-/// gone. False when it is not there as plain words in one piece.
-fn put_in_ink(block: &Element, row: &EditRow, hue: u8) -> bool {
-    let mut texts = Vec::new();
-    plain_text(block, &mut texts);
-    for text in texts {
-        let words = text.text_content().unwrap_or_default();
-        let Some((start, end)) = utf16_span(&words, &row.was) else { continue };
-        // Cut the text node in three and put the new wording where the middle was.
-        let Ok(middle) = text.split_text(start) else { return false };
-        if middle.split_text(end - start).is_err() {
-            return false;
-        }
-        let (fragment, Some(parent)) = (document().create_document_fragment(), middle.parent_node())
-        else {
-            return false;
-        };
-        for piece in word_diff(&row.was, &row.now) {
-            match piece {
-                Piece::Kept(words) => {
-                    let _ = fragment.append_child(&document().create_text_node(&words));
-                }
-                Piece::Added(words) => {
-                    let Ok(span) = document().create_element("span") else { return false };
-                    span.set_class_name(&ink_class(hue));
-                    span.set_text_content(Some(&words));
-                    let _ = fragment.append_child(&span);
-                }
-                Piece::Removed(_) => {}
-            }
-        }
-        return parent.replace_child(&fragment, &middle).is_ok();
-    }
-    false
-}
-
-/// Carry out `rows` on `doc`, the live page or a copy built from a stored body,
-/// a paragraph at a time. `read` is the page as it was when the model was asked,
-/// which `rows` count in; a paragraph that is no longer what was read is left
-/// alone. Returns how many changes went in, and whether one was left out. With
-/// `live`, what is kept is also told to the editor, so that its right-click menu
-/// can offer the original.
+/// Put `now`, the whole of paragraph `para` as the model gave it back, into
+/// `doc` (the live page, or a copy built from a stored body) in place of what
+/// `read` (the page as it was when the model was asked) says it was. A paragraph
+/// that is no longer what was read is left alone. With `live`, what is kept is
+/// also told to the editor, so that its right-click menu can offer the original.
 ///
 /// Saving a copy is the caller's. The order is the Editor menu's: the original
 /// is kept before anything is written, and a paragraph whose original could not
 /// be kept is not changed.
-async fn apply_instructed(
+async fn apply_rewritten(
     id: i64,
     doc: &Element,
     read: &[PageBlock],
-    rows: &[EditRow],
+    para: usize,
+    now: &str,
     live: Option<Ed>,
-) -> (usize, bool) {
+) -> Put {
     ensure_pids(doc);
-    let (mut done, mut skipped) = (0, false);
-    for (para, para_rows) in polish::rows_by_para(rows) {
-        // Found again for every paragraph: the page is live, and the original is
-        // kept over the network in between.
-        let still = |doc: &Element| {
-            worded_blocks(doc)
-                .get(para)
-                .filter(|b| Some(b.text_content().unwrap_or_default()) == read.get(para).map(|r| r.text.clone()))
-                .cloned()
-        };
-        let Some(block) = still(doc) else {
-            skipped = true;
-            continue;
-        };
-        // A paragraph in a split not yet settled is left alone: the original kept
-        // under its id is the whole of it from before the cut, and a new one here
-        // would take that one's place.
-        if is_split_part(doc, &block) {
-            skipped = true;
-            continue;
-        }
-        if !para_rows.iter().any(|r| has_phrase(&block, r)) {
-            skipped = true;
-            continue;
-        }
-        let Some(pid) = pid_of(&block) else {
-            skipped = true;
-            continue;
-        };
-        // Words an earlier edit took out are marked in the page, not part of the
-        // writer's paragraph: the original is kept without them, and they are
-        // marked again against it afterwards.
-        changes::clear_removed(&block);
-        let original = canonical_html(&block.inner_html());
-        if add_note_version(id, &pid, "original", &original).await.is_err() {
-            skipped = true;
-            continue;
-        }
-        let Some(block) = still(doc) else {
-            skipped = true;
-            continue;
-        };
-        if let Some(ed) = live {
-            let _ = ed.originals.try_update_value(|o| {
-                o.insert(pid.clone(), original.clone());
-            });
-        }
-        let before = done;
-        // One colour for what the model did to this paragraph, the next one the
-        // page has not used.
-        let hue = changes::page_hue(doc);
-        for row in &para_rows {
-            if put_in_ink(&block, row, hue) {
-                done += 1;
-            } else {
-                skipped = true;
-            }
-        }
-        // Adjacent pieces of text, left by cutting, are one again.
-        block.normalize();
-        // What the paragraph says now is the model's stage of it. A history that
-        // cannot be written to does not undo the change: the original is kept.
-        if done > before && add_note_version(id, &pid, "ai", &canonical_html(&block.inner_html())).await.is_err() {
-            notify(t("notes_hist_ai_unsaved"));
-        }
-        // On the live page, what went is struck through in red where it stood.
-        if done > before && live.is_some() {
-            changes::decorate(&block, &original);
-        }
+    let Some(was) = read.get(para).map(|b| b.text.as_str()) else { return Put::Left };
+    let pieces = word_diff(was, now);
+    if pieces.iter().all(|p| matches!(p, Piece::Kept(_))) {
+        return Put::Same;
     }
-    (done, skipped)
+    // Found again at each step: the page is live, and the original is kept over
+    // the network in between.
+    let still = |doc: &Element| {
+        worded_blocks(doc).get(para).filter(|b| b.text_content().as_deref() == Some(was)).cloned()
+    };
+    let Some(block) = still(doc) else { return Put::Left };
+    // Words of the model's not yet taken or put back, or a split not yet settled:
+    // the original kept under its id would be a stage of the paragraph, not the
+    // writer's own words, and a new one would take its place.
+    if has_ai(&block) || is_split_part(doc, &block) {
+        return Put::Left;
+    }
+    let Some(pid) = pid_of(&block) else { return Put::Left };
+    // Words an earlier edit took out are marked in the page, not part of the
+    // writer's paragraph: the original is kept without them, and they are marked
+    // again against it afterwards.
+    changes::clear_removed(&block);
+    let original = canonical_html(&block.inner_html());
+    if add_note_version(id, &pid, "original", &original).await.is_err() {
+        return Put::Left;
+    }
+    let Some(block) = still(doc) else { return Put::Left };
+    if let Some(ed) = live {
+        let _ = ed.originals.try_update_value(|o| {
+            o.insert(pid.clone(), original.clone());
+        });
+    }
+    // One colour for what the model did to this paragraph, the next one the page
+    // has not used.
+    let hue = changes::page_hue(doc);
+    block.set_inner_html(&changes::pieces_html(&pieces, hue));
+    // What the paragraph says now is the model's stage of it. A history that
+    // cannot be written to does not undo the change: the original is kept.
+    if add_note_version(id, &pid, "ai", &canonical_html(&block.inner_html())).await.is_err() {
+        notify(t("notes_hist_ai_unsaved"));
+    }
+    // On the live page, what went is struck through in red where it stood.
+    if live.is_some() {
+        changes::decorate(&block, &original);
+    }
+    Put::Done
 }
 
 /// What the chat's edit mode did to a note.
@@ -2089,16 +2028,17 @@ fn detached(body: &str) -> Result<Element, String> {
     Ok(div)
 }
 
-/// Change a note as the writer has asked, in words: the model reads one
-/// paragraph at a time, with its place in the page and the ends of the two beside
-/// it, and says which phrases of that paragraph to replace. Each goes in as
-/// yellow ink in place of the phrase, with the paragraph's original kept first,
-/// so the writer's own words are a right-click from coming back. One request a
-/// paragraph, `POLISH_PARALLEL` at a time, so that a long note costs time and
-/// never more than a paragraph of the model's context, and no paragraph is left
-/// out for want of room. Goes through the editor if the note is on screen, so
-/// what the writer has typed and not yet saved is not lost, and Ctrl+Z takes the
-/// whole run back at once; else through the stored body, saved here.
+/// Change a note as the writer has asked, in words: the model is given one
+/// paragraph at a time, with its place in the page and the ends of the two
+/// beside it, and gives that paragraph back with the change made. The new
+/// wording goes in as yellow ink where it differs from the writer's, with the
+/// paragraph's original kept first, so the writer's own words are a right-click
+/// from coming back. One request a paragraph (a long one in parts),
+/// `POLISH_PARALLEL` at a time, so that a long note costs time and never more
+/// than a paragraph of the model's context, and no paragraph is left out for
+/// want of room. Goes through the editor if the note is on screen, so what the
+/// writer has typed and not yet saved is not lost, and Ctrl+Z takes the whole
+/// run back at once; else through the stored body, saved here.
 pub async fn instruct_note(id: i64, instruction: &str) -> Result<Instructed, String> {
     let (title, page) = match live_editor(id) {
         Some(ed) => {
@@ -2106,13 +2046,13 @@ pub async fn instruct_note(id: i64, instruction: &str) -> Result<Instructed, Str
             ed.flush().await;
             let doc = ed.doc_el().ok_or_else(|| t("chat_edit_failed"))?;
             let title = ed.title.try_get_untracked().unwrap_or_default();
-            (title, read_blocks(&worded_blocks(&doc)))
+            (title, read_blocks(&doc))
         }
         None => {
             settled().await;
             let note = get_note(id).await?;
             let doc = detached(&note.body)?;
-            (note.title, read_blocks(&worded_blocks(&doc)))
+            (note.title, read_blocks(&doc))
         }
     };
     if page.is_empty() {
@@ -2125,7 +2065,7 @@ pub async fn instruct_note(id: i64, instruction: &str) -> Result<Instructed, Str
         if ed.run.get_untracked().is_some() {
             return Err(t("chat_edit_busy"));
         }
-        let _ = ed.run.try_set(Some((0, page.len())));
+        let _ = ed.run.try_set(Some((0, page.iter().filter(|b| !b.pending).count().max(1))));
         ed.stop.set_value(false);
     }
     let started = live.and_then(decisions::snapshot);
@@ -2157,10 +2097,13 @@ struct Run {
     error: Option<String>,
 }
 
-/// Ask about every paragraph of `page`, and put each answer in as it comes.
+/// Ask about every paragraph of `page` that is not waiting on the writer, and put
+/// each answer in as it comes.
 async fn run_instructed(id: i64, instruction: &str, page: &[PageBlock], live: Option<Ed>) -> Run {
-    let total = page.len();
-    let mut calls = futures::stream::iter((0..total).map(|at| async move {
+    // Paragraphs that hold the model's words not yet settled are not asked about.
+    let todo: Vec<usize> = (0..page.len()).filter(|&at| !page[at].pending).collect();
+    let total = todo.len();
+    let mut calls = futures::stream::iter(todo.into_iter().map(|at| async move {
         // Stop ends the asking; the answers already out are still taken.
         if live.is_some_and(|ed| ed.stop.try_get_value() == Some(true)) {
             return None;
@@ -2169,16 +2112,22 @@ async fn run_instructed(id: i64, instruction: &str, page: &[PageBlock], live: Op
         let asked = note_instruct_para(
             &page[at].text,
             at,
-            total,
+            page.len(),
             text(at.checked_sub(1)),
             text(at.checked_add(1)),
             instruction,
         )
         .await;
-        Some(asked)
+        Some((at, asked))
     }))
     .buffer_unordered(POLISH_PARALLEL);
-    let mut run = Run { changes: 0, skipped: false, answered: 0, error: None };
+    let mut run = Run {
+        changes: 0,
+        // A paragraph left for the writer to settle is one left as it was.
+        skipped: page.iter().any(|b| b.pending),
+        answered: 0,
+        error: None,
+    };
     let mut done = 0;
     while let Some(asked) = calls.next().await {
         // A note closed while the model read is carried on in its stored body
@@ -2189,21 +2138,20 @@ async fn run_instructed(id: i64, instruction: &str, page: &[PageBlock], live: Op
         }
         match asked {
             None => run.skipped = true,
-            Some(Err(e)) => {
+            Some((_, Err(e))) => {
                 run.skipped = true;
                 run.error = Some(e);
             }
-            Some(Ok(hints)) => {
+            Some((at, Ok(text))) => {
                 run.answered += 1;
-                let rows = edit_rows(&hints, page);
-                if rows.is_empty() {
+                // Left as it is, or said so.
+                if text.is_empty() {
                     continue;
                 }
-                match put_instructed(id, page, &rows).await {
-                    Ok((changes, skipped)) => {
-                        run.changes += changes;
-                        run.skipped |= skipped;
-                    }
+                match put_instructed(id, page, at, &text).await {
+                    Ok(Put::Done) => run.changes += 1,
+                    Ok(Put::Same) => {}
+                    Ok(Put::Left) => run.skipped = true,
                     Err(e) => {
                         run.skipped = true;
                         run.error = Some(e);
@@ -2215,29 +2163,29 @@ async fn run_instructed(id: i64, instruction: &str, page: &[PageBlock], live: Op
     run
 }
 
-/// Put one paragraph's changes into the note: through the editor if it is on
+/// Put one paragraph's new wording into the note: through the editor if it is on
 /// screen now (the page may have been closed, or opened, while the model read),
 /// else into the stored body, saved.
-async fn put_instructed(id: i64, page: &[PageBlock], rows: &[EditRow]) -> Result<(usize, bool), String> {
+async fn put_instructed(id: i64, page: &[PageBlock], para: usize, now: &str) -> Result<Put, String> {
     if let Some(ed) = live_editor(id) {
         if let Some(doc) = ed.doc_el() {
-            let (changes, skipped) = apply_instructed(id, &doc, page, rows, Some(ed)).await;
-            if changes > 0 {
+            let put = apply_rewritten(id, &doc, page, para, now, Some(ed)).await;
+            if matches!(put, Put::Done) {
                 ed.touch();
                 ed.reposition();
                 comments::relayout(ed);
             }
-            return Ok((changes, skipped));
+            return Ok(put);
         }
     }
     settled().await;
     let note = get_note(id).await?;
     let doc = detached(&note.body)?;
-    let (changes, skipped) = apply_instructed(id, &doc, page, rows, None).await;
-    if changes > 0 {
+    let put = apply_rewritten(id, &doc, page, para, now, None).await;
+    if matches!(put, Put::Done) {
         save(id, &note.title, &canonical_html(&doc.inner_html())).await?;
     }
-    Ok((changes, skipped))
+    Ok(put)
 }
 
 /// The change becomes the writer's own words: they stay, the marking and the

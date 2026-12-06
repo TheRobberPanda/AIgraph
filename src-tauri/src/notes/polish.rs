@@ -349,7 +349,7 @@ fn read_labels(raw: &str) -> (Option<String>, Option<String>) {
 
 /// A value without the quotation marks a model wrapped it in, unless the
 /// original paragraph itself opens with one: then they are the writer's own.
-fn unwrapped<'a>(value: &'a str, original: &str) -> &'a str {
+pub(super) fn unwrapped<'a>(value: &'a str, original: &str) -> &'a str {
     let quotes = ['"', '\u{201c}', '\u{201d}', '\u{00ab}', '\u{00bb}'];
     let v = value.trim();
     let wrapped = v.chars().next().is_some_and(|c| quotes.contains(&c))
@@ -375,6 +375,12 @@ fn at_breaks(value: &str) -> Vec<&str> {
     }
     out.push(&value[from..]);
     out
+}
+
+/// The value of a reply's `TEXT:` line, if it has one (Edit mode reads the same
+/// label, `edits::parse_instructed_para`).
+pub(super) fn read_text(raw: &str) -> Option<String> {
+    read_labels(raw).0
 }
 
 /// The comment in a `NOTE:` value, or nothing when the model said `NONE`.

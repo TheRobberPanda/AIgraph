@@ -99,8 +99,9 @@ words, the UI word is what the person sees and the code word is in parentheses.
 - **Style hint** — a proposed role (title, heading, quote, text) and phrases to italicise for one
   paragraph of a page (`note_styles`, `StyleHint`). The phrases are checked verbatim. No window asks for it now.
 - **Edit hint** — a proposed replacement of one exact phrase (`EditHint`, `notes/edits.rs`), of kind `fix`, `clear`,
-  `tighten` or `polish`. The chat's **Edit** mode (`note_instruct_para`) is what uses them now: each goes into the
-  page as yellow ink in place of the phrase, with the paragraph's original kept first.
+  `tighten` or `polish`. Only the old tracked-changes menu and the unused `note_edits`, `note_simplify` and
+  `note_instruct` still use them. The chat's **Edit** mode (`note_instruct_para`) no longer works in phrases: the
+  model gives back the whole paragraph, and the page works out which words are new.
 - **Tracked change** — `<span class="chg-KIND" data-was="…">`, an older Editor's replacement that waited to be
   accepted or reverted. Still drawn and still has its hover menu; nothing makes a new one.
 - **Yellow** — pending AI text: every `<span class="ai">` is yellow (`--gold`), or in another colour (`ai ai-N`, one

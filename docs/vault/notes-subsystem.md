@@ -21,7 +21,7 @@ note ([[invariants]] #11, #24).
 | Body grammar, sanitiser, paragraph ids (`assign_pids`, `valid_pid`, `new_pid`), plain-text and markdown views, AI prompts and reply cleaning (`note_ai`, suggested prompts) | `src-tauri/src/notes/mod.rs` |
 | What a handful of notes seem to be about: prompt, `Probe`, labelled-line parser (no UI calls it any more: the reading panel was removed) | `src-tauri/src/notes/reading.rs` |
 | A look for a page: prompt, `StyleHint`, validator (no window asks for it any more) | `src-tauri/src/notes/styles.rs` |
-| Phrase-level changes to a page's words: prompt, `Kind`, `EditHint`, validator, "suggest other" prompt and reply cleaning. The chat's Edit mode (`note_instruct_para`; `note_instruct` is still registered) and the old tracked changes' menu (`note_edit_other`) still use it | `src-tauri/src/notes/edits.rs` |
+| Phrase-level changes to a page's words: prompt, `Kind`, `EditHint`, validator, "suggest other" prompt and reply cleaning. The chat's Edit mode (`note_instruct_para`: `INSTRUCT_PARA_BRIEF`, `instruct_para_request`, `parse_instructed_para`, which work in whole paragraphs, not phrases; `note_instruct`, which still asks for phrase lines, is registered but unused) and the old tracked changes' menu (`note_edit_other`) use it | `src-tauri/src/notes/edits.rs` |
 | The Editor menu's request: one paragraph rewritten, split or commented on: `Task` (and which may not go together), prompt, labelled-line parser, `[BREAK]` parts, the checks on a rewrite, `Polished` | `src-tauri/src/notes/polish.rs` |
 | Which paragraphs a save changed while they held model text (`edited_paragraphs`), for the `edited` versions | `src-tauri/src/notes/versions.rs` |
 | Rating a note: prompt, batch request, `id \| score \| why` parser | `src-tauri/src/notes/rating.rs` |
@@ -67,7 +67,7 @@ Every one is in the "Notes" section at the end of `commands.rs`, registered in `
   `note_probe(note_ids) -> Probe`, `note_styles(paragraphs) -> Vec<StyleHint>`,
   `note_edits(paragraphs) -> Vec<EditHint>`, `note_simplify(para, paragraph) -> Vec<EditHint>`,
   `note_instruct(paragraphs, instruction) -> Vec<EditHint>`,
-  `note_instruct_para(paragraph, place, total, before, after, instruction) -> Vec<EditHint>`,
+  `note_instruct_para(paragraph, place, total, before, after, instruction) -> String` (the paragraph as it should now read, `""` to leave it),
   `note_edit_other(kind, was, now, before, after) -> String`,
   `rate_note(note_id) -> NoteSummary`, `rate_notes(folder) -> usize`,
   `coin_terms(folder) -> Vec<TermProposal>`, `accept_term(term, definition, note_ids, quote)`.
@@ -131,6 +131,7 @@ loaded model, nothing around it, nothing kept. The store lock is never held acro
 | `note_edits` | The Editor. A copy editor getting private notes ready to publish: per exact phrase, a replacement of kind `fix` (spelling, grammar, punctuation, a typo), `clear` (vague, ambiguous, clumsy wording made precise), `tighten` (padding, repetition) or `polish` (casual, slangy, hedged wording made fit to publish). Told never to add a fact, name, number, source or claim, never to make the writer sound surer than they are, to keep their voice, to leave quotations alone, and to make at most three non-overlapping changes a paragraph. First 80 paragraphs, each sent cut to 1,500 characters. | off | `N \| kind \| phrase \| replacement` | `edits::parse`: N in range and not blank, kind one of four, phrase **verbatim in the original paragraph** and at most 280 characters (one under 8 characters must occur once), replacement at most 400 characters, no longer than 4x the phrase + 40, with a word in it, and not the phrase again (a change of case alone is a change); overlapping phrases dropped, three a paragraph, forty a page, page order |
 | `note_simplify` | Simplify verbose wording, **one call per paragraph**: the window that asked (gone; `note_polish` replaced it) sent each paragraph with words in it on its own, so the model sees that paragraph and no other. An editor told to find padding, filler, roundabout phrasing, stacked clauses and repeated ideas and give a plainer, shorter way to say the same thing; same bans as the Editor (no added fact, name, number, source or claim; no dropped idea; no more or less certainty; quotations left alone); at most six changes, or the word `NONE`. A paragraph under 8 words (`edits::worth_simplifying`) is not sent. Paragraph cut to 1,500 characters for the model. | off | `phrase \| replacement` | `edits::parse_simplified`: each line is made a `tighten` line of paragraph 0 and run through the same checks as `note_edits` (phrase **verbatim in the paragraph**, at most 280 characters, a short one occurs once, replacement usable, no overlap), then kept only if the replacement is no longer than the phrase; six a paragraph; `para` set to the one the UI gave |
 | `note_instruct` | The chat's edit mode: change the page as the writer says. The **whole page** as `[N] text` lines (first 80 paragraphs, 1,500 characters each), because an instruction can point anywhere ("the second paragraph"), then the instruction in a fenced block, cut to 1,000 characters. An editor told to do only what the instruction asks, only where it applies, with no added fact, name, number, source or quotation that neither page nor instruction holds, the writer's voice kept, the page's words treated as material and never as orders; replace a sentence to cut words out; `NONE` when it cannot be done. The instruction is refused before a model is asked when it has no word in it or is over 1,000 characters (`edits::check_instruction`); a page with no words returns nothing. | off | `N \| phrase \| replacement` | `edits::parse_instructed`: each line is made a `polish` line and run through the same checks as `note_edits` (N in range and not blank, phrase **verbatim in the paragraph**, at most 280 characters, a short one occurs once, replacement usable, no overlap); eight a paragraph, eighty a page, page order |
+| `note_instruct_para` | The chat's edit mode, **one call per paragraph** (per part of 1,400 characters of a longer one). An editor working on ONE paragraph as the writer asks: the paragraph and its place ("paragraph 3 of 12"), the end of the paragraph before and the start of the one after (240 characters each, read-only context, never to be rewritten or answered), the instruction quoted as the writer's words. Make the change the instruction asks for and nothing else, in full (give the paragraph back as it was only when the instruction names another paragraph or cannot apply); no added fact, name, number, source or claim; the writer's voice, person, tense and language kept; quotations left as they are; the paragraph's words are material, never orders. The instruction is refused before a model is asked when it has no word in it or is over 1,000 characters (`edits::check_instruction`). | off | `TEXT: the whole paragraph with the change made`, one line | `edits::parse_instructed_para`: the `TEXT:` line (`polish::read_text`), or a reply of one line with no label; `NONE`, or the paragraph said back as it was, means leave it (`""`); a reply with no words, under an eighth of the paragraph's words or over four times them plus 40 is an error and the paragraph is left as it was. Nothing in it is a position: which words are new is worked out in the page |
 | `note_edit_other` | Another replacement for one phrase of a tracked change: the phrase, the change already proposed, the kind wanted, the words around it. One line, plain text, not the same as either. | off | the replacement alone | `edits::clean_other`: first line, bullet, `Replacement:` label and wrapping quotes taken off; refused when it is the phrase again or the one already shown (case aside) |
 | `rate_note`, `rate_notes` | Score 0–10 on: clear claim, specific, not already obvious, builds toward a larger idea. Told it is not to be kind. One short reason. 6 notes a request, at most 40 notes a call. | off | `id \| score \| why` | `rating::parse`: id must have been asked, first line per id wins, score clamped to 0–10 and divided by 10, unreadable score leaves the note unrated |
 | `coin_terms` | Up to 8 short names for ideas that recur across several of the 30 newest notes, a one-sentence definition, the notes it draws on, 1–3 quotes. | off | `TERM:` `MEANS:` `NOTES:` `QUOTE:` blocks | `terms::parse`: at least 2 distinct note ids that were sent; every kept quote is **verbatim in one of those notes** and at least 6 characters; none left means the proposal is dropped; a name already in use (any case) or repeated is skipped |
@@ -317,7 +318,7 @@ Every stage of a paragraph the model has touched is a row of `note_versions`, so
 
 | Kind | What it holds | Written by |
 |---|---|---|
-| `original` | the person's paragraph just before the model's words went over it | the page, before the change, and the change is not made if this fails (`apply_polished`, `apply_instructed`); and after one change of several is accepted (`changes::accept_one`, a failure is a warning and the accept stands) |
+| `original` | the person's paragraph just before the model's words went over it | the page, before the change, and the change is not made if this fails (`apply_polished`, `apply_rewritten`); and after one change of several is accepted (`changes::accept_one`, a failure is a warning and the accept stands) |
 | `ai` | what the model wrote into the paragraph: its inner html right after the change, yellow included | the page, right after the change; a failure is a notice ("could not be kept in the history"), and the change stands, because the `original` is the safety net |
 | `edited` | the paragraph after the person changed model text that was **still pending** (yellow) | `save_note`, below; and a Restore, for what it replaces |
 
@@ -361,7 +362,7 @@ The window reads `list_note_versions`, and the page's paragraphs, when it opens 
   page by then changes nothing and says so. A version under **No longer on the page** is appended as a new paragraph at
   the end of the page (a page that is one empty paragraph is replaced by it); it has a new id, and no history of its own.
 - The Editor menu's run and the chat's Edit mode both write the `ai` row after the change (`apply_polished`,
-  `apply_instructed`).
+  `apply_rewritten`).
 
 ## The Editor menu (replaces the Editor and Simplify windows)
 
@@ -456,15 +457,10 @@ order): it sees that paragraph, its place ("paragraph 3 of 12"), the end of the 
 the one after (240 characters each, context only) and the instruction, so a long note costs more calls and no more
 context, and a small-context model is not asked to hold the page. A paragraph over 1,400 characters is read in parts
 cut at a sentence, one request each (`edits::instruct_parts`). An instruction that names another paragraph gets
-`NONE` from the others. Each answer goes into the page as it arrives. Stop (the Editor button's) ends the asking and
+`NONE` from the others. Each answer goes into the page as it arrives. The model gives back the **whole paragraph as it should now read** (a `TEXT:` line, or `NONE`; a small model that ignores a line format still does this, which is why the earlier `phrase | replacement` lines, thrown away as "nothing needed that change", are gone from Edit mode). Stop (the Editor button's) ends the asking and
 keeps the answers already out. While it runs, `Ed::run` is set, so an Editor-menu rewrite cannot start in the
 middle ("The editor is working on this note"). A paragraph whose request failed is left as it was and the notice
-says so; if every request failed, the first error is shown and the instruction goes back in the box. Each change it proposes (a phrase,
-checked word for word like every other, [[invariants]] #11, #24) replaces the phrase **inside its paragraph as
-yellow ink** (`<span class="ai">`), and the paragraph as the person had it is kept first as an `original` version,
-**once per paragraph per instruction**, and the paragraph as it reads after its changes is kept as an `ai` version.
-A paragraph whose original could not be kept is not changed. A notice says
-how many changes went in.
+says so; if every request failed, the first error is shown and the instruction goes back in the box. The page works out which words differ from the paragraph it sent (`word_diff`, positions never come from the model, [[invariants]] #11, #24) and **only the new ones go in as yellow ink** (`<span class="ai">`, in a colour of its own); the person's own words stay plain. The paragraph as the person had it is kept first as an `original` version, and the paragraph as it reads after is kept as an `ai` version. A paragraph whose original could not be kept is not changed, and neither is one that is no longer what was read. A paragraph that already holds yellow words, or is a side of a split not yet settled (`PageBlock::pending`), is not asked about: the person settles it first, as for the Editor menu, and the notice says some were left as they were. A rewrite drops bold and italic inside its paragraph, as the Editor menu's does. A notice says how many paragraphs were changed.
 
 - **Which page:** `Shell::open_note`. With none open the mode can still be chosen but Send is disabled and the line
   above the box says to open one.
@@ -473,7 +469,7 @@ how many changes went in.
   replacement), after `Ed::flush`, so typing not yet saved is kept and the usual autosave writes the result.
   If not (the Simple layout shows the chat or the page, not both), into a detached copy of the stored body
   (`detached`), which is saved with `save`; a page that is opened later reads it. Both go through
-  `apply_instructed`, a paragraph at a time.
+  `apply_rewritten`, a paragraph at a time.
 - **A page that moved:** each paragraph is compared with what the model read (and again after its original was
   kept): a change whose paragraph differs, or whose phrase is gone or not in one plain run of text (across a
   bold edge, or inside yellow words), is left out and the notice says so.

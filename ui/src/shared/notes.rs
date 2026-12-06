@@ -439,74 +439,13 @@ impl EditKind {
 /// span. The backend reads this one and `class`, and no other.
 pub const WAS_ATTR: &str = "data-was";
 
-/// One proposed replacement, as the backend sends it. `para` counts the page's
-/// blocks that have words in them, from nought.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct EditHint {
-    pub para: usize,
-    #[serde(default)]
-    pub kind: String,
-    #[serde(default)]
-    pub was: String,
-    #[serde(default)]
-    pub now: String,
-}
-
-/// One block of the page as the chat's Edit mode read it: its words. The model
-/// is shown these, and its changes count in them (`EditHint::para`).
+/// One block of the page as the chat's Edit mode read it: its words, which the
+/// model is shown, and whether the paragraph already holds the model's pending
+/// (yellow) words, which Edit mode leaves for the writer to settle first.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PageBlock {
     pub text: String,
-}
-
-/// One change the chat's Edit mode was asked for: a phrase and what is to stand
-/// in its place.
-#[derive(Clone, Debug, PartialEq)]
-pub struct EditRow {
-    /// The row's place in the list.
-    pub id: usize,
-    pub para: usize,
-    pub kind: EditKind,
-    pub was: String,
-    pub now: String,
-}
-
-/// The backend's hints as rows, in the order they came. A hint for a paragraph
-/// the page does not have (the model counted wrong), of a kind not known, that
-/// replaces a phrase the paragraph does not hold or with itself would each do
-/// nothing, so they are left out, and so is a phrase that is already a row.
-pub fn edit_rows(hints: &[EditHint], blocks: &[PageBlock]) -> Vec<EditRow> {
-    let mut rows: Vec<EditRow> = Vec::new();
-    for hint in hints {
-        let Some(block) = blocks.get(hint.para) else { continue };
-        let Some(kind) = EditKind::parse(&hint.kind) else { continue };
-        let (was, now) = (hint.was.trim(), hint.now.trim());
-        if was.is_empty()
-            || now.is_empty()
-            || was == now
-            || !block.text.contains(was)
-            || rows.iter().any(|r| r.para == hint.para && r.was == was)
-        {
-            continue;
-        }
-        rows.push(EditRow {
-            id: rows.len(),
-            para: hint.para,
-            kind,
-            was: was.to_string(),
-            now: now.to_string(),
-        });
-    }
-    rows
-}
-
-/// Where `phrase` first stands in `text`, as the start and end the browser
-/// counts in: UTF-16 units, not bytes.
-pub fn utf16_span(text: &str, phrase: &str) -> Option<(u32, u32)> {
-    let at = text.find(phrase)?;
-    let start = u32::try_from(text[..at].encode_utf16().count()).ok()?;
-    let len = u32::try_from(phrase.encode_utf16().count()).ok()?;
-    Some((start, start + len))
+    pub pending: bool,
 }
 
 /// The word of `text` that a point `at` (in UTF-16 units, as the browser
@@ -564,13 +503,14 @@ pub async fn spell_suggest(word: &str) -> R<Option<Vec<String>>> {
 /// refuses longer (`MAX_INSTRUCTION_CHARS`).
 pub const MAX_INSTRUCTION_CHARS: usize = 1_000;
 
-/// Changes to ONE paragraph as the writer asked, from the chat's edit mode:
-/// `polish` hints, each phrase in `paragraph` word for word and each `para` the
-/// paragraph's `place` (from nought, among the page's blocks that have words in
-/// them). `total` is how many such blocks the page has; `before` and `after` are
-/// the ones beside it, as context. Nothing is applied here. (The backend keeps
-/// `note_instruct`, which reads the whole page in one request; Edit mode no
-/// longer uses it, because a long page overran a small model.)
+/// ONE paragraph as the writer asked it changed, from the chat's edit mode: the
+/// whole paragraph as it should now read, or an empty string when it is to stay
+/// as it is. `place` is the paragraph's number among the page's blocks that have
+/// words in them (from nought) and `total` how many such blocks there are;
+/// `before` and `after` are the ones beside it, as context. Nothing is applied
+/// here. (The backend keeps `note_instruct`, which reads the whole page in one
+/// request; Edit mode no longer uses it, because a long page overran a small
+/// model.)
 pub async fn note_instruct_para(
     paragraph: &str,
     place: usize,
@@ -578,7 +518,7 @@ pub async fn note_instruct_para(
     before: &str,
     after: &str,
     instruction: &str,
-) -> R<Vec<EditHint>> {
+) -> R<String> {
     invoke(
         "note_instruct_para",
         json!({
@@ -1229,14 +1169,6 @@ mod tests {
         assert_eq!(ai_html("  "), "");
     }
 
-    fn edit(para: usize, kind: &str, was: &str, now: &str) -> EditHint {
-        EditHint { para, kind: kind.into(), was: was.into(), now: now.into() }
-    }
-
-    fn block(text: &str) -> PageBlock {
-        PageBlock { text: text.into() }
-    }
-
     #[test]
     fn the_four_kinds_are_named_and_classed_once_each() {
         for k in EditKind::ALL {
@@ -1248,47 +1180,6 @@ mod tests {
         assert_eq!(EditKind::parse("style"), None);
         assert_eq!(EditKind::from_class("ai"), None);
         assert_eq!(EditKind::from_class("chg-yellow"), None);
-    }
-
-    #[test]
-    fn a_hint_that_would_do_nothing_is_not_a_row() {
-        let page = [
-            block("i think rest is kinda part of the work"),
-            block("Other words here"),
-        ];
-        let rows = edit_rows(
-            &[
-                edit(0, "fix", "i think", "I think"),
-                edit(0, "clear", "kinda part", "part"),
-                edit(0, "fix", "i think", "I believe"),
-                edit(0, "nonsense", "rest", "sleep"),
-                edit(0, "fix", "not here", "x"),
-                edit(0, "fix", "rest", "rest"),
-                edit(0, "fix", "rest", " "),
-                edit(5, "fix", "rest", "sleep"),
-                edit(1, "polish", "Other words", "Further words"),
-            ],
-            &page,
-        );
-        let seen: Vec<(usize, EditKind, &str)> =
-            rows.iter().map(|r| (r.para, r.kind, r.was.as_str())).collect();
-        assert_eq!(
-            seen,
-            vec![
-                (0, EditKind::Fix, "i think"),
-                (0, EditKind::Clear, "kinda part"),
-                (1, EditKind::Polish, "Other words"),
-            ]
-        );
-        assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), vec![0, 1, 2]);
-    }
-
-    #[test]
-    fn a_phrase_is_placed_in_the_units_the_browser_counts_in() {
-        assert_eq!(utf16_span("a kinda b", "kinda"), Some((2, 7)));
-        // One UTF-16 unit each for the accented letters, two for the emoji.
-        assert_eq!(utf16_span("żółć 😀 kinda", "kinda"), Some((8, 13)));
-        assert_eq!(utf16_span("abc", "d"), None);
     }
 
     #[test]

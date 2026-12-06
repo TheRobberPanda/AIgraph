@@ -12,6 +12,12 @@
   with its place in the note and a glimpse of its neighbours, so a long note no
   longer gets skipped and a small-context model has no trouble. The Editor
   button's Stop ends it.
+- **Edit mode no longer answers "nothing needed that change" to everything.** It
+  asked the model for exact phrases in a strict format, and a small model that
+  gave back the rewritten paragraph instead had every answer thrown away. It now
+  asks for the whole paragraph, and only the words that differ show as the
+  model's. Paragraphs that still have the model's yellow words waiting are left
+  for you to accept or revert first.
 - **The model's colour stays after you accept.** Accepted words keep their tint
   by default (Settings, Appearance turns it off).
 - **Starting an 8B model no longer freezes the machine.** The context length is
