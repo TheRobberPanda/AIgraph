@@ -643,6 +643,10 @@ pub struct EmbeddedStatus {
     /// Bytes on disk for each of `downloaded`, in the same order.
     #[serde(default)]
     pub downloaded_bytes: Vec<f64>,
+    /// The longest context each of `downloaded` was trained for, in the same
+    /// order; 0 where its header does not say.
+    #[serde(default)]
+    pub downloaded_contexts: Vec<f64>,
     pub download_gb: f64,
     pub host: String,
 }

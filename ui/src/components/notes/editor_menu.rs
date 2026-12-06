@@ -27,10 +27,10 @@
 //! same way (left as it is, formatting and all, when only the breaks are new),
 //! then cut into blocks (`changes::split_block`) that are settled together, with
 //! no struck-through words.
-//! Undo (Ctrl+Z) may not take a rewrite back, since the page is changed
-//! from outside the browser's editing commands; the kept original is what
-//! brings it back (the cross beside the paragraph, or on a change in the
-//! right-click menu; History holds every stage).
+//! Ctrl+Z takes a whole run back in one press (`decisions`: the page as the run
+//! found it is kept, and put back), and Ctrl+Y makes it again. The kept
+//! original is what brings one paragraph back (the cross beside the paragraph,
+//! or on a change in the right-click menu; History holds every stage).
 
 use futures::StreamExt;
 use leptos::ev;
@@ -39,7 +39,7 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{Element, Node};
 
-use super::{changes, comments};
+use super::{changes, comments, decisions};
 use super::{
     block_at, block_by_pid, blocks, holds, keep_selection, partial, pid_of, read_infos, selection,
     Ed,
@@ -354,6 +354,8 @@ async fn run_rewrite(ed: Ed, ticked: Vec<Task>, scope: Option<(usize, usize)>) {
     }
     let total = jobs.len();
     let _ = ed.run.try_set(Some((0, total)));
+    // The page as the run found it, so that one Ctrl+Z puts all of it back.
+    let started = decisions::snapshot(ed);
 
     // In page order, `POLISH_PARALLEL` at a time: each reply is dealt with as it
     // comes, and the next paragraph is sent when a place is free.
@@ -378,6 +380,7 @@ async fn run_rewrite(ed: Ed, ticked: Vec<Task>, scope: Option<(usize, usize)>) {
     }
     let stopped = ed.stop.try_get_value() == Some(true);
     let _ = ed.run.try_set(None);
+    decisions::record(ed, started);
     ed.flush().await;
 
     if tally.rewrote + tally.commented + tally.unchanged == 0 && tally.skipped > 0 {

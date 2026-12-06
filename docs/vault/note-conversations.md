@@ -108,7 +108,7 @@ recorded and read back, and nothing draws them.
 | `use_conversations`, `use_conversations_by_note` (re-read on `session:archived`, `notes:changed`, `SESSIONS_CHANGED`) | `ui/src/components/conv_rail.rs` |
 | **Child rows**, **more/less**, **noteless section**, the row menu | `ui/src/components/notes_list.rs` (`lines_of`, `conv_row`, `more_row`, `loose_row`) |
 | Dragging a conversation's row | `ui/src/components/notes_list/drag.rs` (`DragLayer`) |
-| `ChatHistory`: "Conversations" in the chat's head, a find box over the folder's conversations | `ui/src/components/chat_history.rs`, placed by `places::chat_history` |
+| `ChatHistory`: "Conversations" in the chat's head, a find box over the folder's conversations, and the + button beside it ("New conversation", `Shell::start_new`) | `ui/src/components/chat_history.rs`, placed by `places::chat_history` |
 | CSS (`rail-child`, `has-kids`, `rail-conv-row`, `rail-more*`, `rail-loose`, `rail-drop`, `rail-drag`) | `src/styles/conv-rail.css`, imported by `src/main.ts` |
 | CSS (`chat-hist*`, `chat-bar`, `ws-head-name`) | `src/styles/chat-modes.css` |
 

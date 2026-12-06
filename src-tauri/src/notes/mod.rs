@@ -1,7 +1,9 @@
 //! The notebook: pages of rich text, some of it written by the model.
 //!
 //! A note's body is a small HTML subset and nothing else. Block elements are
-//! `p`, `h1`, `h2`, `h3` and `blockquote`; inline ones are `em`, `strong`, `u`
+//! `p`, `h1`, `h2`, `h3` and `blockquote`, and a list item, which is a `p` that
+//! carries `data-li` (one item a block, so every item has its own id and the
+//! rewrites can reach it; a pasted `<li>` is still a plain paragraph); inline ones are `em`, `strong`, `u`
 //! (underline), `mark` (the writer's highlighter), `br` and `<span class="ai">`
 //! for words the model wrote, which the editor draws in another colour: `ai-N`
 //! after `ai` (N below [`AI_HUES`]) picks which, so each edit has its own. The
@@ -133,6 +135,8 @@ enum Kind {
     H2,
     H3,
     Quote,
+    /// A list item: written as `<p data-li="">`.
+    Item,
 }
 
 /// How far a change's original may stretch in a stored body, entities and all.
@@ -392,7 +396,7 @@ impl Builder {
         }
         match name {
             "p" | "div" => {
-                let kind = self.plain_kind();
+                let kind = if t.item { Kind::Item } else { self.plain_kind() };
                 self.start_block(kind, t.pid.clone(), t.split.clone());
             }
             "h1" => self.start_block(Kind::H1, t.pid.clone(), t.split.clone()),
@@ -502,6 +506,8 @@ struct Tag {
     pid: Option<String>,
     /// A block's `data-split`, held to the same rule: it names an id.
     split: Option<String>,
+    /// Whether it has a `data-li` attribute, whatever its value: a list item.
+    item: bool,
     /// Where the tag ends, just past its `>`.
     end: usize,
 }
@@ -547,6 +553,7 @@ fn lex(html: &str, at: usize) -> Option<Markup> {
     let mut was = None;
     let mut pid = None;
     let mut split = None;
+    let mut item = false;
     loop {
         while i < limit && (b[i].is_ascii_whitespace() || b[i] == b'/') {
             i += 1;
@@ -569,6 +576,7 @@ fn lex(html: &str, at: usize) -> Option<Markup> {
         let is_was = b[name_from..i].eq_ignore_ascii_case(b"data-was");
         let is_pid = b[name_from..i].eq_ignore_ascii_case(b"data-pid");
         let is_split = b[name_from..i].eq_ignore_ascii_case(b"data-split");
+        item |= b[name_from..i].eq_ignore_ascii_case(b"data-li");
         while i < limit && b[i].is_ascii_whitespace() {
             i += 1;
         }
@@ -630,7 +638,7 @@ fn lex(html: &str, at: usize) -> Option<Markup> {
             }
         }
     }
-    Some(Markup::Tag(Tag { name, closing, ai, kept, hue, edit, was, pid, split, end: i }))
+    Some(Markup::Tag(Tag { name, closing, ai, kept, hue, edit, was, pid, split, item, end: i }))
 }
 
 /// Where the content of a `script` or `style` element ends, just past its
@@ -772,9 +780,13 @@ fn write_blocks(blocks: &[Block]) -> String {
             Kind::H2 => "h2",
             Kind::H3 => "h3",
             Kind::Quote => "blockquote",
+            Kind::Item => "p",
         };
         out.push('<');
         out.push_str(tag);
+        if block.kind == Kind::Item {
+            out.push_str(" data-li=\"\"");
+        }
         for (name, id) in [(" data-pid=\"", &block.pid), (" data-split=\"", &block.split)] {
             if let Some(id) = id {
                 out.push_str(name);
@@ -1044,6 +1056,7 @@ pub fn to_markdown(title: &str, body: &str) -> String {
     if !title.is_empty() {
         blocks.push(format!("# {title}"));
     }
+    let mut prev_item = false;
     for block in parse(body) {
         let mut inline = String::new();
         markdown_nodes(&block.nodes, &mut inline);
@@ -1051,13 +1064,25 @@ pub fn to_markdown(title: &str, body: &str) -> String {
         if inline.is_empty() {
             continue;
         }
-        blocks.push(match block.kind {
+        let text = match block.kind {
             Kind::Para => inline.replace('\n', "  \n"),
             Kind::H1 => format!("# {}", inline.replace('\n', " ")),
             Kind::H2 => format!("## {}", inline.replace('\n', " ")),
             Kind::H3 => format!("### {}", inline.replace('\n', " ")),
             Kind::Quote => format!("> {}", inline.replace('\n', "  \n> ")),
-        });
+            Kind::Item => format!("- {}", inline.replace('\n', "  \n  ")),
+        };
+        let item = block.kind == Kind::Item;
+        match blocks.last_mut() {
+            // The items of one list sit on consecutive lines, or markdown reads
+            // each as a list of its own.
+            Some(last) if item && prev_item => {
+                last.push('\n');
+                last.push_str(&text);
+            }
+            _ => blocks.push(text),
+        }
+        prev_item = item;
     }
     if blocks.is_empty() {
         return String::new();
@@ -1886,6 +1911,7 @@ mod tests {
     fn assert_only_allowed_tags(out: &str) {
         let allowed = [
             "p>",
+            "p data-li=\"\">",
             "/p>",
             "h1>",
             "/h1>",
@@ -1967,6 +1993,27 @@ mod tests {
     #[test]
     fn markdown_quotes_keep_their_line_breaks() {
         assert_eq!(to_markdown("", "<blockquote>a<br>b</blockquote>"), "> a  \n> b\n");
+    }
+
+    #[test]
+    fn a_list_item_is_a_paragraph_that_says_so_and_keeps_its_id() {
+        let body = "<p>one</p><p data-li=\"\" data-pid=\"item01\">two</p><p data-li>three</p>";
+        let kept = sanitise(body);
+        assert_eq!(
+            kept,
+            "<p>one</p><p data-li=\"\" data-pid=\"item01\">two</p><p data-li=\"\">three</p>"
+        );
+        assert_eq!(sanitise(&kept), kept, "idempotent");
+        // Only the bare attribute is read: a value, or any other attribute, adds nothing.
+        assert_eq!(sanitise("<p data-li=\"x\" onclick=\"y\">a</p>"), "<p data-li=\"\">a</p>");
+    }
+
+    #[test]
+    fn markdown_writes_a_run_of_items_as_one_list() {
+        assert_eq!(
+            to_markdown("", "<p>a</p><p data-li=\"\">x</p><p data-li=\"\">y</p><p>b</p>"),
+            "a\n\n- x\n- y\n\nb\n"
+        );
     }
 
     #[test]

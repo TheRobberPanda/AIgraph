@@ -99,7 +99,7 @@ words, the UI word is what the person sees and the code word is in parentheses.
 - **Style hint** — a proposed role (title, heading, quote, text) and phrases to italicise for one
   paragraph of a page (`note_styles`, `StyleHint`). The phrases are checked verbatim. No window asks for it now.
 - **Edit hint** — a proposed replacement of one exact phrase (`EditHint`, `notes/edits.rs`), of kind `fix`, `clear`,
-  `tighten` or `polish`. The chat's **Edit** mode (`note_instruct`) is what uses them now: each goes into the
+  `tighten` or `polish`. The chat's **Edit** mode (`note_instruct_para`) is what uses them now: each goes into the
   page as yellow ink in place of the phrase, with the paragraph's original kept first.
 - **Tracked change** — `<span class="chg-KIND" data-was="…">`, an older Editor's replacement that waited to be
   accepted or reverted. Still drawn and still has its hover menu; nothing makes a new one.
@@ -108,7 +108,7 @@ words, the UI word is what the person sees and the code word is in parentheses.
   the check on the right-click menu for one change). Only the words that are new are ink; the ones that were there
   stay plain.
 - **Accepted words** — `<span class="ai-kept">`: what the model wrote and the person took. Theirs in every way;
-  tinted only with the setting `ai_tint_kept`.
+  tinted unless the setting `ai_tint_kept` is turned off (it is on by default).
 - **Paragraph id (`pid`)** — the `data-pid` every block of a note carries (`notes::assign_pids`). Versions and
   editor's notes are tied to it.
 - **Version** — one kept stage of a paragraph (`note_versions`): `original` (what it said before the model's words went

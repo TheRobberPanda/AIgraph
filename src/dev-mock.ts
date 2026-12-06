@@ -476,7 +476,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
     rail_convs_per_note: 2,
     answer_styles: [],
     accent: "",
-    ai_tint_kept: false,
+    ai_tint_kept: true,
     show_markers: true,
     presets: [],
     router_routes: {},
@@ -890,6 +890,21 @@ const handlers: Record<string, (a: Args) => unknown> = {
       for (const [was, now] of rules) if (p.includes(was)) hints.push({ para, kind: "polish", was, now });
     });
     return hints;
+  },
+  // The same, one paragraph at a time, as Edit mode now asks.
+  note_instruct_para: async (a) => {
+    await wait(300);
+    if (!String(a.instruction ?? "").trim()) throw "Say what to change in the note.";
+    const rules: [string, string][] = [
+      ["Ideas for the Tuesday review", "Agenda for the Tuesday review"],
+      ["keep it to twenty minutes", "hold it to twenty minutes"],
+      ["and nobody presents slides", "and nobody shows slides"],
+      ["You asked whether a habit survives a bad mood", "You asked whether a habit outlasts a bad mood"],
+    ];
+    const paragraph = String(a.paragraph ?? "");
+    return rules
+      .filter(([was]) => paragraph.includes(was))
+      .map(([was, now]) => ({ para: a.place, kind: "polish", was, now }));
   },
   note_edit_other: async (a) => {
     await wait(700);

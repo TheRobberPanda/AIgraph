@@ -278,11 +278,16 @@ pub(super) fn chat_history(sh: &Shell) -> AnyView {
     let current = sh.resumed_id;
     let folder = sh.folder_sig;
     let busy = Signal::from(sh.opening_now);
+    let sh_new = sh.clone();
     view! {
         <ChatHistory
             folder=folder
             current=current
             busy=busy
+            on_new=cb(move |()| {
+                let sh = sh_new.clone();
+                leptos::task::spawn_local(async move { sh.start_new().await });
+            })
             on_open=cb(move |id: i64| {
                 let sh = sh.clone();
                 leptos::task::spawn_local(async move { sh.resume(id).await });

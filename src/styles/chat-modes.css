@@ -150,7 +150,10 @@
   letter-spacing: 0;
   text-transform: none;
 }
-.chat-hist-find { flex: none; width: 100%; font-size: 0.8rem; }
+/* The find box and, beside it, the button that starts a conversation. */
+.chat-hist-bar { flex: none; display: flex; align-items: center; gap: 0.3rem; }
+.chat-hist-find { flex: 1; min-width: 0; font-size: 0.8rem; }
+.chat-hist-new { flex: none; }
 .chat-hist-list { flex: 1; min-height: 0; overflow-y: auto; }
 .chat-hist-none { margin: 0.4rem 0.55rem; font-size: 0.76rem; color: var(--muted); }
 .chat-hist-row {

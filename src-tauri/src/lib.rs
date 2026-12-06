@@ -294,6 +294,7 @@ pub fn run() {
             commands::note_edit_other,
             commands::note_simplify,
             commands::note_instruct,
+            commands::note_instruct_para,
             commands::note_polish,
             commands::add_note_version,
             commands::list_note_versions,

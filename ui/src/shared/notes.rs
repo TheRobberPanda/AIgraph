@@ -564,11 +564,33 @@ pub async fn spell_suggest(word: &str) -> R<Option<Vec<String>>> {
 /// refuses longer (`MAX_INSTRUCTION_CHARS`).
 pub const MAX_INSTRUCTION_CHARS: usize = 1_000;
 
-/// Changes to the page as the writer asked, from the chat's edit mode:
-/// `polish` hints over the plain texts of the page's blocks that have words in
-/// them, each phrase in its paragraph word for word. Nothing is applied here.
-pub async fn note_instruct(paragraphs: &[String], instruction: &str) -> R<Vec<EditHint>> {
-    invoke("note_instruct", json!({ "paragraphs": paragraphs, "instruction": instruction })).await
+/// Changes to ONE paragraph as the writer asked, from the chat's edit mode:
+/// `polish` hints, each phrase in `paragraph` word for word and each `para` the
+/// paragraph's `place` (from nought, among the page's blocks that have words in
+/// them). `total` is how many such blocks the page has; `before` and `after` are
+/// the ones beside it, as context. Nothing is applied here. (The backend keeps
+/// `note_instruct`, which reads the whole page in one request; Edit mode no
+/// longer uses it, because a long page overran a small model.)
+pub async fn note_instruct_para(
+    paragraph: &str,
+    place: usize,
+    total: usize,
+    before: &str,
+    after: &str,
+    instruction: &str,
+) -> R<Vec<EditHint>> {
+    invoke(
+        "note_instruct_para",
+        json!({
+            "paragraph": paragraph,
+            "place": place,
+            "total": total,
+            "before": before,
+            "after": after,
+            "instruction": instruction,
+        }),
+    )
+    .await
 }
 
 /// Another replacement for the phrase of a change: `was` is the phrase as the

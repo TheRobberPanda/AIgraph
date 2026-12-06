@@ -3773,6 +3773,26 @@ pub async fn delete_session(
     session_id: i64,
 ) -> Result<(), String> {
     let noted = state.store.lock().await.trash_session(session_id).map_err(|e| e.to_string())?;
+    // If it is the conversation being had again, the chat must not keep it:
+    // filing what is on screen would extend a row that is gone, fail, and leave
+    // the person stuck on a conversation they deleted.
+    let live = *state.continuing.lock().await == Some(session_id);
+    if live {
+        let model = state.active.lock().await.as_ref().map(|a| a.model.clone()).unwrap_or_default();
+        *state.conversation.lock().await = Some(Conversation::new(&model));
+        state.forks.lock().await.clear();
+        *state.continuing.lock().await = None;
+        state.chat_notes.lock().await.clear();
+        state.chat_modes.lock().await.clear();
+        *state.chat_home.lock().await = None;
+        *state.session.lock().await = None;
+        persist_live(&state, None).await;
+        // The window clears the chat on this, as for any ended conversation.
+        let _ = app.emit(
+            "session:archived",
+            Archived { session_id, reason: EndReason::Done, turn_count: 0 },
+        );
+    }
     // The notes went to the bin with it; their markdown copies go too.
     let dir = notes_dir(&state);
     for id in &noted {
@@ -7882,6 +7902,50 @@ pub async fn note_instruct(
     )
     .await?;
     Ok(edits::parse_instructed(&reply, &paragraphs))
+}
+
+/// Changes to ONE paragraph as the writer asked for them, from the chat's edit
+/// mode: the same as `note_instruct` for a page of one, with the page's size and
+/// the paragraphs either side to go by. `place` is the paragraph's number in the
+/// page from 0 (put on each hint), `total` how many paragraphs the page has,
+/// `before` and `after` the ones beside it, cut short here. A long paragraph is
+/// read in parts, one request each. Nothing is applied or stored here. Every hint
+/// is a `polish` change whose phrase is in `paragraph` word for word. A request
+/// that fails ends this paragraph's changes and no other's. Reasoning is off, and
+/// the store lock is not held while the model reads.
+#[tauri::command]
+pub async fn note_instruct_para(
+    state: State<'_, AppState>,
+    paragraph: String,
+    place: usize,
+    total: usize,
+    before: String,
+    after: String,
+    instruction: String,
+) -> Result<Vec<crate::notes::edits::EditHint>, String> {
+    use crate::notes::edits;
+    edits::check_instruction(&instruction)?;
+    let parts = edits::instruct_parts(&paragraph);
+    let mut lines = String::new();
+    for (n, part) in parts.iter().enumerate() {
+        let reply = note_model(
+            &state,
+            edits::instruct_para_system(),
+            edits::instruct_para_request(
+                &instruction,
+                part,
+                (place, total.max(place + 1)),
+                (n, parts.len()),
+                &before,
+                &after,
+            ),
+            Some(false),
+        )
+        .await?;
+        lines.push_str(&reply);
+        lines.push('\n');
+    }
+    Ok(edits::parse_instructed_para(&lines, &paragraph, place))
 }
 
 /// Another replacement for the phrase of a tracked change, when the writer does

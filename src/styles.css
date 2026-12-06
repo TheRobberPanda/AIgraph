@@ -2538,14 +2538,17 @@ textarea.field:focus-visible { outline-offset: -3px; }
 /* The guessed next line, drawn behind the box in the box's own metrics so it
    wraps where the typed text would. `pre-wrap` and the shared font are what
    keep the grey text sitting exactly after the cursor rather than near it. */
-.composer-field { position: relative; }
+/* One grid cell holds both, so the field is as tall as the taller of the typed
+   text and the guess. The guess used to be pinned over a one-line box and its
+   second line was cut off under the buttons. */
+.composer-field { position: relative; display: grid; }
+.composer-field > * { grid-area: 1 / 1; min-width: 0; }
 .composer-ghost {
-  position: absolute; inset: 0;
+  align-self: start;
   padding: 0.4rem 0;
   font: inherit; font-size: 0.9rem; line-height: inherit;
   white-space: pre-wrap; overflow-wrap: anywhere;
   color: var(--faint); pointer-events: none;
-  overflow: hidden;
 }
 .composer-ghost-typed { visibility: hidden; }
 .composer-ghost kbd {
@@ -5830,8 +5833,6 @@ textarea.field.book-ch-plan { margin-top: 0.35rem; font-size: 0.8rem; color: var
   transition: background 0.15s, border-color 0.15s, color 0.15s;
 }
 .source-tab.source-cloud { --side: var(--gold); }
-/* The second row's one button, under the cloud one. */
-.source-tab.source-server { grid-column: 2; }
 .source-tab svg { flex: none; width: 22px; height: 22px; color: var(--side); opacity: 0.7; }
 .source-tab:hover { color: var(--fg); border-color: color-mix(in srgb, var(--side) 55%, var(--line)); }
 .source-tab.on {
@@ -6865,7 +6866,7 @@ span.cat-mgr-hint { color: var(--muted); overflow: hidden; text-overflow: ellips
   border: 1px solid var(--line); border-radius: 0.4rem;
   font-size: 0.78rem; white-space: pre-wrap; word-break: break-all;
 }
-.source-tab.source-mcp { --side: var(--accent); width: 100%; margin: -0.4rem 0 0.9rem; }
+.source-tab.source-mcp { --side: var(--accent); }
 
 /* A repeat beside its original: two files, each scrolling on its own. */
 .sheet.sheet-compare { width: 96vw !important; }
@@ -6954,7 +6955,7 @@ mark.repeated-word {
 /* Behind a row's actions opened over its title: the rest of the window goes dark. */
 .context-dim { position: fixed; z-index: 119; border-radius: 6px; background: rgba(0, 0, 0, 0.7); }
 /* Laid over the right-clicked row: icons in one line inside its box, like
-   part of its title, with the row showing through where they are not. */
+   part of its title, covering the row's words. */
 .context-menu.over {
   box-sizing: border-box;
   max-width: none;
@@ -6964,7 +6965,10 @@ mark.repeated-word {
   gap: 0.3rem;
   overflow: hidden;
   padding: 0 0.4rem;
-  background: transparent;
+  /* Opaque: the row's own words used to show between the icons and run into
+     them. */
+  background: var(--surface-lift);
+  border-radius: 6px;
   border: none;
   box-shadow: none;
 }
@@ -7050,8 +7054,10 @@ mark.repeated-word {
   opacity: 0;
   animation: rail-menu-open 0.18s ease forwards;
 }
+/* Room for the icons to wrap onto a third line in a narrow rail; at 4rem the
+   second line was cut off. */
 @keyframes rail-menu-open {
-  to { max-height: 4rem; opacity: 1; }
+  to { max-height: 9rem; opacity: 1; }
 }
 /* The unfolded actions read as their own thing, not a second row of the
    conversation: inset from the row, on their own panel, under a hairline. */

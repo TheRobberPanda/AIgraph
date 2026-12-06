@@ -20,6 +20,10 @@ pub const PID_ATTR: &str = "data-pid";
 /// backend keeps it on save.
 pub const SPLIT_ATTR: &str = "data-split";
 
+/// The attribute that makes a paragraph a list item. The backend keeps it on save
+/// (`notes::Kind::Item`) and writes `- ` for it in Markdown.
+pub const ITEM_ATTR: &str = "data-li";
+
 /// How many paragraphs are with the model at once. A local model takes them in
 /// turn anyway; a hosted one takes a few together.
 pub const POLISH_PARALLEL: usize = 3;

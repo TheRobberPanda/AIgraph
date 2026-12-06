@@ -102,7 +102,7 @@ fn Slider(
     #[prop(into)] label: String,
     #[prop(optional, into)] hint: Option<String>,
     min: f64,
-    max: f64,
+    #[prop(into)] max: Signal<f64>,
     step: f64,
     #[prop(into)] value: Signal<f64>,
     #[prop(into)] display: Signal<String>,
@@ -118,7 +118,7 @@ fn Slider(
                 type="range"
                 class="scale-slider"
                 min=min
-                max=max
+                max=move || max.get()
                 step=step
                 prop:value=move || value.get().to_string()
                 // Moved live, saved on release: saving every frame of a drag
@@ -143,6 +143,11 @@ pub fn RuntimePanel(
     running: Signal<bool>,
     /// Stop it and start it again, so it reads these settings.
     on_reload: Callback<(), Reload>,
+    /// The longest context the model that will run was trained for, or 0 where
+    /// that is not known. The slider stops there: asking for more only costs
+    /// memory the model cannot use.
+    #[prop(into)]
+    max_context: Signal<f64>,
 ) -> impl IntoView {
     let settings = RwSignal::new(None::<Settings>);
     let reloading = RwSignal::new(false);
@@ -292,6 +297,16 @@ pub fn RuntimePanel(
             && settings.with(|s| s.as_ref().is_some_and(|s| s.runtime.gpu_layers > 0.0))
     };
 
+    // The ladder up to what the model can hold: the stops at or below its
+    // trained context, and never fewer than the first one.
+    let top_stop = move || {
+        let max = max_context.get();
+        if max <= 0.0 {
+            return (CONTEXTS.len() - 1) as f64;
+        }
+        CONTEXTS.iter().rposition(|c| *c <= max).unwrap_or(0) as f64
+    };
+
     let no_engine = move || status.with(|s| s.as_ref().map_or(true, |s| !s.server_ready));
 
     let reload = move || {
@@ -426,8 +441,11 @@ pub fn RuntimePanel(
                         label="Context"
                         hint="how much it holds at once — costs memory"
                         min=0.0
-                        max=(CONTEXTS.len() - 1) as f64
+                        max=Signal::derive(top_stop)
                         step=1.0
+                        // A value saved for a bigger model shows as the biggest
+                        // this one has; the server is started with no more
+                        // than that either way.
                         value=Signal::derive(move || {
                             settings
                                 .with(|s| {
@@ -436,13 +454,17 @@ pub fn RuntimePanel(
                                         .map(|s| stop(&CONTEXTS, s.runtime.context_length))
                                         .unwrap_or_default()
                                 })
+                                .min(top_stop())
                         })
                         display=Signal::derive(move || {
                             settings
                                 .with(|s| {
                                     s
                                         .as_ref()
-                                        .map(|s| tokens(s.runtime.context_length))
+                                        .map(|s| {
+                                            let top = CONTEXTS[top_stop() as usize];
+                                            tokens(s.runtime.context_length.min(top))
+                                        })
                                         .unwrap_or_default()
                                 })
                         })

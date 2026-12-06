@@ -65,6 +65,11 @@ pub struct Settings {
     /// new one. Field default `false` for the same reason as above.
     #[serde(default)]
     pub context_rebased: bool,
+    /// Whether `ai_tint_kept` has been moved to its new default, on. Settings
+    /// written while it was off by default lack this and are turned on once on
+    /// load. Field default `false` for the same reason as above.
+    #[serde(default)]
+    pub ai_tint_rebased: bool,
     /// File a conversation by itself once it has gone quiet.
     ///
     /// Off. Walking away from a half-finished thought and coming back to find
@@ -215,8 +220,9 @@ pub struct Settings {
     /// The accent colour, as a hex string. Empty means the theme's own.
     pub accent: String,
     /// Whether the model's words keep a dimmed tint of the accent once the
-    /// writer has accepted them. Off. Only how the page draws them: the mark
-    /// is kept either way, so the switch reaches past accepts too.
+    /// writer has accepted them. On, so what the model wrote stays visible in a
+    /// page. Only how the page draws them: the mark is kept either way, so the
+    /// switch reaches past accepts too.
     pub ai_tint_kept: bool,
     /// Whether the small markers beside a note are drawn: that it was made from
     /// a conversation, how much of it is on the map. On.
@@ -774,6 +780,7 @@ impl Default for Settings {
             ui_scale: 100,
             ui_scale_rebased: true,
             context_rebased: true,
+            ai_tint_rebased: true,
             auto_file: false,
             idle_minutes: 10,
             transcripts_dir: String::new(),
@@ -813,7 +820,7 @@ impl Default for Settings {
             rail_convs_per_note: default_rail_convs_per_note(),
             current_folder: crate::store::ROOT_FOLDER,
             accent: String::new(),
-            ai_tint_kept: false,
+            ai_tint_kept: true,
             show_markers: true,
             presets: default_presets(),
             router_routes: Default::default(),
@@ -852,6 +859,13 @@ impl Settings {
                 rt.ollama_context = DEFAULT_CONTEXT;
             }
             loaded.context_rebased = true;
+        }
+        if !loaded.ai_tint_rebased {
+            // The tint was off by default, so an old file's `false` is almost
+            // always the default and not a choice. Turned on once; switching it
+            // off afterwards sticks.
+            loaded.ai_tint_kept = true;
+            loaded.ai_tint_rebased = true;
         }
         // Pin here rather than at the call site: every way into the app reads
         // settings, and only one of them would remember to do this.
@@ -914,6 +928,23 @@ mod tests {
         assert_eq!(back.theme, Theme::Dark);
         assert_eq!(back.idle_minutes, 5);
         assert_eq!(back.chat.unwrap().model, "m");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_ai_tint_is_on_by_default_and_turned_on_once_for_an_old_file() {
+        assert!(Settings::default().ai_tint_kept);
+        let dir = tmpdir("tint");
+        std::fs::write(Settings::path(&dir), r#"{"ai_tint_kept":false}"#).unwrap();
+        let back = Settings::load(&dir);
+        assert!(back.ai_tint_kept, "the old default is replaced");
+        assert!(back.ai_tint_rebased);
+
+        // Once migrated, switching it off is respected.
+        let mut s = back;
+        s.ai_tint_kept = false;
+        s.save(&dir).unwrap();
+        assert!(!Settings::load(&dir).ai_tint_kept);
         std::fs::remove_dir_all(&dir).ok();
     }
 

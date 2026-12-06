@@ -1,8 +1,11 @@
-//! Undo and redo for what the writer decided about the model's words.
+//! Undo and redo for what changed the page from code: what the writer decided
+//! about the model's words, and what the editor wrote, a rewrite, a list, a
+//! restored version or the model's words put in after a paragraph.
 //!
-//! Accept and deny change the page from code, and the browser's own undo knows
-//! nothing of what code does, so each decision is remembered here as the page
-//! just before and just after it. Ctrl+Z puts the earlier page back only while
+//! The browser's own undo knows nothing of what code does, so each such change is
+//! remembered here as the page just before and just after it. A run that takes
+//! a while (the Editor menu, Edit mode) is one change, taken from the page it
+//! started on to the page it left, so one press takes the whole run back. Ctrl+Z puts the earlier page back only while
 //! the page still reads exactly as the decision left it: whatever was typed
 //! since is the browser's to take back first. The kept originals travel with the
 //! page, or a decision taken back would be read wrongly when the note is next
@@ -21,7 +24,7 @@ const KEPT: usize = 40;
 
 /// The page, and what is known beside it, at one moment.
 #[derive(Clone, Default)]
-struct Page {
+pub(super) struct Page {
     html: String,
     originals: HashMap<String, String>,
     /// The paragraphs being shown as they were.
@@ -109,6 +112,20 @@ fn page(ed: Ed) -> Option<Page> {
 pub(super) fn decide(ed: Ed, act: impl FnOnce()) {
     let before = page(ed);
     act();
+    if let (Some(before), Some(after)) = (before, page(ed)) {
+        ed.decisions.try_update_value(|d| d.remember(before, after));
+    }
+}
+
+/// The page as it stands, to be set against the page after a change that takes
+/// a while: see `record`.
+pub(super) fn snapshot(ed: Ed) -> Option<Page> {
+    page(ed)
+}
+
+/// Remember the change that took the page from `before` (a `snapshot`) to what it
+/// is now. Nothing is remembered if the page reads the same.
+pub(super) fn record(ed: Ed, before: Option<Page>) {
     if let (Some(before), Some(after)) = (before, page(ed)) {
         ed.decisions.try_update_value(|d| d.remember(before, after));
     }

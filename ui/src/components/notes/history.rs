@@ -22,7 +22,7 @@ use leptos::prelude::*;
 use web_sys::Element;
 
 use super::{
-    block_by_pid, blocks, comments, detached, keep_selection, live_editor, page_is_blank, pid_of,
+    block_by_pid, blocks, comments, decisions, detached, keep_selection, live_editor, page_is_blank, pid_of,
     save, settled, Ed,
 };
 use crate::components::kit::Sheet;
@@ -142,6 +142,8 @@ async fn restore(id: i64, pid: &str, chosen: &str, on_page: bool) -> Result<Rest
         }
     };
 
+    // The page as it is, for Ctrl+Z to put back; nothing for a note that is not open.
+    let started = live.and_then(decisions::snapshot);
     if on_page {
         let Some(block) = block_by_pid(&doc, pid) else { return Ok(Restored::Moved) };
         let versions = list_note_versions(id).await?;
@@ -163,6 +165,7 @@ async fn restore(id: i64, pid: &str, chosen: &str, on_page: bool) -> Result<Rest
         Some(ed) => {
             // Marked changed, and written now: the history is read again at once.
             ed.touch();
+            decisions::record(ed, started);
             ed.reposition();
             comments::relayout(ed);
             ed.flush().await;

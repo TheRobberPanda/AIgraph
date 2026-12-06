@@ -15,6 +15,7 @@ use crate::format::{auto_name, long_date};
 use crate::local::{frame, listen_dom};
 use crate::shared::chat::{list_sessions, SessionSummary};
 use crate::shared::escape::use_escape_layer;
+use crate::icons::IconPlus;
 use crate::shared::i18n::{t, tv};
 
 /// What a conversation is called here, as its head in the chat calls it.
@@ -54,6 +55,8 @@ pub fn ChatHistory(
     #[prop(into)] folder: Signal<Option<i64>>,
     #[prop(into)] current: Signal<Option<i64>>,
     on_open: Callback<i64>,
+    /// Start a conversation of its own: the one on screen is filed first.
+    on_new: Callback<()>,
     #[prop(into)] busy: Signal<bool>,
 ) -> impl IntoView {
     let open = RwSignal::new(false);
@@ -78,6 +81,7 @@ pub fn ChatHistory(
                     open=open
                     busy=busy
                     on_open=on_open
+                    on_new=on_new
                 />
             </Show>
         </div>
@@ -94,6 +98,7 @@ fn Menu(
     open: RwSignal<bool>,
     busy: Signal<bool>,
     on_open: Callback<i64>,
+    on_new: Callback<()>,
 ) -> impl IntoView {
     use_escape_layer(move || {
         let _ = open.try_set(false);
@@ -125,15 +130,30 @@ fn Menu(
 
     view! {
         <div class="chat-hist-menu">
-            <input
-                class="field chat-hist-find"
-                type="search"
-                node_ref=find
-                placeholder=move || t("chat_history_find")
-                aria-label=move || t("chat_history_find")
-                prop:value=move || query.get()
-                on:input=move |e| query.set(event_target_value(&e))
-            />
+            <div class="chat-hist-bar">
+                <input
+                    class="field chat-hist-find"
+                    type="search"
+                    node_ref=find
+                    placeholder=move || t("chat_history_find")
+                    aria-label=move || t("chat_history_find")
+                    prop:value=move || query.get()
+                    on:input=move |e| query.set(event_target_value(&e))
+                />
+                <button
+                    type="button"
+                    class="icon-btn chat-hist-new"
+                    data-tip=move || t("chat_new")
+                    aria-label=move || t("chat_new")
+                    disabled=move || busy.get()
+                    on:click=move |_| {
+                        open.set(false);
+                        on_new.run(());
+                    }
+                >
+                    <IconPlus />
+                </button>
+            </div>
             <div class="chat-hist-list" role="menu">
                 {move || {
                     let Some(rows) = all.with(|a| {

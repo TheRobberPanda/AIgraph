@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+- **A List button in the note editor.** Turn the paragraphs you have selected
+  into bullet points, or back. Enter on an empty bullet ends the list. Lists are
+  kept in exports and in the Markdown copy (`- item`).
+- **Undo and redo cover the editor.** Ctrl+Z takes back an Editor menu rewrite,
+  an Edit-mode change, a restored version, a list and the model's words put in
+  after a paragraph, each in one press; Ctrl+Y makes it again.
+- **Edit mode works one paragraph at a time.** Each paragraph is its own request
+  with its place in the note and a glimpse of its neighbours, so a long note no
+  longer gets skipped and a small-context model has no trouble. The Editor
+  button's Stop ends it.
+- **The model's colour stays after you accept.** Accepted words keep their tint
+  by default (Settings, Appearance turns it off).
+- **Starting an 8B model no longer freezes the machine.** The context length is
+  limited to what the model was trained for (read from the model file), and the
+  slider stops there, instead of reserving gigabytes of memory for 256K.
+- **A deleted conversation leaves the chat.** Deleting the conversation you are
+  in clears the chat instead of leaving it on screen.
+- **New conversation button** beside the Conversations search box.
+- **Models tab.** MCP is a half-width button under Local server.
+- **Fixes.** The chat box's placeholder is no longer cut off. The note's
+  selection popup stays on screen and scrolls, and menus are no longer
+  see-through over the text. A note's right-click Delete stays armed when the
+  pointer moves off it. Tag dots have their colours again.
+
 ## 0.9.3
 
 - **Chat, Ask, Edit.** The composer's mode menu has three modes again. Ask sends

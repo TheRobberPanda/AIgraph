@@ -148,8 +148,9 @@ Making and asking:
   read with the note and again on every `notes:changed`).
   Its submodules are in `ui/src/components/notes/` (they see `Ed`, the editor's shared handles, which is private
   to `notes.rs`):
-  - `notes/decisions.rs` — `Decisions`: undo and redo (Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z) for accept and deny, the page
-    and its originals before and after each. `decide` wraps every such call.
+  - `notes/decisions.rs` — `Decisions`: undo and redo (Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z) for accept and deny and for what the editor
+    writes, the page and its originals before and after each. `decide` wraps a call; `snapshot` + `record` wrap a run
+    that takes a while (Editor menu rewrite, Edit mode, History restore).
   - `notes/changes.rs` — `ChangeLayer`: per paragraph with the model's ink, accept and deny in the left margin and a
     before/after flip under it (`EditSpot`, `Ed::edits`, `Ed::before`); `accept_edit`, `deny_edit`, `accept_all`,
     `flip_all`; the ink's colour and diff pieces as html (`page_hue`, `pieces_html`); the removed-word markers
@@ -259,7 +260,7 @@ Data and logic, no drawing (except pure text helpers).
   `Metric::Quality`, no `rate_notes` wrapper). The Editor menu's commands are here too (`note_polish`, `add_note_version`, `list_note_versions`, `add_note_comment`,
   `list_note_comments`, `delete_note_comment`, with `Polished`, `NoteVersion`, `NoteComment`), `note_auto_title`,
   `unread_count` (the Map ideas button's number), and for the chat's Edit
-  mode `note_instruct`, `EditHint`, `EditRow`, `edit_rows`, `PageBlock`. The wrappers for `note_edits`,
+  mode `note_instruct_para`, `EditHint`, `EditRow`, `edit_rows`, `PageBlock`. The wrappers for `note_edits`,
   `note_simplify` and `note_styles` and the style rows (`StyleHint`, `StyleRole`, `StyleRow`, `style_rows`) are gone.
 - `helper.rs` — Bubik's data layer: what he knows, what an action does, how a reply is read. Prompt text in
   `prompts/self.txt`.

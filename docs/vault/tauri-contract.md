@@ -100,7 +100,7 @@ to look. Argument names are in the Rust signature in `commands.rs`.
   A list (at most 5, may be empty): misspelt by every dictionary there is (app language, user's locale, en-US).
   Wrapper `spell_suggest` in `ui/src/shared/notes.rs`; asked by the note page's right-click menu.
 - **Reading the notebook (the model reads notes, the person decides):** `note_probe`, `note_styles`,
-  `note_edits`, `note_simplify` (these four are no longer called by the UI), `note_instruct`, `note_edit_other`, `rate_note`, `rate_notes`, `coin_terms`, `accept_term`. **Chat grounded in notes:** `set_chat_notes`,
+  `note_edits`, `note_simplify`, `note_instruct` (these are no longer called by the UI), `note_instruct_para`, `note_edit_other`, `rate_note`, `rate_notes`, `coin_terms`, `accept_term`. **Chat grounded in notes:** `set_chat_notes`,
   `chat_notes` ([[chat-pipeline]]), and `note_conversations` ([[note-conversations]]). Argument and return shapes below.
 - **Make, Ask, book, helper:** (the `ask_*` commands have no caller now: the folder question, its card
   `ask_card.rs` and the Ask place were removed; the chat's Ask mode uses `send_message`) `compose_load`, `compose_selectable`, `compose_select`, `compose_clear`,
@@ -154,6 +154,7 @@ be shown.
 | `note_styles` | `paragraphs: Vec<String>` (the plain text of the page's blocks in order; first 80 used) | `Vec<StyleHint { para: usize, block: "title"\|"heading"\|"quote"\|"text", italic: [string] }>`, in page order, possibly empty | none |
 | `note_edits` | `paragraphs: Vec<String>` (as for `note_styles`) | `Vec<EditHint { para: usize, kind: "fix"\|"clear"\|"tighten"\|"polish", was: string, now: string }>`, in page order, possibly empty; every `was` is in its paragraph word for word | none |
 | `note_simplify` | `para: usize` (the paragraph's place in the page), `paragraph: String` (its plain text; the model is shown this and nothing else) | `Vec<EditHint>`, every `kind` `"tighten"`, every `para` the one given, at most 6, in paragraph order, possibly empty (a paragraph under 8 words is not sent to the model); every `was` is in the paragraph word for word and every `now` is no longer than its `was` | none |
+| `note_instruct_para` | `paragraph: String`, `place: usize` (its number among the page's blocks that have words, from 0; put on each hint), `total: usize` (how many such blocks), `before`, `after: String` (the blocks beside it, cut to 240 characters each as context), `instruction: String` (as for `note_instruct`) | `Vec<EditHint>`, every `kind` `"polish"`, `para == place`, at most 8, possibly empty; every `was` is in `paragraph` word for word. A paragraph over 1,400 characters is read in parts, one model request each | none |
 | `note_instruct` | `paragraphs: Vec<String>` (as for `note_edits`), `instruction: String` (the writer's words from the chat's edit mode; empty, wordless or over 1,000 characters is an error) | `Vec<EditHint>`, every `kind` `"polish"`, at most 8 a paragraph and 80 a page, in page order, possibly empty; every `was` is in its paragraph word for word | none |
 | `note_edit_other` | `kind: string`, `was: string` (the phrase as written, at most 280 characters), `now: string` (the change already proposed), `before: string`, `after: string` (the page round it) | one new replacement; an error when the model had nothing usable | none |
 | `rate_note` | `note_id: i64` | the note's `NoteSummary` with `quality` and `quality_why` set | `notes:changed` |
@@ -187,10 +188,12 @@ error ("Conversations are read through their notes now"); `rename_session`, `mov
 `set_session_archived`, `delete_session` on a note's source session are refused ("That is the record of a note's
 words, not a conversation"). `extract_now` reads the queue, which is notes; the window runs `map_notes` first.
 
+`EmbeddedStatus` (from `embedded_status`) gained `downloaded_contexts: Vec<u64>`: the context length each downloaded model was trained for, read from its GGUF header (`llm/embedded.rs` `trained_context`; empty where the file cannot be read). The Models tab limits the context slider to the largest of the model in use, and `Embedded::start` never passes `-c` above it (`fit_context`), whatever the saved setting says. `delete_session` on the conversation the chat is continuing (`AppState::continuing`) also releases the live conversation and emits `session:archived` (reason `done`, 0 turns), so the chat clears instead of carrying on into a trashed session.
+
 `NoteSummary` gained `quality_why: String` (empty until rated). `Definition`, returned by
 `definitions` and `archived_definitions`, gained `origin: String` (`"said"` or `"coined"`) and
 `note_ids: Vec<i64>` (empty for `"said"`); for a coined one `session_id` is 0, `session_title` is
-`""` and `started_at` is when it was accepted. `rate_note`, `rate_notes`, `note_styles`, `note_edits`, `note_simplify`, `note_instruct`, `note_edit_other`, `note_polish` and
+`""` and `started_at` is when it was accepted. `rate_note`, `rate_notes`, `note_styles`, `note_edits`, `note_simplify`, `note_instruct`, `note_instruct_para`, `note_edit_other`, `note_polish` and
 `coin_terms` run with reasoning off; `note_probe` uses the setting. `Note.body` (from `get_note`) now carries
 `data-pid` on its blocks; the UI sends it back as it is.
 

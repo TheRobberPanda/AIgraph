@@ -44,8 +44,8 @@ can read, edit and copy it.
 Fields by area (grep the field name in `settings.rs` for the type and default):
 
 - **Look and language:** `theme` (default `Auto`), `ui_scale`, `accent`, `language`, `layout`,
-  `show_timing`, `ai_tint_kept` (default `false`; Settings, Appearance: accepted words of the model's keep a dimmed
-  accent tint. The UI puts `data-ai-tint` on `<html>` where it applies the accent, `apply_ai_tint`),
+  `show_timing`, `ai_tint_kept` (default `true`; Settings, Appearance: accepted words of the model's keep a dimmed
+  accent tint. A file written before the default changed is turned on once, by `ai_tint_rebased`. The UI puts `data-ai-tint` on `<html>` where it applies the accent, `apply_ai_tint`),
   `show_markers` (default `true`; Settings, Appearance: the signs beside a note, made from a conversation and how
   much is on the map. Off puts `data-markers="off"` on `<html>`, `apply_markers`, and the stylesheet hides them).
 - **Window:** `tauri.conf.json` has `"create": false` on the `main` window; `lib.rs` setup builds it from that
@@ -68,7 +68,7 @@ Fields by area (grep the field name in `settings.rs` for the type and default):
 - **Map:** `map_spread`, `map_family_repulsion`, `map_lock_nodes`, `advanced_swap`, `learning_mode`,
   `show_explanations`, `ask_why`, `quick_tune`.
 - **Notices:** `show_crash_notice` (the saved-work reminder after a sudden closure, [[session-and-journal]]),
-  `ui_scale_rebased`, `context_rebased` (migration flags; see the field docs).
+  `ui_scale_rebased`, `context_rebased`, `ai_tint_rebased` (migration flags; see the field docs).
 
 `Settings.recall` changes what the chat sees; read [[chat-pipeline]] before changing its default.
 

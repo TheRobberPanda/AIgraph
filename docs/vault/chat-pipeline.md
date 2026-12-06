@@ -92,7 +92,7 @@ attached notes. See [[invariants]] #1 and the exceptions in the same note.
   stripped; keep both working if you touch the parser.
 - The chat and the extractor are different objects. Do not share a `Conversation` between
   them.
-- The composer's **Edit** mode is not the chat. Send runs `note_instruct` against the open note, and nothing
+- The composer's **Edit** mode is not the chat. Send runs `note_instruct_para` (once per paragraph) against the open note, and nothing
   reaches `send_message`, the journal or the transcript ([[notes-subsystem]], "Modes"). Keep it that way: an
   instruction to change a page is not something the person said to the model.
 - **Ask** mode is the chat: Send calls `send_message` as Chat does, with the open note attached. It does not use

@@ -215,6 +215,9 @@ pub struct EmbeddedStatus {
     pub downloaded: Vec<String>,
     /// Bytes on disk for each of `downloaded`, in the same order.
     pub downloaded_bytes: Vec<u64>,
+    /// The longest context each of `downloaded` was trained for, in the same
+    /// order; 0 where the file's header does not say.
+    pub downloaded_contexts: Vec<u64>,
     pub download_gb: f32,
     pub host: String,
 }
@@ -226,6 +229,9 @@ pub struct Embedded {
     log: Option<Arc<Mutex<VecDeque<String>>>>,
     /// Which GGUF `child` is serving.
     file: Option<String>,
+    /// Trained context read from each file's header, keyed by name and checked
+    /// against the file's size, so the status poll does not reopen every model.
+    contexts: std::collections::HashMap<String, (u64, Option<u64>)>,
 }
 
 impl Drop for Embedded {
@@ -236,7 +242,13 @@ impl Drop for Embedded {
 
 impl Embedded {
     pub fn new(app_data_dir: &Path) -> Self {
-        Self { root: app_data_dir.join("llm"), child: None, log: None, file: None }
+        Self {
+            root: app_data_dir.join("llm"),
+            child: None,
+            log: None,
+            file: None,
+            contexts: Default::default(),
+        }
     }
 
     pub fn model_path(&self) -> PathBuf {
@@ -616,8 +628,26 @@ impl Embedded {
         legacy.is_file().then_some(legacy)
     }
 
+    /// The longest context a downloaded file was trained for, if its header
+    /// says. Remembered per file for as long as the file is the same size.
+    fn trained_context_of(&mut self, file: &str) -> Option<u64> {
+        let path = self.root.join(file);
+        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        if let Some((was, found)) = self.contexts.get(file) {
+            if *was == size {
+                return *found;
+            }
+        }
+        let found = trained_context(&path);
+        self.contexts.insert(file.to_string(), (size, found));
+        found
+    }
+
     pub fn status(&mut self) -> EmbeddedStatus {
         let server = self.server_binary();
+        let downloaded = self.downloaded();
+        let downloaded_contexts =
+            downloaded.iter().map(|f| self.trained_context_of(f).unwrap_or(0)).collect();
         EmbeddedStatus {
             model_ready: self.model_path().is_file(),
             server_ready: server.is_some(),
@@ -635,7 +665,8 @@ impl Embedded {
                 .iter()
                 .map(|f| std::fs::metadata(self.root.join(f)).map(|m| m.len()).unwrap_or(0))
                 .collect(),
-            downloaded: self.downloaded(),
+            downloaded,
+            downloaded_contexts,
             download_gb: APPROX_BYTES as f32 / 1e9,
             host: self.host(),
         }
@@ -737,6 +768,11 @@ impl Embedded {
             let lib = dir.join("lib");
             cmd.env("LD_LIBRARY_PATH", format!("{}:{}", dir.display(), lib.display()));
         }
+        // Never more context than the weights were trained for. The cache is
+        // sized for every token of it, so a 256K setting left over from a
+        // bigger model asked an 8B for tens of gigabytes of card and pushed the
+        // whole machine into swap.
+        let context = fit_context(rt.context_length, trained_context(&model));
         cmd.arg("-m")
             .arg(&model)
             .arg("--host")
@@ -744,7 +780,7 @@ impl Embedded {
             .arg("--port")
             .arg(PORT.to_string())
             .arg("-c")
-            .arg(rt.context_length.to_string())
+            .arg(context.to_string())
             .arg("-ngl")
             .arg(rt.gpu_layers.to_string())
             .arg("--parallel")
@@ -912,6 +948,99 @@ impl Embedded {
                 "the model's process (pid {pid}) did not stop. It may still be                  holding its memory — you may need to end it yourself."
             ))
         }
+    }
+}
+
+/// The context length a GGUF was trained for, read from its header.
+///
+/// The metadata is a run of typed key/value pairs at the head of the file, so
+/// this reads only until it meets `<architecture>.context_length` and skips
+/// the rest (the tokenizer's arrays are by far the largest part) by seeking.
+/// `None` for anything that does not parse: the caller then trusts the setting.
+pub fn trained_context(path: &Path) -> Option<u64> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    fn take<const N: usize>(r: &mut impl Read) -> Option<[u8; N]> {
+        let mut b = [0u8; N];
+        r.read_exact(&mut b).ok()?;
+        Some(b)
+    }
+    fn skip(r: &mut (impl Read + Seek), n: u64) -> Option<()> {
+        // A short skip is read through the buffer: a seek would throw it away,
+        // and the tokenizer is a hundred thousand short strings.
+        if n <= 4096 {
+            let mut scratch = [0u8; 4096];
+            return r.read_exact(&mut scratch[..usize::try_from(n).ok()?]).ok();
+        }
+        r.seek(SeekFrom::Current(i64::try_from(n).ok()?)).ok().map(|_| ())
+    }
+    // Bytes of each fixed-size value type, by its GGUF type number.
+    fn width(kind: u32) -> Option<u64> {
+        Some(match kind {
+            0 | 1 | 7 => 1,
+            2 | 3 => 2,
+            4..=6 => 4,
+            10..=12 => 8,
+            _ => return None,
+        })
+    }
+    fn skip_value(r: &mut (impl Read + Seek), kind: u32) -> Option<()> {
+        match kind {
+            8 => {
+                let n = u64::from_le_bytes(take(r)?);
+                skip(r, n)
+            }
+            9 => {
+                let inner = u32::from_le_bytes(take(r)?);
+                let count = u64::from_le_bytes(take(r)?);
+                if let Some(w) = width(inner) {
+                    return skip(r, w.checked_mul(count)?);
+                }
+                for _ in 0..count {
+                    skip_value(r, inner)?;
+                }
+                Some(())
+            }
+            k => skip(r, width(k)?),
+        }
+    }
+
+    let mut r = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    if &take::<4>(&mut r)? != b"GGUF" {
+        return None;
+    }
+    let version = u32::from_le_bytes(take(&mut r)?);
+    if !(2..=3).contains(&version) {
+        return None;
+    }
+    let _tensors = u64::from_le_bytes(take(&mut r)?);
+    let pairs = u64::from_le_bytes(take(&mut r)?);
+    for _ in 0..pairs.min(1 << 20) {
+        let len = u64::from_le_bytes(take(&mut r)?);
+        if len > 1 << 16 {
+            return None;
+        }
+        let mut key = vec![0u8; len as usize];
+        r.read_exact(&mut key).ok()?;
+        let kind = u32::from_le_bytes(take(&mut r)?);
+        if key.ends_with(b".context_length") {
+            return match kind {
+                4 => Some(u32::from_le_bytes(take(&mut r)?) as u64),
+                10 => Some(u64::from_le_bytes(take(&mut r)?)),
+                _ => None,
+            };
+        }
+        skip_value(&mut r, kind)?;
+    }
+    None
+}
+
+/// The context to ask the server for: what was chosen, but no more than the
+/// weights were trained for.
+fn fit_context(chosen: u32, trained: Option<u64>) -> u32 {
+    match trained {
+        Some(t) if t >= 512 => chosen.min(u32::try_from(t).unwrap_or(u32::MAX)),
+        _ => chosen,
     }
 }
 
@@ -1379,4 +1508,73 @@ fn which_on_path(name: &str) -> Option<PathBuf> {
         let candidate = dir.join(name);
         candidate.is_file().then_some(candidate)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A header with a string, an array of strings and then the context length,
+    /// so the skipping is what is tested as much as the reading.
+    fn header(ctx_kind: u32, ctx: u64) -> Vec<u8> {
+        fn key(out: &mut Vec<u8>, k: &str) {
+            out.extend((k.len() as u64).to_le_bytes());
+            out.extend(k.as_bytes());
+        }
+        let mut b = b"GGUF".to_vec();
+        b.extend(3u32.to_le_bytes());
+        b.extend(0u64.to_le_bytes());
+        b.extend(3u64.to_le_bytes());
+        key(&mut b, "general.architecture");
+        b.extend(8u32.to_le_bytes());
+        b.extend(4u64.to_le_bytes());
+        b.extend(b"qwen");
+        key(&mut b, "tokenizer.tokens");
+        b.extend(9u32.to_le_bytes());
+        b.extend(8u32.to_le_bytes());
+        b.extend(2u64.to_le_bytes());
+        for t in ["ab", "cde"] {
+            b.extend((t.len() as u64).to_le_bytes());
+            b.extend(t.as_bytes());
+        }
+        key(&mut b, "qwen.context_length");
+        b.extend(ctx_kind.to_le_bytes());
+        if ctx_kind == 4 {
+            b.extend((ctx as u32).to_le_bytes());
+        } else {
+            b.extend(ctx.to_le_bytes());
+        }
+        b
+    }
+
+    fn file(name: &str, bytes: &[u8]) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("aigraph-gguf-{}-{name}", std::process::id()));
+        std::fs::write(&p, bytes).unwrap();
+        p
+    }
+
+    #[test]
+    fn the_trained_context_is_read_past_strings_and_arrays() {
+        let a = file("u32.gguf", &header(4, 65_536));
+        let b = file("u64.gguf", &header(10, 262_144));
+        assert_eq!(trained_context(&a), Some(65_536));
+        assert_eq!(trained_context(&b), Some(262_144));
+        let _ = std::fs::remove_file(a);
+        let _ = std::fs::remove_file(b);
+    }
+
+    #[test]
+    fn anything_else_has_no_trained_context() {
+        let p = file("junk.gguf", b"not a model at all");
+        assert_eq!(trained_context(&p), None);
+        assert_eq!(trained_context(Path::new("no/such/file.gguf")), None);
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn the_context_never_exceeds_what_the_model_was_trained_for() {
+        assert_eq!(fit_context(262_144, Some(65_536)), 65_536);
+        assert_eq!(fit_context(32_768, Some(65_536)), 32_768);
+        assert_eq!(fit_context(262_144, None), 262_144);
+    }
 }

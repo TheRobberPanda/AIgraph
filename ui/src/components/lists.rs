@@ -319,11 +319,8 @@ pub fn ContextMenu(
                         on_select.run(());
                         on_close.run(());
                     }
-                    on:mouseleave=move |_| {
-                        if is_armed.get_untracked() {
-                            armed.set(None);
-                        }
-                    }
+                    // The first press stays asked when the pointer leaves, until
+                    // the second press or the menu closing.
                     aria-disabled=off.then_some("true")
                     data-tip=move || (!labelled || off).then(tip)
                     aria-label=shown

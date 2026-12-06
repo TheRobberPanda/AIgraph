@@ -49,7 +49,9 @@ app; and `llama-server` already speaks the API `openai_compat` drives.
 - `ModelChoice` (`settings.rs`) — `kind`, `host`, `model`. Two of them: `chat` and `extraction`.
 - `Runtime` — GPU layers, context length, threads, parallel slots, batch sizes, KV cache type, flash
   attention, temperature, top-p, top-k, repeat penalty, draft model, Ollama context. Each has a
-  default in `settings.rs`.
+  default in `settings.rs`. The embedded server's `-c` is the context length **clamped to what the model was
+  trained for** (read from the GGUF header, `trained_context` / `fit_context`): the slider offers up to 256K for any
+  model, and a 128 GPU-layer, 256K setting on an 8B model once reserved some 20 GB of KV cache and froze the machine.
 - `reasoning` / `reasoning_auto`. Reasoning models are avoided for the read-back step.
 - OpenRouter: `openrouter_catalog`, `openrouter_endpoints`, `openrouter_measure`, and the route picker
   (`ui/src/components/route_picker.rs`).

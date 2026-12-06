@@ -59,6 +59,7 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use futures::StreamExt;
 use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
@@ -68,7 +69,7 @@ use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Element, Node};
 
 use crate::components::resume;
-use crate::icons::{IconCheck, IconChats, IconClose, IconPlus};
+use crate::icons::{IconCheck, IconChats, IconClose, IconList, IconPlus};
 use crate::local::{on_cleanup, listen_dom, sleep};
 use crate::on_bus;
 use crate::shared::escape::use_escape_layer;
@@ -78,12 +79,14 @@ use crate::shared::word_diff::{ink_class, word_diff, Piece};
 use crate::shared::notes::{
     add_note_version, ai_html_in, canonical_html, clip, create_note, edit_rows, get_note, join_blocks,
     list_note_comments, list_note_versions, list_notes, map_state_key, mark_fresh, note_ai,
-    note_auto_title, note_edit_other, note_instruct, note_suggest_prompts, paste_html, save_note,
+    note_auto_title, note_edit_other, note_instruct_para, note_suggest_prompts, paste_html, save_note,
     take_fresh, utf16_span, AiAction, EditKind, EditRow, NoteChange, NoteComment, NoteSummary,
     PageBlock, NOTES_CHANGED, NOTE_CHANGED, WAS_ATTR,
 };
 use crate::shared::notice::{notify, warn};
-use crate::shared::polish::{self, BlockInfo, SplitMark, PID_ATTR, SPLIT_ATTR};
+use crate::shared::polish::{
+    self, BlockInfo, SplitMark, ITEM_ATTR, PID_ATTR, POLISH_PARALLEL, SPLIT_ATTR,
+};
 use crate::shared::settings::{live_settings, setting};
 use crate::tauri::listen_scoped;
 
@@ -103,9 +106,13 @@ const EMPTY_PAGE: &str = "<p><br></p>";
 /// The paragraph that is left for the writer after what the model wrote. It
 /// is found again by this mark and the mark removed; the backend never sees it.
 const FRESH: &str = "<p data-nt-fresh=\"\"><br></p>";
-/// What the floating menu takes of the window, for placing it clear of the
-/// selection it belongs to.
-const MENU_ROOM: f64 = 230.0;
+/// What the floating menu takes of the window when it is all showing (the
+/// quoted words, two buttons, a few wrapped suggestions and the box), for
+/// placing it clear of the selection it belongs to.
+const MENU_ROOM: f64 = 340.0;
+/// The least room worth putting it in: under this it scrolls inside itself
+/// rather than running off the window.
+const MENU_MIN: f64 = 160.0;
 /// The Continue arrow's size, and its gap from the last word, in pixels.
 const ARROW_SIZE: f64 = 22.0;
 const ARROW_GAP: f64 = 6.0;
@@ -264,6 +271,8 @@ enum Block {
     Title,
     Heading,
     Quote,
+    /// A plain paragraph that is an item of a list.
+    Item,
     Other,
 }
 
@@ -510,6 +519,10 @@ impl Ed {
     }
 
     fn format_block(self, tag: &str) {
+        // Text on a list item takes it out of the list.
+        if tag == "p" && self.marks.get_untracked().block == Block::Item {
+            return self.toggle_list();
+        }
         self.take_back_selection();
         // Quote is a switch: the same press puts the paragraph back.
         let tag = if tag == "blockquote" && self.marks.get_untracked().block == Block::Quote {
@@ -518,6 +531,44 @@ impl Ed {
             tag
         };
         command("formatBlock", Some(&format!("<{tag}>")));
+        // The browser may carry the old paragraph's attributes over; only a
+        // plain paragraph is an item.
+        if let Some(doc) = self.doc_el() {
+            for b in blocks(&doc) {
+                if !b.tag_name().eq_ignore_ascii_case("p") {
+                    let _ = b.remove_attribute(ITEM_ATTR);
+                }
+            }
+        }
+        self.touch();
+        self.refresh_marks();
+    }
+
+    /// Turn the paragraphs under the selection into list items, or back into
+    /// plain ones when they all are items already. Headings and quotes are left
+    /// as they are: only a plain paragraph can be an item.
+    fn toggle_list(self) {
+        self.take_back_selection();
+        decisions::decide(self, || self.switch_list());
+    }
+
+    fn switch_list(self) {
+        let Some(doc) = self.doc_el() else { return };
+        let picked: Vec<Element> = selected_blocks(&doc)
+            .into_iter()
+            .filter(|b| b.tag_name().eq_ignore_ascii_case("p"))
+            .collect();
+        if picked.is_empty() {
+            return;
+        }
+        let all_items = picked.iter().all(|b| b.has_attribute(ITEM_ATTR));
+        for b in &picked {
+            let _ = if all_items {
+                b.remove_attribute(ITEM_ATTR)
+            } else {
+                b.set_attribute(ITEM_ATTR, "")
+            };
+        }
         self.touch();
         self.refresh_marks();
     }
@@ -538,6 +589,7 @@ impl Ed {
             italic: command_on("italic"),
             underline: command_on("underline"),
             block: match block.tag_name().to_lowercase().as_str() {
+                "p" if block.has_attribute(ITEM_ATTR) => Block::Item,
                 "p" => Block::Text,
                 "h1" => Block::Title,
                 "h2" => Block::Heading,
@@ -601,6 +653,11 @@ impl Ed {
     /// front of it and it becomes the fresh paragraph, rather than leaving a
     /// gap between the two.
     fn insert_ai(self, block: &Element, text: &str) {
+        // One step for undo: Ctrl+Z takes the model's words back out.
+        decisions::decide(self, || self.put_ai(block, text));
+    }
+
+    fn put_ai(self, block: &Element, text: &str) {
         let Some(doc) = self.doc_el() else { return };
         // Each thing the model writes has a colour of its own.
         let html = ai_html_in(text, changes::page_hue(&doc));
@@ -832,6 +889,12 @@ fn Editor(
             return;
         };
         if ed.busy.get_untracked() || !meant_for_page(ed, e.target()) {
+            return;
+        }
+        // While a run is writing into the page there is no page to go back to:
+        // the press waits for it rather than falling to the browser's own undo.
+        if ed.run.get_untracked().is_some() {
+            key.prevent_default();
             return;
         }
         if decisions::travel(ed, way) {
@@ -1171,6 +1234,18 @@ fn Editor(
                 >
                     {move || t("notes_style_quote")}
                 </button>
+                <button
+                    type="button"
+                    class=move || tool_class(ed.marks.get().block == Block::Item)
+                    aria-pressed=move || (ed.marks.get().block == Block::Item).to_string()
+                    aria-label=move || t("notes_style_list")
+                    data-tip=move || t("notes_style_list")
+                    disabled=move || !ed.ready.get()
+                    on:mousedown=keep_selection
+                    on:click=move |_| ed.toggle_list()
+                >
+                    <IconList />
+                </button>
                 <span class="nt-tool-grow"></span>
                 <HistoryButton ed=ed />
                 <EditorMenu ed=ed />
@@ -1267,6 +1342,21 @@ fn Editor(
                             }
                             ed.reposition();
                             comments::relayout(ed);
+                        }
+                        // Enter on an item with nothing in it ends the list.
+                        on:keydown=move |e: ev::KeyboardEvent| {
+                            if e.key() != "Enter" || e.shift_key() || e.is_composing() {
+                                return;
+                            }
+                            let Some(doc) = ed.doc_el() else { return };
+                            let empty_item = caret_block(&doc)
+                                .filter(|b| b.has_attribute(ITEM_ATTR) && page_is_blank(b));
+                            if let Some(item) = empty_item {
+                                e.prevent_default();
+                                let _ = item.remove_attribute(ITEM_ATTR);
+                                ed.touch();
+                                ed.refresh_marks();
+                            }
                         }
                         on:mouseover=move |e: ev::MouseEvent| {
                             let Some(doc) = ed.doc_el() else { return };
@@ -1424,10 +1514,12 @@ struct Captured {
     /// The text of the paragraph the selection ends in.
     context: String,
     block: SendWrapper<Element>,
-    /// Viewport coordinates of the menu's anchor, and whether it sits above it.
+    /// Viewport coordinates of the menu's anchor (the edge of it that touches
+    /// the selection), whether it sits above it, and how tall it may be there.
     x: f64,
     y: f64,
     above: bool,
+    room: f64,
     /// The selection's own top and bottom edge in the window, which the bar over
     /// it is placed from.
     rect_top: f64,
@@ -1637,11 +1729,17 @@ fn SelectionMenu(ed: Ed, cap: Captured, on_close: Callback<()>) -> impl IntoView
 /// by the stylesheet, since only it knows the menu's width in the person's
 /// own text size.
 fn menu_style(c: &Captured) -> String {
-    let shift = if c.above { "-100%" } else { "0" };
+    // Above the selection it hangs from its bottom edge, so it grows upward as
+    // the suggestions arrive instead of sliding down over the words.
+    let edge = if c.above {
+        format!("bottom: calc(100vh - {}px)", c.y)
+    } else {
+        format!("top: {}px", c.y)
+    };
     format!(
         "left: clamp(calc(min(12rem, 46vw) + 8px), {}px, calc(100vw - min(12rem, 46vw) - 8px)); \
-         top: {}px; transform: translate(-50%, {shift});",
-        c.x, c.y
+         {edge}; max-height: {}px; transform: translateX(-50%);",
+        c.x, c.room
     )
 }
 
@@ -1991,12 +2089,16 @@ fn detached(body: &str) -> Result<Element, String> {
     Ok(div)
 }
 
-/// Change a note as the writer has asked, in words: the model reads the page
-/// and says which phrases to replace, and each goes in as yellow ink in place
-/// of the phrase, with the paragraph's original kept first, so the writer's own
-/// words are a right-click from coming back. Goes through the editor if the
-/// note is on screen, so what the writer has typed and not yet saved is not
-/// lost; else through the stored body, saved here.
+/// Change a note as the writer has asked, in words: the model reads one
+/// paragraph at a time, with its place in the page and the ends of the two beside
+/// it, and says which phrases of that paragraph to replace. Each goes in as
+/// yellow ink in place of the phrase, with the paragraph's original kept first,
+/// so the writer's own words are a right-click from coming back. One request a
+/// paragraph, `POLISH_PARALLEL` at a time, so that a long note costs time and
+/// never more than a paragraph of the model's context, and no paragraph is left
+/// out for want of room. Goes through the editor if the note is on screen, so
+/// what the writer has typed and not yet saved is not lost, and Ctrl+Z takes the
+/// whole run back at once; else through the stored body, saved here.
 pub async fn instruct_note(id: i64, instruction: &str) -> Result<Instructed, String> {
     let (title, page) = match live_editor(id) {
         Some(ed) => {
@@ -2016,33 +2118,126 @@ pub async fn instruct_note(id: i64, instruction: &str) -> Result<Instructed, Str
     if page.is_empty() {
         return Err(t("chat_edit_empty_note"));
     }
-    let texts: Vec<String> = page.iter().map(|b| b.text.clone()).collect();
-    let rows = edit_rows(&note_instruct(&texts, instruction).await?, &page);
-    if rows.is_empty() {
-        return Ok(Instructed { title, changes: 0, skipped: false });
+    // The editor's own run is marked, so that a rewrite from its menu does not
+    // start in the middle of this one, and Stop there ends this one too.
+    let live = live_editor(id);
+    if let Some(ed) = live {
+        if ed.run.get_untracked().is_some() {
+            return Err(t("chat_edit_busy"));
+        }
+        let _ = ed.run.try_set(Some((0, page.len())));
+        ed.stop.set_value(false);
     }
-    // The page may have been closed, or opened, while the model thought: go by
-    // what is on screen now.
+    let started = live.and_then(decisions::snapshot);
+    let run = run_instructed(id, instruction, &page, live).await;
+    if let Some(ed) = live {
+        let _ = ed.run.try_set(None);
+    }
+    if let Some(ed) = live_editor(id) {
+        decisions::record(ed, started);
+    }
+    let Run { changes, skipped, answered, error } = run;
+    // Nothing came back from any paragraph: say why, rather than "no change".
+    if answered == 0 {
+        if let Some(e) = error {
+            return Err(e);
+        }
+    }
+    Ok(Instructed { title, changes, skipped: skipped || error.is_some() })
+}
+
+/// What a run of Edit mode came to.
+struct Run {
+    changes: usize,
+    /// A change was left out, or a paragraph was not answered for.
+    skipped: bool,
+    /// How many paragraphs the model answered for, with changes or none.
+    answered: usize,
+    /// The last paragraph's failure, if any.
+    error: Option<String>,
+}
+
+/// Ask about every paragraph of `page`, and put each answer in as it comes.
+async fn run_instructed(id: i64, instruction: &str, page: &[PageBlock], live: Option<Ed>) -> Run {
+    let total = page.len();
+    let mut calls = futures::stream::iter((0..total).map(|at| async move {
+        // Stop ends the asking; the answers already out are still taken.
+        if live.is_some_and(|ed| ed.stop.try_get_value() == Some(true)) {
+            return None;
+        }
+        let text = |i: Option<usize>| i.and_then(|i| page.get(i)).map(|b| b.text.as_str()).unwrap_or("");
+        let asked = note_instruct_para(
+            &page[at].text,
+            at,
+            total,
+            text(at.checked_sub(1)),
+            text(at.checked_add(1)),
+            instruction,
+        )
+        .await;
+        Some(asked)
+    }))
+    .buffer_unordered(POLISH_PARALLEL);
+    let mut run = Run { changes: 0, skipped: false, answered: 0, error: None };
+    let mut done = 0;
+    while let Some(asked) = calls.next().await {
+        // A note closed while the model read is carried on in its stored body
+        // (`put_instructed`); only the progress mark goes with its editor.
+        done += 1;
+        if let Some(ed) = live {
+            let _ = ed.run.try_set(Some((done, total)));
+        }
+        match asked {
+            None => run.skipped = true,
+            Some(Err(e)) => {
+                run.skipped = true;
+                run.error = Some(e);
+            }
+            Some(Ok(hints)) => {
+                run.answered += 1;
+                let rows = edit_rows(&hints, page);
+                if rows.is_empty() {
+                    continue;
+                }
+                match put_instructed(id, page, &rows).await {
+                    Ok((changes, skipped)) => {
+                        run.changes += changes;
+                        run.skipped |= skipped;
+                    }
+                    Err(e) => {
+                        run.skipped = true;
+                        run.error = Some(e);
+                    }
+                }
+            }
+        }
+    }
+    run
+}
+
+/// Put one paragraph's changes into the note: through the editor if it is on
+/// screen now (the page may have been closed, or opened, while the model read),
+/// else into the stored body, saved.
+async fn put_instructed(id: i64, page: &[PageBlock], rows: &[EditRow]) -> Result<(usize, bool), String> {
     if let Some(ed) = live_editor(id) {
         if let Some(doc) = ed.doc_el() {
-            let (changes, skipped) = apply_instructed(id, &doc, &page, &rows, Some(ed)).await;
+            let (changes, skipped) = apply_instructed(id, &doc, page, rows, Some(ed)).await;
             if changes > 0 {
                 ed.touch();
                 ed.reposition();
                 comments::relayout(ed);
             }
-            return Ok(Instructed { title, changes, skipped });
+            return Ok((changes, skipped));
         }
     }
     settled().await;
     let note = get_note(id).await?;
     let doc = detached(&note.body)?;
-    let (changes, skipped) = apply_instructed(id, &doc, &page, &rows, None).await;
+    let (changes, skipped) = apply_instructed(id, &doc, page, rows, None).await;
     if changes > 0 {
-        let body = canonical_html(&doc.inner_html());
-        save(id, &note.title, &body).await?;
+        save(id, &note.title, &canonical_html(&doc.inner_html())).await?;
     }
-    Ok(Instructed { title: note.title, changes, skipped })
+    Ok((changes, skipped))
 }
 
 /// The change becomes the writer's own words: they stay, the marking and the
@@ -2304,6 +2499,28 @@ fn blocks(doc: &Element) -> Vec<Element> {
     out
 }
 
+/// Every paragraph the selection touches, or the one the caret is in.
+fn selected_blocks(doc: &Element) -> Vec<Element> {
+    let all = blocks(doc);
+    let span = selection()
+        .filter(|s| s.range_count() > 0)
+        .and_then(|s| s.get_range_at(0).ok())
+        .and_then(|r| {
+            let (start, end) = (r.start_container().ok()?, r.end_container().ok()?);
+            if !holds(doc, &start) || !holds(doc, &end) {
+                return None;
+            }
+            let first = block_at(doc, &all, &start, r.start_offset().ok()?, false)?;
+            let last = block_at(doc, &all, &end, r.end_offset().ok()?, true)?;
+            let (a, b) = (all.iter().position(|x| *x == first)?, all.iter().position(|x| *x == last)?);
+            Some((a.min(b), a.max(b)))
+        });
+    match span {
+        Some((a, b)) => all[a..=b].to_vec(),
+        None => caret_block(doc).into_iter().collect(),
+    }
+}
+
 /// The paragraph `node` is somewhere inside.
 fn top_block(doc: &Element, node: &Node) -> Option<Element> {
     let doc: &Node = doc;
@@ -2424,11 +2641,23 @@ fn capture_selection(doc: &Element) -> Option<Captured> {
     // Anchored on the selection's own box, above it when there is room.
     let rect = range.get_bounding_client_rect();
     let height = window().inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
-    let above = rect.top() >= MENU_ROOM;
-    let y = if above {
-        (rect.top() - 8.0).min(height - 8.0)
+    // The side with the room for it, above by preference. What does not fit is
+    // scrolled inside the menu (its `max-height`), never drawn off the window.
+    let room_above = rect.top() - 8.0;
+    let room_below = height - rect.bottom() - 8.0;
+    let top_side = room_above >= MENU_ROOM || room_above >= room_below;
+    let best = if top_side { room_above } else { room_below };
+    let (above, y, room) = if best >= MENU_MIN {
+        if top_side {
+            (true, rect.top() - 8.0, room_above)
+        } else {
+            (false, rect.bottom() + 8.0, room_below)
+        }
     } else {
-        (rect.bottom() + 8.0).min(height - MENU_ROOM)
+        // A selection that fills the window leaves no side to stand on: the
+        // menu goes over its lower part, kept in view.
+        let y = (rect.bottom() + 8.0).clamp(8.0, (height - MENU_MIN - 8.0).max(8.0));
+        (false, y, (height - y - 8.0).max(MENU_MIN))
     };
     Some(Captured {
         text,
@@ -2437,8 +2666,9 @@ fn capture_selection(doc: &Element) -> Option<Captured> {
         context: words(&last),
         block: SendWrapper::new(last),
         x: rect.left() + rect.width() / 2.0,
-        y: y.max(8.0),
+        y,
         above,
+        room,
         rect_top: rect.top(),
         rect_bottom: rect.bottom(),
     })

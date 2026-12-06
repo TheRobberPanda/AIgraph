@@ -1642,10 +1642,11 @@ fn HfFile(repo: String, file: RemoteFile, on_pull: Callback<(String, RemoteFile)
 // ── the page ───────────────────────────────────────────────────────────────
 
 /// In the order the grid takes them: the two halves of the first row, then the
-/// local server in its second row, under the cloud one.
-const SOURCES: [(Source, &str, &str); 3] = [
+/// second row, MCP under the local one and the local server under the cloud one.
+const SOURCES: [(Source, &str, &str); 4] = [
     (Source::Local, "Local", "Runs on this computer — the bundled model"),
     (Source::Cloud, "Cloud API", "Runs on a provider's servers, with an API key"),
+    (Source::Mcp, "MCP (Claude, Codex, etc)", "Let agents read your ideas, add notes, or be the model"),
     (Source::Server, "Local server", "LM Studio or Ollama, running on this computer"),
 ];
 
@@ -2375,6 +2376,7 @@ pub fn Models(#[prop(optional)] initial_source: Option<Source>) -> impl IntoView
                                 {match side {
                                     Source::Cloud => view! { <IconCloud /> }.into_any(),
                                     Source::Server => view! { <IconServer /> }.into_any(),
+                                    Source::Mcp => view! { <IconPlug /> }.into_any(),
                                     _ => view! { <IconComputer /> }.into_any(),
                                 }}
                                 <span class="source-tab-copy">
@@ -2386,26 +2388,6 @@ pub fn Models(#[prop(optional)] initial_source: Option<Source>) -> impl IntoView
                     }
                 </For>
             </div>
-            <button
-                type="button"
-                role="tab"
-                aria-selected=move || (source.get() == Source::Mcp).to_string()
-                class=move || {
-                    format!(
-                        "source-tab source-mcp{}",
-                        if source.get() == Source::Mcp { " on" } else { "" },
-                    )
-                }
-                on:click=move |_| choose_source(Source::Mcp)
-            >
-                <IconPlug />
-                <span class="source-tab-copy">
-                    <span class="source-tab-label">"MCP (Claude, Codex, etc)"</span>
-                    <span class="source-tab-hint">
-                        "Let agents read your ideas, add notes, or be the model"
-                    </span>
-                </span>
-            </button>
 
             <Show when=move || source.get() == Source::Mcp>
                 {move || {
@@ -2959,6 +2941,28 @@ pub fn Models(#[prop(optional)] initial_source: Option<Source>) -> impl IntoView
                     <RuntimePanel
                         running=Signal::derive(move || {
                             embedded.with(|e| e.as_ref().is_some_and(|e| e.running))
+                        })
+                        // The model that is running, else the one picked, else
+                        // the roomiest of those on disk: whichever it turns out
+                        // to be, the server is held to its own limit anyway.
+                        max_context=Signal::derive(move || {
+                            embedded.with(|e| {
+                                let Some(e) = e else { return 0.0 };
+                                let of = |name: &str| {
+                                    let i = e.downloaded.iter().position(|f| f == name)?;
+                                    e.downloaded_contexts.get(i).copied()
+                                };
+                                let named = e
+                                    .running
+                                    .then(|| e.running_file.clone())
+                                    .flatten()
+                                    .or_else(|| chosen_file.get())
+                                    .and_then(|f| of(&f));
+                                named
+                                    .unwrap_or_else(|| {
+                                        e.downloaded_contexts.iter().copied().fold(0.0, f64::max)
+                                    })
+                            })
                         })
                         on_reload=Callback::new(move |()| {
                             Box::pin(async move {

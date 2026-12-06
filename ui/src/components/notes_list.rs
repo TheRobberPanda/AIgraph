@@ -59,6 +59,7 @@ use crate::icons::{
 use crate::local::{listen_dom, store, stored};
 use crate::on_bus;
 use crate::shared::categories::{seed_from, DEFAULT_CATEGORIES};
+use crate::shared::labels::label_color;
 use crate::shared::chat::{
     delete_session, list_sessions, mark_session_opened, rename_session, set_session_archived,
     Archived, SessionSummary, SESSIONS_CHANGED, SESSION_ARCHIVED,
@@ -1644,7 +1645,18 @@ pub fn NotesList(
                                             view! { <span class=format!("rail-map {state}")>{text}</span> }
                                         })}
                                     {(!tag.is_empty())
-                                        .then(|| view! { <span class="nt-tag">{tag.clone()}</span> })}
+                                        .then(|| {
+                                            // The dot is the colour the map paints this
+                                            // tag, so a tag reads the same on the row,
+                                            // in its picker and on the map.
+                                            let dot = format!("background: {}", label_color(&tag));
+                                            view! {
+                                                <span class="nt-tag">
+                                                    <i class="tag-dot" style=dot aria-hidden="true"></i>
+                                                    {tag.clone()}
+                                                </span>
+                                            }
+                                        })}
                                 </span>
                             </button>
                         }
@@ -2615,6 +2627,11 @@ fn TagPicker(current: String, on_pick: Callback<String>, on_close: Callback<()>)
                                 on_pick.run(if on { String::new() } else { tag.to_string() })
                             }
                         >
+                            <i
+                                class="tag-dot"
+                                style=format!("background: {}", label_color(tag))
+                                aria-hidden="true"
+                            ></i>
                             {tag}
                         </button>
                     }
@@ -2698,11 +2715,10 @@ fn RailMenu(items: Vec<MenuItem>, on_close: Callback<()>) -> impl IntoView {
                                     on_select.run(());
                                     on_close.run(());
                                 }
-                                on:mouseleave=move |_| {
-                                    if is_armed {
-                                        armed.set(None);
-                                    }
-                                }
+                                // No disarming when the pointer leaves: the first
+                                // press stays asked until the second, or until
+                                // the menu closes. Moving off by a hair used to
+                                // take the question back.
                                 data-tip=tip.clone()
                                 aria-label=tip
                             >
