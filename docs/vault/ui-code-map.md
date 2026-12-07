@@ -166,8 +166,8 @@ Making and asking:
   - `notes/editor_menu.rs` — `EditorMenu`: the accent-filled toolbar button, its panel (`EditorPanel`: scope line,
     the ticks remembered as `editor-tasks`, the Reasoning order fold remembered as `editor-order-open`, Rewrite /
     progress and Stop), and the run (`start_rewrite`,
-    `run_rewrite`, `polish_one`, `apply_polished`): `POLISH_PARALLEL` requests in flight, each reply applied as it
-    comes after the paragraph's `original` version is kept. The Editor and Simplify windows (`EditorSheet`,
+    `run_rewrite`, `wave_jobs`, `polish_one`, `apply_polished`): waves of one task each, one request in flight, each
+    reply applied as it comes after the paragraph's `original` version is kept (once in a run). The Editor and Simplify windows (`EditorSheet`,
     `simplify_page`) are gone.
   - `notes/comments.rs` — `CommentLayer`: the editor's notes as an overlay beside the page (icon in the right gutter,
     notes opening under the paragraph and pushing the text down, Dismiss), plus the `<style>` rules keyed by
@@ -270,7 +270,7 @@ Data and logic, no drawing (except pure text helpers).
   how the ticks are remembered, `plan` (which paragraphs a run takes: `p` blocks of 3 words or more, inside the
   selection, with nothing pending), `selection_scope`, `neighbours`, `fix_pids` (paragraph ids, same rule as the
   backend's `assign_pids`), a split reply and a pending split (`reply_parts`, `same_words`, `part_starts`,
-  `SplitMark`, `split_groups`, `in_split`), `Tally`/`Outcome` for a run's notice, `POLISH_PARALLEL`, `PID_ATTR`, `SPLIT_ATTR`. Tested.
+  `SplitMark`, `split_groups`, `in_split`), `Tally`/`Outcome` (`Outcome::merge`) for a run's notice, `wave_order`, `PID_ATTR`, `SPLIT_ATTR`. Tested.
 - `history.rs` — the History window's logic: `group` (versions by paragraph, newest first, in page order, with the
   paragraphs that left the page set apart; which row is `current`), `plain` (a version's words), `unwrap_spans`,
   `restore_plan` (what a Restore keeps first and what it puts in), `Kind`, `Row`, `Card`, `History`. Tested.

@@ -77,8 +77,10 @@ impl Task {
     fn brief(self) -> &'static str {
         match self {
             Task::Punctuation => {
-                "PUNCTUATION: fix spelling, grammar, capitalisation and punctuation ONLY. Every word \
-                 stays, in its place; only a typo may change a word."
+                "PUNCTUATION: correct every spelling mistake, every missing or wrong capital letter and \
+                 every missing or wrong punctuation mark (full stops, commas, apostrophes). Every word \
+                 stays, in its place; only a misspelled word may change. A paragraph that is already \
+                 correct is given back exactly as it is."
             }
             Task::Simplify => {
                 "SIMPLIFY: say the same thing in plainer, shorter words. Make roundabout phrasing and \
@@ -108,6 +110,46 @@ impl Task {
                  (240 characters at most) about what is unclear, weak or missing in the paragraph, as \
                  a note to the writer, or the single word NONE."
             }
+        }
+    }
+}
+
+impl Task {
+    /// One worked example, for the tasks a small model does not carry out from the
+    /// rule alone: the paragraph, and the line it is answered with. It is about
+    /// something else than any note, so that nothing of it is copied.
+    fn example(self) -> Option<&'static str> {
+        match self {
+            Task::Punctuation => Some(
+                "Example. Paragraph: \"we went too the lake on sunday it was cold but nobody minded\" \
+                 -> TEXT: We went to the lake on Sunday. It was cold, but nobody minded.",
+            ),
+            Task::Simplify => Some(
+                "Example. Paragraph: \"Due to the fact that the road was closed, we were unable to proceed \
+                 to the village in a timely manner.\" -> TEXT: The road was closed, so we reached the \
+                 village late.",
+            ),
+            Task::Repetition => Some(
+                "Example. Paragraph: \"The soup was too salty. It was salty, so salty that nobody could \
+                 finish the soup. We should use less salt.\" -> TEXT: The soup was so salty that nobody \
+                 could finish it. We should use less salt.",
+            ),
+            Task::Split => Some(
+                "Example. Paragraph: \"The shop opens at nine and sells fresh bread. Separately, the \
+                 school is closed on Friday for a staff day.\" -> TEXT: The shop opens at nine and sells \
+                 fresh bread. [BREAK] Separately, the school is closed on Friday for a staff day.",
+            ),
+            Task::Inductive => Some(
+                "Example. Paragraph: \"We should book early. Last year prices rose in March, and the \
+                 year before they rose in April.\" -> TEXT: Last year prices rose in March, and the year \
+                 before they rose in April. We should book early.",
+            ),
+            Task::Deductive => Some(
+                "Example. Paragraph: \"The bus was late, the tram was full and the road was shut. Getting \
+                 to work was hard this morning.\" -> TEXT: Getting to work was hard this morning. The bus \
+                 was late, the tram was full and the road was shut.",
+            ),
+            Task::Notes => None,
         }
     }
 }
@@ -188,6 +230,10 @@ pub fn system(tasks: &[Task]) -> String {
     for task in tasks {
         out.push_str("\n- ");
         out.push_str(task.brief());
+        if let Some(example) = task.example() {
+            out.push_str("\n  ");
+            out.push_str(example);
+        }
     }
     if rewrites(tasks) {
         if tasks.iter().filter(|t| t.rewrites()).count() > 1 {
@@ -200,6 +246,10 @@ pub fn system(tasks: &[Task]) -> String {
         } else {
             "TEXT: the whole paragraph, rewritten, as one paragraph with no line breaks"
         });
+        out.push_str(
+            "\nThe TEXT line holds this paragraph only: none of the words of the paragraph before or \
+             after it.",
+        );
         if comments(tasks) {
             out.push_str("\nNOTE: the editor's comment, or NONE");
         }
@@ -215,21 +265,51 @@ pub fn system(tasks: &[Task]) -> String {
 pub fn request(paragraph: &str, before: &str, after: &str) -> String {
     let fenced = |label: &str, body: &str| format!("{label}:\n\"\"\"\n{body}\n\"\"\"\n\n");
     let mut out = String::new();
-    let before = text::collapse(before);
-    let after = text::collapse(after);
     // The end of the paragraph before and the start of the one after: the part
     // nearest the one being worked on.
-    let (before, after) =
-        (super::tail(&before, CONTEXT_CHARS).trim(), super::head(&after, CONTEXT_CHARS).trim());
+    let (before, after) = shown_context(before, after, CONTEXT_CHARS);
     if !before.is_empty() {
-        out.push_str(&fenced("THE PARAGRAPH BEFORE (context only)", before));
+        out.push_str(&fenced("THE PARAGRAPH BEFORE (context only)", &before));
     }
     out.push_str(&fenced("THE PARAGRAPH TO WORK ON", &text::collapse(paragraph)));
     if !after.is_empty() {
-        out.push_str(&fenced("THE PARAGRAPH AFTER (context only)", after));
+        out.push_str(&fenced("THE PARAGRAPH AFTER (context only)", &after));
     }
     out.push_str("Now give the line or lines asked for.");
     out
+}
+
+/// The two neighbours as the model is shown them: the end of the one before and
+/// the start of the one after, each cut to `chars`.
+pub(super) fn shown_context(before: &str, after: &str, chars: usize) -> (String, String) {
+    let (before, after) = (text::collapse(before), text::collapse(after));
+    (super::tail(&before, chars).trim().to_string(), super::head(&after, chars).trim().to_string())
+}
+
+/// A reply with a neighbour said again in it, that part taken out. A small model
+/// sometimes gives back the context along with the paragraph it was asked for
+/// (a real run did, for a split and for both reasoning orders). Only a whole
+/// neighbour of three words or more is taken out, as it was shown or in full, and
+/// not when the paragraph itself holds it. What is left is judged like any reply,
+/// so a neighbour that was reworded is not taken out and the reply is refused.
+pub(super) fn without_context(
+    value: &str,
+    paragraph: &str,
+    neighbours: [&str; 2],
+    chars: usize,
+) -> String {
+    let mut out = text::collapse(value);
+    let own = text::collapse(paragraph);
+    let (before, after) = shown_context(neighbours[0], neighbours[1], chars);
+    for (full, shown) in [(neighbours[0], before), (neighbours[1], after)] {
+        for said in [text::collapse(full), shown] {
+            if word_count(&said) >= MIN_WORDS && !own.contains(&said) && out.contains(&said) {
+                out = out.replacen(&said, " ", 1);
+                break;
+            }
+        }
+    }
+    text::collapse(&out)
 }
 
 /// Whether a paragraph is long enough to be worth a call.
@@ -278,7 +358,15 @@ pub fn check_rewrite(was: &str, now: &str, tasks: &[Task]) -> Result<(), String>
     }
     // The least of the length, and of the distinct words, that must be left, in
     // hundredths of the original's.
-    let (least_long, least_kept) = if reorders_only(tasks) { (75, 70) } else { (25, 50) };
+    // A simpler wording says it in other words, so far fewer of the original's may
+    // survive than when something is only cut or moved.
+    let (least_long, least_kept) = if reorders_only(tasks) {
+        (75, 70)
+    } else if tasks.contains(&Task::Simplify) {
+        (25, 10)
+    } else {
+        (25, 50)
+    };
     if after.len() * 100 < before.len() * least_long || after.len() * 10 > before.len() * 13 {
         return Err("The editor's rewrite was much shorter or longer than the paragraph, so it was left out.".into());
     }
@@ -402,13 +490,31 @@ fn clean_note(raw: &str) -> String {
 /// is an error, and so is a reply with nothing in it that was asked for: the
 /// whole reply is then left out, the comment with it.
 pub fn parse(raw: &str, tasks: &[Task], paragraph: &str) -> Result<Polished, String> {
+    parse_with_context(raw, tasks, paragraph, "", "")
+}
+
+/// [`parse`], with the paragraphs beside this one, so that a reply that says one
+/// of them again has it taken out (`without_context`).
+pub fn parse_with_context(
+    raw: &str,
+    tasks: &[Task],
+    paragraph: &str,
+    before: &str,
+    after: &str,
+) -> Result<Polished, String> {
     let (text_value, note_value) = read_labels(raw);
     let mut out = Polished::default();
     if rewrites(tasks) {
         let value = text_value.ok_or("The editor did not give a rewrite. Try again.")?;
         // Each part is one paragraph: line breaks and runs of spaces are
         // folded, and a part with no words in it is none.
-        let parts: Vec<String> = at_breaks(unwrapped(&value, paragraph))
+        let value = without_context(
+            unwrapped(&value, paragraph),
+            paragraph,
+            [before, after],
+            CONTEXT_CHARS,
+        );
+        let parts: Vec<String> = at_breaks(&value)
             .into_iter()
             .map(text::collapse)
             .filter(|p| text::has_word(p))
@@ -703,7 +809,7 @@ mod tests {
                 "{names:?}"
             );
             // Far too short: under a quarter of the words.
-            assert!(check_rewrite(WAS, "Wait for the money.", &t).is_err(), "{names:?}");
+            assert!(check_rewrite(WAS, "Wait for money.", &t).is_err(), "{names:?}");
             // Far too long: over 130%.
             let long = format!("{WAS} and then {WAS}");
             assert!(check_rewrite(WAS, &long, &t).is_err(), "{names:?}");
@@ -964,5 +1070,75 @@ mod tests {
             let _ = parse(raw, &tasks(&["simplify"]), "tiny");
             let _ = parse(raw, &tasks(&["split", "deductive"]), WAS);
         }
+    }
+
+    #[test]
+    fn a_neighbour_said_again_is_taken_out_of_the_reply() {
+        let para = "The garden needs more water because it is dry.";
+        let before = "Remote work is better for focus. Nobody interrupts me at home.";
+        let after = "I skipped breakfast and drank only coffee this morning.";
+        let split = tasks(&["split"]);
+        // The paragraph, then the one after it, as one reply: only the paragraph is left.
+        let reply = format!("TEXT: {para} [BREAK] {after}");
+        assert_eq!(
+            parse_with_context(&reply, &split, para, before, after),
+            Ok(Polished::default())
+        );
+        // A real change, with both neighbours round it.
+        let wording = tasks(&["simplify"]);
+        let reply =
+            format!("TEXT: {before} The garden needs plenty of water because it is dry. {after}");
+        let got = parse_with_context(&reply, &wording, para, before, after).unwrap();
+        assert_eq!(got.text, "The garden needs plenty of water because it is dry.");
+        // Without them to look for, the same reply is a runaway and is refused.
+        assert!(parse(&reply, &wording, para).is_err());
+        // The end of the paragraph before, as it was shown, goes too.
+        let long_before =
+            format!("{} {before}", "An earlier line of the note, which is cut short. ".repeat(10));
+        let shown = shown_context(&long_before, "", CONTEXT_CHARS).0;
+        let reply = format!("TEXT: {shown} The garden needs plenty of water because it is dry.");
+        let got = parse_with_context(&reply, &wording, para, &long_before, "").unwrap();
+        assert_eq!(got.text, "The garden needs plenty of water because it is dry.");
+    }
+
+    #[test]
+    fn a_neighbour_is_not_taken_out_when_it_is_short_or_the_paragraph_holds_it() {
+        let wording = tasks(&["simplify"]);
+        // Two words are a heading, not a paragraph said again.
+        let para = "Notes on the garden need more water than anyone thought they would.";
+        let reply = "TEXT: Notes on the garden need more water than anyone thought. Garden notes";
+        let got = parse_with_context(reply, &wording, para, "Garden notes", "").unwrap();
+        assert!(got.text.contains("Garden notes"), "{got:?}");
+        // The paragraph says what the one before it says: that is its own.
+        let para = "We should water the garden every morning, and we should water the garden every evening.";
+        let before = "We should water the garden every morning";
+        let reply =
+            "TEXT: We should water the garden every morning, and we should water it every evening.";
+        let got = parse_with_context(reply, &wording, para, before, "").unwrap();
+        assert!(got.text.starts_with("We should water the garden every morning"), "{got:?}");
+    }
+
+    #[test]
+    fn a_simpler_wording_may_share_few_words_with_the_original() {
+        let was = "In order to facilitate the successful completion of the aforementioned project, it is of the utmost importance that all of the individuals who are involved in it make a concerted effort to communicate with one another on a regular and consistent basis.";
+        let now =
+            "To finish the project, everyone involved must communicate regularly and consistently.";
+        assert!(check_rewrite(was, now, &tasks(&["simplify"])).is_ok());
+        // Cutting repeated words does not call for other ones.
+        assert!(check_rewrite(was, now, &tasks(&["repetition"])).is_err());
+    }
+
+    #[test]
+    fn a_small_model_is_shown_one_worked_example_for_each_task_ticked() {
+        let punct = system(&tasks(&["punctuation"]));
+        assert!(punct.contains("we went too the lake"));
+        assert!(!punct.contains("The soup was too salty"));
+        assert!(system(&tasks(&["split"])).contains("[BREAK] Separately, the school"));
+        assert!(system(&tasks(&["inductive"])).contains("We should book early"));
+        assert!(system(&tasks(&["deductive"])).contains("Getting to work was hard"));
+        // The notes ask for no rewrite, so show none.
+        assert!(!system(&tasks(&["notes"])).contains("Example"));
+        // And each is told the line holds this paragraph and none beside it.
+        assert!(punct.contains("none of the words of the paragraph before or after it"));
     }
 }

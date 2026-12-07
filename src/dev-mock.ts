@@ -823,7 +823,17 @@ const handlers: Record<string, (a: Args) => unknown> = {
   // paragraph again comes back with no text, as the backend sends it, and a
   // paragraph under three words is refused.
   note_polish: async (a) => {
-    await wait(900 + Math.random() * 900);
+    // A record of the requests, for looking at how a run sends them: one at a time,
+    // a task at a time, in waves. Read it in the console as `window.__polish`.
+    const seen = ((window as any).__polish ??= { log: [], inflight: 0, most: 0 });
+    seen.inflight++;
+    seen.most = Math.max(seen.most, seen.inflight);
+    seen.log.push({ tasks: a.tasks, paragraph: String(a.paragraph ?? "").slice(0, 40), at: Date.now() });
+    try {
+      await wait(250 + Math.random() * 250);
+    } finally {
+      seen.inflight--;
+    }
     const tasks = (a.tasks as string[]) ?? [];
     const paragraph = String(a.paragraph ?? "");
     if (paragraph.split(/\s+/).filter(Boolean).length < 3) throw "That paragraph is too short to work on.";

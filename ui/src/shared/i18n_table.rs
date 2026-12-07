@@ -215,6 +215,7 @@ pub const STRINGS: &[(&str, &str, Option<&str>, Option<&str>)] = &[
     ("notes_ed_rewrite", "Rewrite", None, None),
     ("notes_ed_stop", "Stop", None, None),
     ("notes_ed_progress", "Rewriting {done} of {total} paragraphs…", None, None),
+    ("notes_ed_wave", "{task}: paragraph {n} of {of} · step {step} of {steps}", None, None),
     ("notes_ed_done", "Editor finished: {changed} rewritten, {commented} commented, {skipped} left as they were.", None, None),
     ("notes_ed_stopped", "Stopped.", None, None),
     ("notes_ed_nothing", "Nothing to work on: no paragraph of three words or more that is not yellow already.", None, None),

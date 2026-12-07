@@ -551,6 +551,17 @@ pub fn instruct_para_request(
 /// else is an error, and so is a reply with no words in it, one that is a small
 /// fraction of the paragraph or runs far past it: the part is then left alone.
 pub fn parse_instructed_para(raw: &str, part: &str) -> Result<String, String> {
+    parse_instructed_para_with_context(raw, part, "", "")
+}
+
+/// [`parse_instructed_para`], with the paragraphs beside this one, so that a reply
+/// that says one of them again has it taken out (`polish::without_context`).
+pub fn parse_instructed_para_with_context(
+    raw: &str,
+    part: &str,
+    before: &str,
+    after: &str,
+) -> Result<String, String> {
     let reply = super::clean_reply(raw);
     let value = match super::polish::read_text(raw) {
         Some(value) => value,
@@ -558,7 +569,12 @@ pub fn parse_instructed_para(raw: &str, part: &str) -> Result<String, String> {
         None if reply.lines().filter(|l| !l.trim().is_empty()).count() <= 1 => reply,
         None => return Err("The model did not give the paragraph back. Try again.".into()),
     };
-    let one = text::collapse(super::polish::unwrapped(&value, part));
+    let one = super::polish::without_context(
+        super::polish::unwrapped(&value, part),
+        part,
+        [before, after],
+        INSTRUCT_CONTEXT_CHARS,
+    );
     if one.trim_end_matches(['.', '!']).eq_ignore_ascii_case("none") {
         return Ok(String::new());
     }

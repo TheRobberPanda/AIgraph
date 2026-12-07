@@ -12,6 +12,17 @@
   with its place in the note and a glimpse of its neighbours, so a long note no
   longer gets skipped and a small-context model has no trouble. The Editor
   button's Stop ends it.
+- **The Editor menu works in waves, one request at a time.** Each ticked task
+  is its own pass over the note, from punctuation to the editor's notes, and
+  inside a pass each paragraph is its own request, sent only after the last one
+  is in the page. Nothing runs side by side. The panel says which pass and
+  paragraph it is on. A paragraph changed by two passes keeps your original
+  once, and its yellow words are the ones that differ from what you wrote.
+- **Small models get through the Editor menu.** Each task shows the model one
+  worked example. A reply that repeats the paragraph before or after has that
+  part taken out instead of being refused, and a reply that still cannot be used
+  is asked for once more, with the reason. A simpler wording may use other words
+  than the original.
 - **Edit mode no longer answers "nothing needed that change" to everything.** It
   asked the model for exact phrases in a strict format, and a small model that
   gave back the rewritten paragraph instead had every answer thrown away. It now

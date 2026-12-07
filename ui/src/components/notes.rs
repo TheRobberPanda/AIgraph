@@ -59,7 +59,6 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use futures::StreamExt;
 use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
@@ -85,7 +84,7 @@ use crate::shared::notes::{
 };
 use crate::shared::notice::{notify, warn};
 use crate::shared::polish::{
-    self, BlockInfo, SplitMark, ITEM_ATTR, PID_ATTR, POLISH_PARALLEL, SPLIT_ATTR,
+    self, BlockInfo, SplitMark, ITEM_ATTR, PID_ATTR, SPLIT_ATTR,
 };
 use crate::shared::settings::{live_settings, setting};
 use crate::tauri::listen_scoped;
@@ -316,6 +315,17 @@ async fn settled() {
     }
 }
 
+/// Where an Editor run has got to: which task's wave (the i18n key of its name),
+/// which wave of how many, and which paragraph of how many in it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct WaveMark {
+    pub label: &'static str,
+    pub step: usize,
+    pub steps: usize,
+    pub n: usize,
+    pub of: usize,
+}
+
 /// Everything one open note's editor shares between its parts. Every field is
 /// a handle, so it is copied freely into closures.
 #[derive(Clone, Copy)]
@@ -349,6 +359,9 @@ struct Ed {
     /// What an Editor run has done: paragraphs finished, and in all. `None`
     /// while there is no run.
     run: RwSignal<Option<(usize, usize)>>,
+    /// Which wave of an Editor run is on, and how far through it (`None` outside
+    /// a run, and for the chat's Edit mode, which has no waves).
+    wave: RwSignal<Option<WaveMark>>,
     /// Raised by Stop. Read by a run before each request.
     stop: StoredValue<bool>,
     /// The paragraphs a request is out for, by id, so they can look busy.
@@ -739,6 +752,7 @@ fn Editor(
         saved: StoredValue::new(None),
         ai_spans: RwSignal::new(0),
         run: RwSignal::new(None),
+        wave: RwSignal::new(None),
         stop: StoredValue::new(false),
         working: RwSignal::new(HashSet::new()),
         comments: RwSignal::new(Vec::new()),
@@ -2033,8 +2047,8 @@ fn detached(body: &str) -> Result<Element, String> {
 /// beside it, and gives that paragraph back with the change made. The new
 /// wording goes in as yellow ink where it differs from the writer's, with the
 /// paragraph's original kept first, so the writer's own words are a right-click
-/// from coming back. One request a paragraph (a long one in parts),
-/// `POLISH_PARALLEL` at a time, so that a long note costs time and never more
+/// from coming back. One request a paragraph (a long one in parts), one at a
+/// time and in page order, so that a long note costs time and never more
 /// than a paragraph of the model's context, and no paragraph is left out for
 /// want of room. Goes through the editor if the note is on screen, so what the
 /// writer has typed and not yet saved is not lost, and Ctrl+Z takes the whole
@@ -2103,7 +2117,9 @@ async fn run_instructed(id: i64, instruction: &str, page: &[PageBlock], live: Op
     // Paragraphs that hold the model's words not yet settled are not asked about.
     let todo: Vec<usize> = (0..page.len()).filter(|&at| !page[at].pending).collect();
     let total = todo.len();
-    let mut calls = futures::stream::iter(todo.into_iter().map(|at| async move {
+    // One paragraph at a time, in page order: the next is asked about when the
+    // last one's answer is in the page.
+    let ask = |at: usize| async move {
         // Stop ends the asking; the answers already out are still taken.
         if live.is_some_and(|ed| ed.stop.try_get_value() == Some(true)) {
             return None;
@@ -2119,8 +2135,7 @@ async fn run_instructed(id: i64, instruction: &str, page: &[PageBlock], live: Op
         )
         .await;
         Some((at, asked))
-    }))
-    .buffer_unordered(POLISH_PARALLEL);
+    };
     let mut run = Run {
         changes: 0,
         // A paragraph left for the writer to settle is one left as it was.
@@ -2129,7 +2144,8 @@ async fn run_instructed(id: i64, instruction: &str, page: &[PageBlock], live: Op
         error: None,
     };
     let mut done = 0;
-    while let Some(asked) = calls.next().await {
+    for at in todo {
+        let asked = ask(at).await;
         // A note closed while the model read is carried on in its stored body
         // (`put_instructed`); only the progress mark goes with its editor.
         done += 1;

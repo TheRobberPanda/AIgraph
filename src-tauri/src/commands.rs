@@ -7518,6 +7518,30 @@ async fn note_model(
     provider.chat_stream(&request, &|_, _| {}).await.map_err(|e| e.to_string())
 }
 
+/// [`note_model`] with reasoning off, and the reply read by `read`. A reply that
+/// cannot be used (not the paragraph, or far off its length) is asked for once
+/// more, with what was wrong with it said: a small model often gets the second
+/// try right. A request that failed is not tried again, and neither is a second
+/// bad reply, which is the error.
+async fn note_model_read<T>(
+    state: &AppState,
+    system: String,
+    user: String,
+    read: impl Fn(&str) -> Result<T, String>,
+) -> Result<T, String> {
+    let reply = note_model(state, system.clone(), user.clone(), Some(false)).await?;
+    let why = match read(&reply) {
+        Ok(read) => return Ok(read),
+        Err(why) => why,
+    };
+    let again = format!(
+        "{user}\n\nYour last reply could not be used: {why} Give the line again, in the form \
+         asked for, with the paragraph to work on only."
+    );
+    let reply = note_model(state, system, again, Some(false)).await?;
+    read(&reply)
+}
+
 /// Notes, newest edit first. `folder` of `None` means every folder.
 #[tauri::command]
 pub async fn list_notes(
@@ -7932,7 +7956,7 @@ pub async fn note_instruct_para(
     let mut now = Vec::with_capacity(parts.len());
     let mut changed = false;
     for (n, part) in parts.iter().enumerate() {
-        let reply = note_model(
+        let text = note_model_read(
             &state,
             edits::instruct_para_system(),
             edits::instruct_para_request(
@@ -7943,10 +7967,9 @@ pub async fn note_instruct_para(
                 &before,
                 &after,
             ),
-            Some(false),
+            |reply| edits::parse_instructed_para_with_context(reply, part, &before, &after),
         )
         .await?;
-        let text = edits::parse_instructed_para(&reply, part)?;
         changed |= !text.is_empty();
         now.push(if text.is_empty() { part.clone() } else { text });
     }
@@ -8001,14 +8024,13 @@ pub async fn note_polish(
     use crate::notes::polish;
     let tasks = polish::parse_tasks(&tasks)?;
     polish::check_paragraph(&paragraph)?;
-    let reply = note_model(
+    note_model_read(
         &state,
         polish::system(&tasks),
         polish::request(&paragraph, &before, &after),
-        Some(false),
+        |reply| polish::parse_with_context(reply, &tasks, &paragraph, &before, &after),
     )
-    .await?;
-    polish::parse(&reply, &tasks, &paragraph)
+    .await
 }
 
 /// Keep what a paragraph said (`kind` is `original`, `ai` or `edited`) under its

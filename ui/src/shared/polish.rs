@@ -22,10 +22,6 @@ pub const SPLIT_ATTR: &str = "data-split";
 /// (`notes::Kind::Item`) and writes `- ` for it in Markdown.
 pub const ITEM_ATTR: &str = "data-li";
 
-/// How many paragraphs are with the model at once. A local model takes them in
-/// turn anyway; a hosted one takes a few together.
-pub const POLISH_PARALLEL: usize = 3;
-
 /// A paragraph with fewer words than this is left alone (the backend refuses it
 /// too: `notes::polish::MIN_WORDS`).
 pub const MIN_WORDS: usize = 3;
@@ -104,6 +100,25 @@ impl Task {
             Task::Notes => "notes_ed_notes_hint",
         }
     }
+}
+
+/// The ticked tasks as the waves of a run, in the order they go in: punctuation
+/// first, then the plainer wording, then what is repeated, then the reasoning
+/// order, then the split (once what a paragraph says is settled, it is cut where
+/// it breaks), and the editor's notes last, since they say what is left to say
+/// about the paragraph as it now reads. Not the menu's order, which has the split
+/// before the reasoning order. Each task once, even if it was ticked twice.
+pub fn wave_order(ticked: &[Task]) -> Vec<Task> {
+    const WAVES: [Task; 7] = [
+        Task::Punctuation,
+        Task::Simplify,
+        Task::Repetition,
+        Task::Inductive,
+        Task::Deductive,
+        Task::Split,
+        Task::Notes,
+    ];
+    WAVES.into_iter().filter(|t| ticked.contains(t)).collect()
 }
 
 /// Tick or untick one thing. Ticking a reasoning order unticks the other.
@@ -376,6 +391,25 @@ pub struct Tally {
     pub commented: usize,
     pub unchanged: usize,
     pub skipped: usize,
+}
+
+impl Outcome {
+    /// What became of a paragraph that was asked about more than once, in the
+    /// waves of a run: changed or commented if any of them did, else left as it
+    /// was because the model had nothing to change, else left out.
+    pub fn merge(self, other: Outcome) -> Outcome {
+        use Outcome::*;
+        match (self, other) {
+            (Applied { rewrote: r1, commented: c1 }, Applied { rewrote: r2, commented: c2 }) => {
+                Applied { rewrote: r1 || r2, commented: c1 || c2 }
+            }
+            (Applied { .. }, _) => self,
+            (_, Applied { .. }) => other,
+            (Unchanged, _) | (_, Unchanged) => Unchanged,
+            (Skipped, _) | (_, Skipped) => Skipped,
+            (NotSent, NotSent) => NotSent,
+        }
+    }
 }
 
 impl Tally {
@@ -701,5 +735,38 @@ mod tests {
         }
         assert_eq!(t, Tally { rewrote: 2, commented: 2, unchanged: 1, skipped: 2 });
         assert_eq!(t.left_out(3), 5, "the yellow ones count as left out");
+    }
+
+    #[test]
+    fn a_paragraph_asked_about_in_several_waves_is_counted_once() {
+        use Outcome::*;
+        let changed = Applied { rewrote: true, commented: false };
+        let noted = Applied { rewrote: false, commented: true };
+        assert_eq!(changed.merge(Unchanged), changed);
+        assert_eq!(Skipped.merge(changed), changed);
+        assert_eq!(changed.merge(noted), Applied { rewrote: true, commented: true });
+        assert_eq!(Skipped.merge(Unchanged), Unchanged, "one answer is more than none");
+        assert_eq!(Skipped.merge(NotSent), Skipped);
+        assert_eq!(NotSent.merge(NotSent), NotSent);
+    }
+
+    // ── the waves of a run ──────────────────────────────────────────────────
+
+    #[test]
+    fn the_waves_go_from_punctuation_to_the_notes_whatever_the_ticks_say() {
+        assert_eq!(
+            wave_order(&[Task::Notes, Task::Split, Task::Deductive, Task::Repetition, Task::Simplify, Task::Punctuation]),
+            vec![
+                Task::Punctuation,
+                Task::Simplify,
+                Task::Repetition,
+                Task::Deductive,
+                Task::Split,
+                Task::Notes
+            ]
+        );
+        assert_eq!(wave_order(&[Task::Notes]), vec![Task::Notes]);
+        assert_eq!(wave_order(&[Task::Inductive, Task::Punctuation, Task::Punctuation]), vec![Task::Punctuation, Task::Inductive]);
+        assert!(wave_order(&[]).is_empty());
     }
 }
