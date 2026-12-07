@@ -57,6 +57,7 @@ pub mod reading;
 pub mod styles;
 pub mod terms;
 pub mod text;
+pub mod tidy;
 pub mod title;
 pub mod versions;
 

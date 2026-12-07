@@ -18,6 +18,18 @@
   is in the page. Nothing runs side by side. The panel says which pass and
   paragraph it is on. A paragraph changed by two passes keeps your original
   once, and its yellow words are the ones that differ from what you wrote.
+- **Punctuation and grammar corrects everything.** It was leaving mistakes in, and
+  refusing a whole paragraph if a model fixed more than two words. Now rules fix
+  what a rule can (a lowercase "i", a sentence with no capital, "dont", "the the",
+  spacing) before and after the model, the model is asked to proofread by
+  category (spelling, capitals, end marks, commas, their/there, agreement), and
+  a paragraph it changed is shown to it again, up to three looks, until nothing
+  is left. Grammar fixes are accepted; swapping one of your words for another
+  still is not. The menu item is now called "Punctuation and grammar".
+- **The reasoning orders work on small models.** If a model gives a paragraph
+  back in the same order, it is asked which sentence holds the point, and that
+  sentence is moved to the end (inductive) or the start (deductive) without
+  changing a word.
 - **Small models get through the Editor menu.** Each task shows the model one
   worked example. A reply that repeats the paragraph before or after has that
   part taken out instead of being refused, and a reply that still cannot be used

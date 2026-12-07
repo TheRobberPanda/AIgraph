@@ -44,7 +44,7 @@ Names below are the ones the interface uses.
   (`<span class="ai">`) and are only ever inserted, never written over yours. A
   conversation becomes a note only when asked (**Make note**), once, and is not rewritten
   from its transcript afterwards. Notes can be pinned and carry one preset tag.
-- **Editor menu** (in a note's toolbar): punctuation, simplify wording, remove
+- **Editor menu** (in a note's toolbar): punctuation and grammar, simplify wording, remove
   repetition, editor notes. A rewrite goes in waves, one task at a time from punctuation to editor notes, and sends one request per paragraph, one after another.
   The AI's words show in yellow until you accept them. Your original paragraph is kept,
   and **History** restores any stage of it.

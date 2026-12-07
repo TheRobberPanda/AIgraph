@@ -13,7 +13,9 @@
 //! writer's own, where `edits` could check phrase by phrase:
 //!
 //! - with only the punctuation and split tasks, the words are the original's, in
-//!   order, give or take two single-word differences (a typo fixed);
+//!   order, give or take corrections (`tidy::fair_corrections`): a spelling mended,
+//!   a verb form, a small word put in or taken out, never one word of the
+//!   writer's for another;
 //! - with a reasoning order and neither simplify nor repetition, sentences only
 //!   move, so the length stays between 75% and 130% and at least 70% of the
 //!   original's distinct words must survive;
@@ -26,9 +28,11 @@
 //! words of all the parts together, so where it breaks is the model's choice and
 //! what it says is not.
 
+use std::future::Future;
+
 use serde::Serialize;
 
-use super::text;
+use super::{text, tidy};
 
 /// A paragraph with fewer words than this is not sent: a label, a line of a list.
 pub const MIN_WORDS: usize = 3;
@@ -77,10 +81,14 @@ impl Task {
     fn brief(self) -> &'static str {
         match self {
             Task::Punctuation => {
-                "PUNCTUATION: correct every spelling mistake, every missing or wrong capital letter and \
-                 every missing or wrong punctuation mark (full stops, commas, apostrophes). Every word \
-                 stays, in its place; only a misspelled word may change. A paragraph that is already \
-                 correct is given back exactly as it is."
+                "PUNCTUATION AND GRAMMAR: proofread the paragraph and correct EVERY mistake in it, not \
+                 only the first. Check, in turn: spelling; a capital letter at the start of every \
+                 sentence and for \"I\" and names; a full stop, question mark or exclamation mark at the \
+                 end of every sentence (break a run-on sentence where one ends); commas and apostrophes \
+                 (dont, its / it's); small words that are wrong (a / an, their / there, your / you're, \
+                 then / than, to / too, should of); verbs that do not agree or are in the wrong tense; \
+                 a word said twice. Change only what is wrong: keep the writer's words, their order and \
+                 their style. A paragraph that is already correct is given back exactly as it is."
             }
             Task::Simplify => {
                 "SIMPLIFY: say the same thing in plainer, shorter words. Make roundabout phrasing and \
@@ -121,8 +129,10 @@ impl Task {
     fn example(self) -> Option<&'static str> {
         match self {
             Task::Punctuation => Some(
-                "Example. Paragraph: \"we went too the lake on sunday it was cold but nobody minded\" \
-                 -> TEXT: We went to the lake on Sunday. It was cold, but nobody minded.",
+                "Example. Paragraph: \"we was going too the lake on sunday and it were cold but nobody \
+                 minded their was lots of people there i think its the best day of the year\" -> TEXT: \
+                 We were going to the lake on Sunday, and it was cold, but nobody minded. There were \
+                 lots of people there. I think it's the best day of the year.",
             ),
             Task::Simplify => Some(
                 "Example. Paragraph: \"Due to the fact that the road was closed, we were unable to proceed \
@@ -349,12 +359,8 @@ pub fn check_rewrite(was: &str, now: &str, tasks: &[Task]) -> Result<(), String>
         return Err("The editor's rewrite had no words in it.".into());
     }
     if keeps_every_word(tasks) {
-        // The same words in the same order, give or take a typo or two.
-        let differing = before.iter().zip(&after).filter(|(a, b)| a != b).count();
-        if before.len() != after.len() || differing > 2 {
-            return Err("The editor changed the words themselves, so it was left out.".into());
-        }
-        return Ok(());
+        // The writer's words, with their mistakes mended.
+        return tidy::fair_corrections(was, now);
     }
     // The least of the length, and of the distinct words, that must be left, in
     // hundredths of the original's.
@@ -540,6 +546,165 @@ pub fn parse_with_context(
         }
     }
     Ok(out)
+}
+
+/// The most times a proofread paragraph is gone over: what a model mends in one
+/// look is what it saw, and a second look finds what the first left.
+const MAX_LOOKS: usize = 3;
+
+/// Ask the model and read its reply. A reply that cannot be used (not the
+/// paragraph, or far off its length) is asked for once more, with what was wrong
+/// with it said: a small model often gets the second try right. A request that
+/// failed is not tried again, and neither is a second bad reply, which is the
+/// error.
+pub async fn ask_read<T, A, Fut>(
+    system: &str,
+    user: &str,
+    ask: &A,
+    read: impl Fn(&str) -> Result<T, String>,
+) -> Result<T, String>
+where
+    A: Fn(String, String) -> Fut,
+    Fut: Future<Output = Result<String, String>>,
+{
+    let reply = ask(system.to_string(), user.to_string()).await?;
+    let why = match read(&reply) {
+        Ok(read) => return Ok(read),
+        Err(why) => why,
+    };
+    let again = format!(
+        "{user}\n\nYour last reply could not be used: {why} Give the line again, in the form \
+         asked for, with the paragraph to work on only."
+    );
+    let reply = ask(system.to_string(), again).await?;
+    read(&reply)
+}
+
+/// One paragraph through the editor: what [`Polished`] says to do with it.
+///
+/// `ask` puts a system prompt and a user turn to the model and gives back its
+/// reply. With the punctuation task the mistakes a rule can mend are mended first
+/// and again at the end (`tidy::mechanical`), and a paragraph the model changed is
+/// shown to it again, up to [`MAX_LOOKS`] looks, until it has nothing left to
+/// change: a small model leaves mistakes in what it hands back, and finds them
+/// when it reads it again. A later look that fails leaves what the last one gave.
+pub async fn polish<A, Fut>(
+    tasks: &[Task],
+    paragraph: &str,
+    before: &str,
+    after: &str,
+    ask: A,
+) -> Result<Polished, String>
+where
+    A: Fn(String, String) -> Fut,
+    Fut: Future<Output = Result<String, String>>,
+{
+    let proofread = tasks.contains(&Task::Punctuation);
+    let original = text::collapse(paragraph);
+    let mut now = if proofread { tidy::mechanical(&original) } else { original.clone() };
+    // Only a proofread on its own is gone over again: it is the one task whose
+    // answer is the paragraph with fewer mistakes in it.
+    let looks = if tasks == [Task::Punctuation] { MAX_LOOKS } else { 1 };
+    let sys = system(tasks);
+    let mut comment = String::new();
+    for look in 0..looks {
+        let user = request(&now, before, after);
+        let read = |reply: &str| parse_with_context(reply, tasks, &now, before, after);
+        let polished = match ask_read(&sys, &user, &ask, read).await {
+            Ok(polished) => polished,
+            Err(why) if look == 0 => return Err(why),
+            Err(_) => break,
+        };
+        if look == 0 {
+            comment = polished.comment;
+        }
+        if polished.text.is_empty() {
+            break;
+        }
+        now = polished.text;
+    }
+    let finished = if proofread {
+        now.split('\n').map(tidy::mechanical).collect::<Vec<_>>().join("\n")
+    } else {
+        now
+    };
+    let mut text = if finished == original { String::new() } else { finished };
+    // A model that gave a paragraph back in the same order has either found it
+    // already in the order asked for or not been able to move anything, and a small
+    // one often cannot. Choosing the sentence that carries the point is easier than
+    // moving it, and moving it is something to do without a model.
+    if text.is_empty() {
+        if let [order @ (Task::Inductive | Task::Deductive)] = tasks {
+            if let Some(moved) = moved_claim(*order, &original, &ask).await {
+                text = moved;
+            }
+        }
+    }
+    Ok(Polished { text, comment })
+}
+
+/// The sentences numbered, for the model to say which holds the paragraph's point.
+fn claim_request(sentences: &[String]) -> String {
+    let mut out = String::from("THE PARAGRAPH, SENTENCE BY SENTENCE:\n");
+    for (at, sentence) in sentences.iter().enumerate() {
+        out.push_str(&format!("{}. {sentence}\n", at + 1));
+    }
+    out.push_str("\nNow give the line asked for.");
+    out
+}
+
+const CLAIM_SYSTEM: &str = "\
+You are an editor working on ONE paragraph of someone's private notes. Its sentences are \
+numbered. One sentence is the point. Each of the others is a detail, an example or a reason \
+that supports the point. Which sentence is the point?
+
+Example. 1. Prices rose in March last year. 2. They rose again in April the year before. 3. We \
+should book early. -> CLAIM: 3
+Example. 1. The meeting went badly. 2. Nobody had read the notes, and the room was far too \
+hot. -> CLAIM: 1
+Example. 1. The shop opens at nine. 2. It sells fresh bread and cheese. -> CLAIM: 1
+
+Reply on a line of its own, and nothing else, in the form:
+CLAIM: the number of the sentence that is the point";
+
+/// The sentence number in a `CLAIM:` reply, if it is one of the `n` sentences.
+fn read_claim(raw: &str, n: usize) -> Result<usize, String> {
+    let reply = super::clean_reply(raw);
+    let digits: String = reply
+        .chars()
+        .skip_while(|c| !c.is_ascii_digit())
+        .take_while(char::is_ascii_digit)
+        .collect();
+    match digits.parse::<usize>() {
+        Ok(at) if (1..=n).contains(&at) => Ok(at),
+        _ => Err("The editor did not say which sentence holds the point.".into()),
+    }
+}
+
+/// The paragraph with the sentence that holds its point moved to the end (an
+/// inductive order) or the start (a deductive one), or `None` when it is there
+/// already, there are too few sentences to move one, or the model gave no answer.
+async fn moved_claim<A, Fut>(order: Task, paragraph: &str, ask: &A) -> Option<String>
+where
+    A: Fn(String, String) -> Fut,
+    Fut: Future<Output = Result<String, String>>,
+{
+    let mut sentences = tidy::sentences(paragraph);
+    // A paragraph of one sentence has nothing to move; one of many is not a point
+    // and a list of reasons but a text.
+    if !(2..=12).contains(&sentences.len()) {
+        return None;
+    }
+    let n = sentences.len();
+    let user = claim_request(&sentences);
+    let at = ask_read(CLAIM_SYSTEM, &user, ask, |reply| read_claim(reply, n)).await.ok()? - 1;
+    let to = if order == Task::Inductive { n - 1 } else { 0 };
+    if at == to {
+        return None;
+    }
+    let claim = sentences.remove(at);
+    sentences.insert(to, claim);
+    Some(sentences.join(" "))
 }
 
 #[cfg(test)]
@@ -746,7 +911,7 @@ mod tests {
     // ── the checks on a rewrite ─────────────────────────────────────────────
 
     #[test]
-    fn with_only_punctuation_the_words_must_stay() {
+    fn a_proofread_keeps_the_writers_words_and_mends_their_mistakes() {
         let t = tasks(&["punctuation"]);
         // Same words, new punctuation and case.
         assert!(check_rewrite(
@@ -768,12 +933,20 @@ mod tests {
             &t
         )
         .is_ok());
+        // Several mistakes mended at once are a proofread too.
         assert!(check_rewrite(
             "teh plan is god and we strat soon",
             "The plan is good and we start soon.",
             &t
         )
-        .is_err());
+        .is_ok());
+        // A verb form, a small word and a spelling, but no word of the writer's swapped.
+        assert!(check_rewrite(
+            "we was going too the lake on sunday",
+            "We were going to the lake on Sunday.",
+            &t
+        )
+        .is_ok());
         // A word removed or added is not punctuation.
         assert!(check_rewrite(
             WAS,
@@ -1128,10 +1301,158 @@ mod tests {
         assert!(check_rewrite(was, now, &tasks(&["repetition"])).is_err());
     }
 
+    /// A model that answers from a list, and what it was asked, in order.
+    type Asked = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+    fn scripted(
+        replies: &[&str],
+    ) -> (impl Fn(String, String) -> std::future::Ready<Result<String, String>>, Asked) {
+        let queue = std::sync::Arc::new(std::sync::Mutex::new(
+            replies.iter().rev().map(|r| r.to_string()).collect::<Vec<_>>(),
+        ));
+        let asked: Asked = Default::default();
+        let log = asked.clone();
+        let ask = move |_system: String, user: String| {
+            log.lock().unwrap().push(user);
+            let reply = queue.lock().unwrap().pop();
+            std::future::ready(reply.ok_or_else(|| "the model said nothing".to_string()))
+        };
+        (ask, asked)
+    }
+
+    const RAW: &str = "i went to the market and bought some aples then i came home and cooked dinner for my sister she said it was verry good";
+
+    #[tokio::test]
+    async fn a_proofread_paragraph_is_shown_again_until_nothing_is_left_to_change() {
+        let (ask, asked) = scripted(&[
+            "TEXT: I went to the market and bought some apples, then I came home and cooked dinner for my sister she said it was verry good.",
+            "TEXT: I went to the market and bought some apples, then I came home and cooked dinner for my sister. She said it was verry good.",
+            "TEXT: I went to the market and bought some apples, then I came home and cooked dinner for my sister. She said it was very good.",
+        ]);
+        let done = polish(&tasks(&["punctuation"]), RAW, "", "", ask).await.unwrap();
+        assert_eq!(
+            done.text,
+            "I went to the market and bought some apples, then I came home and cooked dinner for my sister. She said it was very good."
+        );
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.len(), 3);
+        // The first look has the rule-made mistakes mended already, and each of
+        // the others has what the look before gave.
+        assert!(asked[0].contains("\n\"\"\"\nI went to the market"));
+        assert!(asked[1].contains("some apples, then I came home"));
+        assert!(asked[2].contains("sister. She said it was verry good."));
+    }
+
+    #[tokio::test]
+    async fn a_proofread_stops_when_the_model_gives_the_paragraph_back() {
+        let (ask, asked) = scripted(&[
+            "TEXT: I went to the market and bought some apples, then I came home and cooked dinner for my sister. She said it was very good.",
+            "TEXT: I went to the market and bought some apples, then I came home and cooked dinner for my sister. She said it was very good.",
+        ]);
+        let done = polish(&tasks(&["punctuation"]), RAW, "", "", ask).await.unwrap();
+        assert!(done.text.ends_with("She said it was very good."));
+        assert_eq!(asked.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn what_a_rule_can_mend_is_mended_though_the_model_changes_nothing() {
+        let (ask, _) = scripted(&["TEXT: i dont know. we cant say the the answer"]);
+        let done = polish(
+            &tasks(&["punctuation"]),
+            "i dont know. we cant say the the answer",
+            "",
+            "",
+            ask,
+        )
+        .await
+        .unwrap();
+        assert_eq!(done.text, "I don't know. We can't say the answer.");
+    }
+
+    #[tokio::test]
+    async fn a_correct_paragraph_is_nothing_to_apply() {
+        let right = "The new bridge opens next month, and the council expects traffic to improve.";
+        let (ask, asked) = scripted(&[&format!("TEXT: {right}")]);
+        let done = polish(&tasks(&["punctuation"]), right, "", "", ask).await.unwrap();
+        assert_eq!(done, Polished::default());
+        assert_eq!(asked.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_later_look_that_fails_leaves_what_the_look_before_gave() {
+        let (ask, _) = scripted(&[
+            "TEXT: I went to the market and bought some apples, then I came home and cooked dinner for my sister she said it was verry good.",
+            "Sorry, I cannot help with that.",
+        ]);
+        let done = polish(&tasks(&["punctuation"]), RAW, "", "", ask).await.unwrap();
+        assert!(done.text.contains("apples") && done.text.contains("verry"));
+        // The first look failing is the error.
+        let (ask, _) = scripted(&["no", "still no"]);
+        assert!(polish(&tasks(&["punctuation"]), RAW, "", "", ask).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn every_other_task_is_one_look_and_a_notes_comment_comes_through() {
+        let (ask, asked) = scripted(&[
+            "TEXT: The council expects the east side to improve.\nNOTE: What is the council's source?",
+            "TEXT: Never asked.",
+        ]);
+        let paragraph =
+            "The council expects traffic on the east side to improve when the bridge opens.";
+        let both = tasks(&["simplify", "notes"]);
+        let done = polish(&both, paragraph, "", "", ask).await.unwrap();
+        assert_eq!(done.text, "The council expects the east side to improve.");
+        assert_eq!(done.comment, "What is the council's source?");
+        assert_eq!(asked.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_paragraph_a_model_left_in_its_order_has_its_point_moved_by_rule() {
+        let paragraph = "Remote work is better for focus. Nobody interrupts me at home, I save two hours of commuting every day, and my last three projects shipped early.";
+        // The model gives the paragraph back, then says the first sentence is the point.
+        let (ask, asked) = scripted(&[&format!("TEXT: {paragraph}"), "CLAIM: 1"]);
+        let done = polish(&tasks(&["inductive"]), paragraph, "", "", ask).await.unwrap();
+        assert_eq!(
+            done.text,
+            "Nobody interrupts me at home, I save two hours of commuting every day, and my last three projects shipped early. Remote work is better for focus."
+        );
+        assert!(asked.lock().unwrap()[1].contains("1. Remote work is better for focus.\n2. Nobody"));
+        // Already first, for a deductive order: nothing to move.
+        let (ask, _) = scripted(&[&format!("TEXT: {paragraph}"), "CLAIM: 1"]);
+        assert_eq!(
+            polish(&tasks(&["deductive"]), paragraph, "", "", ask).await.unwrap(),
+            Polished::default()
+        );
+        // No answer to the second question leaves the paragraph as it was.
+        let (ask, _) = scripted(&[&format!("TEXT: {paragraph}")]);
+        assert_eq!(
+            polish(&tasks(&["inductive"]), paragraph, "", "", ask).await.unwrap(),
+            Polished::default()
+        );
+        assert_eq!(read_claim("**CLAIM: 2**", 2), Ok(2));
+        assert!(read_claim("CLAIM: 3", 2).is_err() && read_claim("none", 2).is_err());
+    }
+
+    #[tokio::test]
+    async fn an_unusable_reply_is_asked_for_again_with_the_reason() {
+        let (ask, asked) = scripted(&[
+            "TEXT: The garden is dry.",
+            "TEXT: The garden needs more water, because it is dry. We should water it every morning.",
+        ]);
+        let paragraph = "The garden needs more water. Water is what the garden needs most, because the garden is dry and needs water. We should water the garden every morning.";
+        let done = polish(&tasks(&["repetition"]), paragraph, "", "", ask).await.unwrap();
+        assert!(done.text.starts_with("The garden needs more water, because"));
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.len(), 2);
+        assert!(
+            asked[1].contains("Your last reply could not be used")
+                && asked[1].contains("so it was left out")
+        );
+    }
+
     #[test]
     fn a_small_model_is_shown_one_worked_example_for_each_task_ticked() {
         let punct = system(&tasks(&["punctuation"]));
-        assert!(punct.contains("we went too the lake"));
+        assert!(punct.contains("we was going too the lake"));
         assert!(!punct.contains("The soup was too salty"));
         assert!(system(&tasks(&["split"])).contains("[BREAK] Separately, the school"));
         assert!(system(&tasks(&["inductive"])).contains("We should book early"));

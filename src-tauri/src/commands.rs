@@ -7518,28 +7518,18 @@ async fn note_model(
     provider.chat_stream(&request, &|_, _| {}).await.map_err(|e| e.to_string())
 }
 
-/// [`note_model`] with reasoning off, and the reply read by `read`. A reply that
-/// cannot be used (not the paragraph, or far off its length) is asked for once
-/// more, with what was wrong with it said: a small model often gets the second
-/// try right. A request that failed is not tried again, and neither is a second
-/// bad reply, which is the error.
+/// [`note_model`] with reasoning off, and the reply read by `read`, asked for once
+/// more if it cannot be read (`polish::ask_read`).
 async fn note_model_read<T>(
     state: &AppState,
     system: String,
     user: String,
     read: impl Fn(&str) -> Result<T, String>,
 ) -> Result<T, String> {
-    let reply = note_model(state, system.clone(), user.clone(), Some(false)).await?;
-    let why = match read(&reply) {
-        Ok(read) => return Ok(read),
-        Err(why) => why,
+    let ask = |system: String, user: String| async move {
+        note_model(state, system, user, Some(false)).await
     };
-    let again = format!(
-        "{user}\n\nYour last reply could not be used: {why} Give the line again, in the form \
-         asked for, with the paragraph to work on only."
-    );
-    let reply = note_model(state, system, again, Some(false)).await?;
-    read(&reply)
+    crate::notes::polish::ask_read(&system, &user, &ask, read).await
 }
 
 /// Notes, newest edit first. `folder` of `None` means every folder.
@@ -8024,13 +8014,11 @@ pub async fn note_polish(
     use crate::notes::polish;
     let tasks = polish::parse_tasks(&tasks)?;
     polish::check_paragraph(&paragraph)?;
-    note_model_read(
-        &state,
-        polish::system(&tasks),
-        polish::request(&paragraph, &before, &after),
-        |reply| polish::parse_with_context(reply, &tasks, &paragraph, &before, &after),
-    )
-    .await
+    let state: &AppState = &state;
+    let ask = |system: String, user: String| async move {
+        note_model(state, system, user, Some(false)).await
+    };
+    polish::polish(&tasks, &paragraph, &before, &after, ask).await
 }
 
 /// Keep what a paragraph said (`kind` is `original`, `ai` or `edited`) under its
