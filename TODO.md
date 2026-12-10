@@ -556,3 +556,22 @@ To do:
 - show it in the idea's file as "You were unsure";
 - let the person settle it;
 - use it later — unsure ideas rank lower in recall and are flagged in Make.
+
+## 16. Build mode: a folder compiled into one prompt
+
+Asked for on 2026-10-20. Treat a folder as something being built rather than
+thought about: read every conversation in it and compile one prompt — a brief
+that can be handed to a coding agent, a designer or another model to make the
+thing. The focus is the final output, not the ideas: what it is, who it is for,
+what it must do, what it must not, the decisions already taken and the
+questions still open. Ideas are inputs to that brief, not the product.
+
+Where it sits: close to the Make tab, which already turns chosen conversations
+into an output with an instruction. The difference is scope and stance — the
+whole folder at once, and a spec rather than a summary. Open questions:
+- a folder setting ("this folder builds something") or a one-off button;
+- how later conversations override earlier ones — the newest decision wins,
+  and contradictions are listed for the person rather than silently resolved;
+- every requirement in the prompt should point back to the sentence it came
+  from, the same rule as extraction, so nothing in the brief is invented;
+- regenerate on demand, or keep the prompt current as the folder grows.
